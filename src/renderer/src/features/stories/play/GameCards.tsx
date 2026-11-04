@@ -8,6 +8,9 @@ import { Check, ChevronDown, Copy, Crown, RefreshCw, Slash, Trash2 } from 'lucid
 import type { Adventure, StoryAction } from '@shared/types'
 import { boxText, EVENT_STATE_LABEL, eventsNow, formatValue, levelOf, shown, valuesOf, type StoryAside, type StoryGame, type TrackedEvent, type VarChange } from '@shared/story-game'
 import { Tooltip } from '@/components/ui/overlay'
+import { NsfwVeil, useAssetNsfw } from '@/components/nsfw'
+import { fileUrl } from '@/lib/api'
+import { useDoc } from '@/stores/db'
 import { Loader } from '@/components/ui/loader'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
@@ -199,6 +202,29 @@ export function GameBox({ adv, action, turn, latest }: { adv: Adventure; action:
       </AnimatePresence>
       {state.ending && <EndingCard adv={adv} game={game} endingId={state.ending.id} epilogue={state.ending.epilogue} />}
     </motion.div>
+  )
+}
+
+/**
+ * The creator's own picture the tracker picked for this passage (`StoryGame.pictures`, `TurnState.picture`): only a
+ * picture registered for the story, never one from the passage's words.
+ */
+export function ScenePicture({ adv, action, onOpen }: { adv: Adventure; action: StoryAction; onOpen: (id: string) => void }): React.JSX.Element | null {
+  const game = gameOf(adv)
+  const pic = action.state?.picture ? game?.pictures?.find((p) => p.id === action.state!.picture) : undefined
+  const asset = useDoc('assets', pic?.assetId)
+  const nsfw = useAssetNsfw(asset)
+  if (!pic || !asset || asset.kind !== 'image') return null
+  const ratio = asset.width && asset.height ? asset.width / asset.height : 4 / 3
+  return (
+    <motion.figure initial={{ opacity: 0, y: 6, filter: 'blur(10px)' }} animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }} transition={{ duration: 0.6, ease }} className="mt-3 font-sans" data-scene-picture>
+      <div className="relative mx-auto w-full max-w-[560px] overflow-hidden rounded-2xl ring-1 ring-line" style={{ aspectRatio: String(ratio), maxHeight: 420 }}>
+        <NsfwVeil state={nsfw}>
+          <img src={fileUrl(asset.path)} alt={pic.name} draggable={false} onClick={() => onOpen(asset.id)} className="absolute inset-0 size-full cursor-zoom-in object-cover" />
+        </NsfwVeil>
+      </div>
+      <figcaption className="mt-1 text-center text-[11px] text-fg-3">{pic.name}</figcaption>
+    </motion.figure>
   )
 }
 

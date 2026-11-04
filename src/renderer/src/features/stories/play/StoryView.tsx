@@ -16,7 +16,7 @@ import { TurnMedia } from './TurnMedia'
 import type { PlayController, Streaming } from './usePlay'
 import { useRecent } from '@/lib/recent'
 import type { StoryAside } from '@shared/story-game'
-import { AsideCard, GameBox, PassageText } from './GameCards'
+import { AsideCard, GameBox, ScenePicture, PassageText } from './GameCards'
 import { useStoryCommands } from '../engine/game'
 
 function norm(text: string): string {
@@ -299,6 +299,7 @@ const Passage = memo(function Passage({
           </div>
         )}
         {toolRow}
+        {!live && <ScenePicture adv={adv} action={a} onOpen={onOpen} />}
         {!live && <GameBox adv={adv} action={a} turn={turn} latest={latestAi} />}
       </div>
       <TurnMedia adv={adv} action={a} pending={pending} onOpen={onOpen} onAnimate={() => void ctl.animate(a.id)} autoplay={ctl.autoplay} />

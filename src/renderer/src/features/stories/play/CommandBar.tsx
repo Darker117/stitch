@@ -6,6 +6,7 @@ import { ArrowUp, ChevronDown, Eraser, FastForward, PenLine, RotateCcw, Slash, S
 import type { AdventureSettings } from '@shared/types'
 import { parseSlash, type StoryCommand } from '@shared/story-game'
 import { filterCommands, SlashMenu } from './SlashMenu'
+import { SuggestedReplies } from './Replies'
 import { Menu, MenuItem, Popover, Tooltip } from '@/components/ui/overlay'
 import { LiquidGroup } from '@/components/ui/liquid'
 import type { LlmChoice } from '@/lib/llm'
@@ -73,7 +74,8 @@ export function CommandBar({
   onSettings,
   commands = [],
   storyCommandIds,
-  onManageCommands
+  onManageCommands,
+  replies = []
 }: {
   ctl: PlayController
   settings: AdventureSettings
@@ -88,6 +90,8 @@ export function CommandBar({
   commands?: StoryCommand[]
   storyCommandIds?: Set<string>
   onManageCommands?: () => void
+  /** Suggested replies for the newest passage (chips over the box). */
+  replies?: string[]
 }): React.JSX.Element {
   const t = useTheme()
   const phone = useCompact()
@@ -176,8 +180,23 @@ export function CommandBar({
       <StoryEffortPill settings={settings} model={model} onSettings={onSettings} className={phone ? 'max-md:h-10 rounded-xl px-3' : 'mb-1.5'} />
     </span>
   ) : null
+  const showReplies = !ctl.busy && !hasDraft && !slash ? replies : []
   return (
     <div className="pointer-events-auto flex w-full flex-col items-center gap-2">
+      <SuggestedReplies
+        replies={showReplies}
+        onSend={(mode, v) => {
+          if (ctl.busy) return
+          if (!settings.stickyInput) setOpen(false)
+          void ctl.submit(mode, v)
+        }}
+        onEdit={(mode, v) => {
+          setMode(mode)
+          setText(v)
+          setOpen(true)
+          requestAnimationFrame(() => area.current?.focus())
+        }}
+      />
       <AnimatePresence mode="wait" initial={false}>
         {open ? (
           <motion.div

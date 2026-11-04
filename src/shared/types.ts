@@ -1379,6 +1379,12 @@ export interface AdventureSettings {
    * rules restated; slips (a closing "What do you do?", options, leaked notes) are tidied out of passages.
    */
   livingWorld?: boolean
+  /**
+   * Suggested replies (`@shared/story-direction` replies): up to three things the player could do or say next, as chips
+   * over the turn box. Unset = on while the living world is (they come with its read); on without it = a short call of
+   * their own per passage.
+   */
+  suggestReplies?: boolean
 }
 
 /** The story's helper calls to the story model, each with its own thinking level. */

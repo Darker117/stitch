@@ -626,6 +626,16 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
           checked={s.livingWorld !== false}
           onChange={(v) => set({ livingWorld: v })}
         />
+        <SwitchRow
+          label="Suggested replies"
+          help={
+            s.livingWorld !== false
+              ? 'Up to three things you could do or say next, as chips over the turn box — a tap sends one. They come with the living world’s read, at no extra cost.'
+              : 'Up to three things you could do or say next, as chips over the turn box — a tap sends one. Without the living world this is one short call per passage.'
+          }
+          checked={s.suggestReplies ?? s.livingWorld !== false}
+          onChange={(v) => set({ suggestReplies: v })}
+        />
       </Accordion>
 
       <Accordion title="Model settings" icon={<SlidersHorizontal />} aside={kind ? <Badge>{LLM_KIND_LABEL[kind]}</Badge> : undefined}>

@@ -15,6 +15,7 @@
 //   Manager), renders one of Freefield's apps through Stitch's queue and one through Freefield's own server, and
 //   checks both land in the library (`--download`: FLUX.3 Klein, the model 60+ of Freefield's apps need, fetched
 //   through Stitch's Models download into <folder> first). Use with --only engine,apps.
+import { deflateSync } from 'node:zlib'
 import { spawn, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -69,8 +70,40 @@ function trackerReply(prompt) {
   return {
     vars: { Date: `Day ${n}`, Location: 'the ridge', 'Trust (Mira)': { change: 25, why: 'she trusts you more' }, Inventory: { add: n === 1 ? ['torch'] : [], remove: [] }, 'Has the key': n >= 2 },
     events: [{ name: 'Harvest festival', state: n >= 3 ? 'active' : 'upcoming' }, ...(n === 1 ? [{ name: 'Meeting at the inn', state: 'upcoming', when: 'tonight' }] : [])],
-    ...(ending ? { ending: n >= 2 ? ending : 'none' } : {})
+    ...(ending ? { ending: n >= 2 ? ending : 'none' } : {}),
+    // The creator's scene pictures: the registered one, by its name.
+    ...(/## Pictures\n- The ridge at dusk/.test(prompt) ? { picture: 'The ridge at dusk' } : {})
   }
+}
+
+/** A small solid PNG (no image library needed): a picture to register for a story. */
+function pngSolid(w, h, [r, g, b]) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    return c >>> 0
+  })
+  const crc = (buf) => {
+    let c = 0xffffffff
+    for (const x of buf) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type, data) => {
+    const t = Buffer.from(type)
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const c = Buffer.alloc(4)
+    c.writeUInt32BE(crc(Buffer.concat([t, data])))
+    return Buffer.concat([len, t, data, c])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const rows = Buffer.alloc((w * 3 + 1) * h)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rows.set([r, Math.round(g * (1 - y / h)), b], y * (w * 3 + 1) + 1 + x * 3)
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
 }
 let passageNo = 0
 function reply(body) {
@@ -79,7 +112,17 @@ function reply(body) {
   if (/You keep the game state of an interactive story/.test(system)) return JSON.stringify(trackerReply(lastText))
   if (/You write the epilogue/.test(system)) return 'Years later, the ridge still remembers the night the lanterns went out.'
   // The living world's director: what the others want and will do next.
-  if (/You are the director behind an interactive story/.test(system)) return JSON.stringify({ cast: [{ name: 'Mira', wants: 'to reach the valley before the storm', feels: 'uneasy', next: 'tugs your sleeve toward the path' }], pressure: 'the storm reaches the ridge', place: 'the ridge', nextScene: false, threads: ['the storm'] })
+  if (/You are the director behind an interactive story/.test(system))
+    return JSON.stringify({
+      cast: [{ name: 'Mira', wants: 'to reach the valley before the storm', feels: 'uneasy', next: 'tugs your sleeve toward the path' }],
+      pressure: 'the storm reaches the ridge',
+      place: 'the ridge',
+      nextScene: false,
+      threads: ['the storm'],
+      // Suggested replies ride on the same read.
+      ...(/- replies: up to/.test(system) ? { replies: ['Ask Mira about the storm', '"We should go down now."', 'Climb higher to look'] } : {})
+    })
+  if (/You suggest replies for the player/.test(system)) return JSON.stringify({ replies: ['Look for shelter', '"Mira, stay close."'] })
   // The mind's sleep (`@shared/mind/sleep`): the teacher settles what it lived, the student recalls, the teacher judges.
   if (/settling what it lived into what it knows/.test(system)) {
     const lines = [...lastText.matchAll(/^((?:m|k)\d+): (.*?)(?: \([^)]*\))?$/gm)].map((m) => ({ label: m[1], text: m[2].replace(/[“”"]/g, '').trim() })).filter((l) => l.text.split(' ').length >= 5)
@@ -515,6 +558,8 @@ async function main() {
       // The living world: the director reads the passage, and the next turn's narrator gets it as private notes.
       const read = await until(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p?.direction?.cast?.[0]?.name ?? false`, 'the living world’s read of the passage', 30_000)
       check('the living world reads what the others will do', read === 'Mira', String(read))
+      const replies = await run(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p?.direction?.replies ?? null`)
+      check('…and suggests three replies with it (no extra call)', replies?.length === 3 && replies[1] === '"We should go down now."' && !llmRequests.some((r) => /You suggest replies/.test(r.system)), JSON.stringify(replies))
       const before = llmRequests.length
       await tool('story_turn', { adventure, mode: 'do', text: 'head down the path to the valley' })
       const narr = llmRequests.slice(before).find((r) => /narrat/i.test(r.full) && !/director behind/.test(r.full))
@@ -538,8 +583,17 @@ async function main() {
       await tool('story_game', { story: scenario, action: 'add_var', name: 'Has the key', kind: 'flag' })
       await tool('story_game', { story: scenario, action: 'add_event', name: 'Harvest festival', when: 'turn 2', what: 'Lanterns rise over the valley for the harvest.' })
       await tool('story_game', { story: scenario, action: 'add_ending', name: 'The ridge holds', conditions: 'The player has the key and Mira trusts them.', min_turn: 2, rarity: 'rare' })
+      // A rules-only ending that never holds here (trust moves 10 a turn at most): never reached, whatever the model says.
+      await tool('story_game', { story: scenario, action: 'add_ending', name: 'Bound for life', rules: [{ var: 'Trust (Mira)', op: 'at-least', value: 100 }], min_turn: 2 })
+      // The creator's own scene picture (no rendering): a picture in the library, registered by name.
+      const pngPath = join(work, 'ridge.png')
+      writeFileSync(pngPath, pngSolid(96, 64, [200, 120, 90]))
+      const imported = await run(`return await window.__stores.invoke('assets:import', [${JSON.stringify(pngPath)}])`)
+      const picAsset = (Array.isArray(imported) ? imported[0] : imported)?.id
+      const pic = await tool('story_game', { story: scenario, action: 'add_picture', asset: picAsset, name: 'The ridge at dusk', when: 'on the ridge' })
+      check('a scene picture is registered', pic.game?.pictures?.[0]?.name === 'The ridge at dusk', JSON.stringify(pic.game?.pictures))
       const set = await tool('story_game', { story: scenario, action: 'set', ending_every: 1, title: 'INFO' })
-      check('story_game builds the game', set.game?.vars?.length === 5 && set.game.events.length === 1 && set.game.endings.length === 1, JSON.stringify(set).slice(0, 300))
+      check('story_game builds the game', set.game?.vars?.length === 5 && set.game.events.length === 1 && set.game.endings.length === 2 && /Trust \(Mira\) at least 100/.test(set.game.endings[1].only_while), JSON.stringify(set).slice(0, 300))
       const started = await tool('start_story', { scenario, play_as: 'yourself', begin: false, confirm: true })
       const adventure = started.id ?? started.adventure?.id ?? started.adventure_id
       check('the adventure takes the game', !!(await run(`return !!window.__stores.db.get('adventures', ${JSON.stringify(adventure)})?.game?.vars?.length`)), adventure)
@@ -550,6 +604,8 @@ async function main() {
       check('a number moves by at most its step, with why', s1.vars[id['Trust (Mira)']] === 50 && s1.changes.some((c) => c.why === 'she trusts you more'), JSON.stringify(s1.vars))
       check('text, lists and flags are read', s1.vars[id.Date] === 'Day 1' && s1.vars[id.Inventory].join() === 'rope,torch' && s1.vars[id['Has the key']] === false, JSON.stringify(s1.vars))
       check('an event the story set up is kept', s1.events.some((e) => e.name === 'Meeting at the inn' && e.state === 'upcoming' && !e.planned), JSON.stringify(s1.events))
+      const picked = await run(stateOf(`picture: p.state.picture, pics: a.game.pictures.map((x) => x.id)`))
+      check('the tracker picks the registered picture for the passage', !!picked?.picture && picked.pics.includes(picked.picture), JSON.stringify(picked))
       const before = llmRequests.length
       await tool('story_turn', { adventure, mode: 'say', text: 'Mira, the festival — is it tonight?' })
       const narr = llmRequests.slice(before).find((r) => /## Game state/.test(r.full))
@@ -558,6 +614,7 @@ async function main() {
       check('the narrator is told not to write the box', !!narr && /never write a status box/.test(narr.full))
       const ended = await until(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const e = a.endings?.[0]; return e?.epilogue ? { name: e.name, turn: e.turn, epilogue: e.epilogue, top: e.top } : false`, 'the ending and its epilogue', 30_000)
       check('an ending is reached with its epilogue', ended.name === 'The ridge holds' && ended.turn === 2 && /lanterns went out/.test(ended.epilogue) && ended.top?.[0]?.name === 'Trust (Mira)', JSON.stringify(ended))
+      check('an ending whose rules don’t hold is never reached', !(await run(`return window.__stores.db.get('adventures', ${JSON.stringify(adventure)}).endings.some((e) => e.name === 'Bound for life')`)))
       const recap = await tool('story_game', { story: adventure, action: 'command', name: 'recap' })
       check('/recap answers out of the story', recap.out_of_the_story && /RECAP/.test(recap.text) && (await run(`return window.__stores.db.get('adventures', ${JSON.stringify(adventure)}).asides?.length`)) === 1, JSON.stringify(recap))
       const before2 = llmRequests.length
@@ -581,6 +638,18 @@ async function main() {
       await until(`return !!document.querySelector('[data-game-box]') && !!document.querySelector('[data-aside]')`, 'the box and the aside on the play screen', 30_000)
       const boxText = await run(`return [...document.querySelectorAll('[data-game-box]')].pop().innerText`)
       check('the play screen shows the box', /INFO/i.test(boxText) && /Trust \(Mira\)/.test(boxText) && /the cairn/.test(boxText), boxText.slice(0, 200))
+      check('…and the creator’s picture under its passage', await run(`return !!document.querySelector('[data-scene-picture] img')`))
+      const chips = await until(`const g = document.querySelector('[aria-label="Suggested replies"]'); return g ? g.innerText : false`, 'the suggested replies over the turn box', 15_000)
+      check('suggested replies show as chips', /Ask Mira about the storm/.test(chips) && /We should go down now/.test(chips), chips)
+      if (shots) {
+        await run(`[...document.querySelectorAll('[data-scene-picture]')].pop()?.scrollIntoView({ block: 'center' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('scene-picture')
+        // The chips sit over the turn box: at the bottom, where the bar shows.
+        await run(`[...document.querySelectorAll('*')].filter((x) => x.scrollHeight > x.clientHeight + 200 && getComputedStyle(x).overflowY !== 'visible').forEach((x) => (x.scrollTop = x.scrollHeight)); return true`)
+        await new Promise((r) => setTimeout(r, 1500))
+        await shot('replies')
+      }
       if (shots) await shot('game-box')
       await run(`[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Take a turn')?.click(); return true`)
       await until(`return !!document.querySelector('textarea')`, 'the turn box', 10_000)
@@ -603,9 +672,20 @@ async function main() {
         await new Promise((r) => setTimeout(r, 1500))
         await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Game')?.click(); return true`)
         await new Promise((r) => setTimeout(r, 1200))
-        await run(`[...document.querySelectorAll('button[aria-expanded="false"]')].slice(0, 2).forEach((b) => b.click()); return true`)
+        await run(`[...document.querySelectorAll('button[aria-expanded="false"][aria-label="More details"]')].slice(0, 2).forEach((b) => b.click()); return true`)
         await new Promise((r) => setTimeout(r, 900))
         await shot('scenario-game')
+        // The endings (one with rules, opened) and the scene pictures — any open list closed first.
+        await run(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true`)
+        await new Promise((r) => setTimeout(r, 500))
+        await run(`for (const t of ['endings', 'scene pictures']) [...document.querySelectorAll('button')].find((b) => b.textContent.trim().toLowerCase().startsWith(t) && b.getAttribute('aria-expanded') === 'false')?.click(); return true`)
+        await new Promise((r) => setTimeout(r, 700))
+        await run(`const row = [...document.querySelectorAll('input')].find((i) => i.value === 'Bound for life')?.closest('.rounded-xl'); row?.querySelector('button[aria-label="More details"]')?.click(); row?.scrollIntoView({ block: 'start' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('ending-rules')
+        await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim().toLowerCase().startsWith('scene pictures'))?.scrollIntoView({ block: 'start' }); return true`)
+        await new Promise((r) => setTimeout(r, 700))
+        await shot('scene-pictures')
         // Phone width: the box under the newest passage.
         await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
         await run(`location.hash = '#/play/${adventure}'`)

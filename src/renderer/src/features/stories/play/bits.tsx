@@ -76,7 +76,7 @@ export function Accordion({ title, icon, children, defaultOpen = false, aside }:
   const [open, setOpen] = useState(defaultOpen)
   return (
     <div className="overflow-hidden rounded-2xl border border-line bg-white/[0.025]">
-      <button onClick={() => setOpen((o) => !o)} className="flex h-12 w-full items-center gap-2.5 px-4 text-left transition-colors hover:bg-white/[0.03]">
+      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex h-12 w-full items-center gap-2.5 px-4 text-left transition-colors hover:bg-white/[0.03]">
         {icon && <span className="text-fg-2 [&>svg]:size-4">{icon}</span>}
         <span className="flex-1 text-[12px] font-bold tracking-[0.06em] uppercase">{title}</span>
         {aside}

@@ -116,6 +116,55 @@ ok(G.readTracker({ ending: 'quiet' }, game, undefined, 15, endReq, G.endingsDue(
 ok(G.readTracker({ ending: 'throne' }, game, undefined, 15, endReq, [], id).ending === undefined, 'an ending not being checked is never reached')
 ok(G.topNumbers(game, { trust: 85 })[0].name === 'Trust (Nina)', 'the ending card’s top numbers')
 
+console.log('\nendings with rules on the state (the blueprint’s acceptance cases)')
+{
+  const g = {
+    ...game,
+    endings: [
+      // A rules-only ending: no verdict needed.
+      { id: 'fall', name: 'Fallen', conditions: '', requires: { match: 'all', conds: [{ var: 'trust', op: 'at-most', value: 0 }] } },
+      // Words + rules (AND).
+      { id: 'vault', name: 'The Vault', conditions: 'The player opens the vault.', requires: { match: 'all', conds: [{ var: 'key', op: 'is', value: true }, { var: 'inv', op: 'has', value: 'crowbar' }] } },
+      // Rules (OR) only.
+      { id: 'bond', name: 'Bonded', conditions: '', requires: { match: 'any', conds: [{ var: 'trust', op: 'at-least', value: 90 }, { var: 'inv', op: 'has', value: 'locket' }] } },
+      { id: 'throne', name: 'King of Eden', conditions: 'The player rules the city openly.' }
+    ]
+  }
+  ok(G.endingsDue(g, 9).length === 0, 'no ending is checked at turn 9')
+  ok(G.endingsDue(g, 10).length === 4 && G.endingsDue(g, 15).length === 4 && G.endingsDue(g, 12).length === 0, 'checks at turns 10 and 15, none in between')
+  const due = G.endingsDue(g, 10)
+  ok(G.judgedEndings(due).map((e) => e.id).join() === 'vault,throne', 'only endings with conditions in words go to the tracker')
+  const base = G.valuesOf(g)
+  ok(G.settleEnding(g, due, { ...base, key: true, inv: ['crowbar'] }, 'vault') === 'vault', 'AND: every rule holds and the tracker named it → reached')
+  ok(G.settleEnding(g, due, { ...base, key: true, inv: [] }, 'vault') === undefined, 'AND: one rule fails → the tracker’s word can’t award it')
+  ok(G.settleEnding(g, due, { ...base, key: true, inv: ['crowbar'] }, undefined) === undefined, 'rules hold but the words aren’t met → not reached')
+  ok(G.settleEnding(g, due, { ...base, inv: ['silver locket'] }, undefined) === 'bond', 'OR: one rule holds → a rules-only ending is reached without a verdict')
+  ok(G.settleEnding(g, due, { ...base, trust: 50 }, undefined) === undefined, 'OR: none hold → nothing')
+  ok(G.settleEnding(g, due, { ...base, trust: 0, key: true, inv: ['crowbar'] }, 'vault') === 'fall', 'several met → the first in the creator’s order wins')
+  ok(G.settleEnding(g, due, { ...base, trust: 95 }, 'throne') === 'bond', 'a rules-only ending ahead of a named one wins too')
+  ok(G.settleEnding({ ...g, vars: g.vars.filter((v) => v.id !== 'key') }, due, { ...base, inv: ['crowbar'] }, 'vault') === undefined, 'a rule on a value that’s gone never holds')
+  ok(G.rulesText(g, g.endings[1].requires) === 'Has the vault key is yes and Inventory has crowbar', `the rules in words (“${G.rulesText(g, g.endings[1].requires)}”)`)
+  const req2 = G.trackerRequest({ game: g, turn: 10, passage: 'x', endings: G.judgedEndings(due) })
+  ok(/The Vault” — The player opens the vault\. \(only while Has the vault key is yes and Inventory has crowbar\)/.test(req2.prompt), 'the tracker hears an ending’s rules')
+  ok(req2.schema.properties.ending.enum.join() === 'none,vault,throne', 'rules-only endings aren’t in its choices')
+  ok(G.condHolds(g, { var: 'trust', op: 'at-least', value: 'abc' }, base) === false, 'a malformed rule value never holds')
+  const runs = [{ endings: [{ id: 'vault', name: 'The Vault', turn: 15, actionId: 'a', at: 200 }] }, { endings: [{ id: 'vault', name: 'The Vault', turn: 10, actionId: 'b', at: 100 }, { id: 'bond', name: 'Bonded', turn: 20, actionId: 'c', at: 300 }] }]
+  const found = G.endingsFound(runs)
+  ok(found.length === 2 && found[0].id === 'vault' && found[0].at === 100, 'endings found across playthroughs: one card each, the first time')
+}
+
+console.log('\nthe creator’s scene pictures')
+{
+  const g = { ...game, pictures: [{ id: 'p1', name: 'Nina smiling', assetId: 'a1', when: 'Nina is happy' }, { id: 'p2', name: 'Nina smiling', assetId: 'a2' }, { id: 'p3', name: 'No picture', assetId: '' }] }
+  const req3 = G.trackerRequest({ game: g, turn: 4, passage: 'Nina laughs.', endings: [] })
+  ok(req3.schema.properties.picture.enum.join() === 'none,Nina smiling,Nina smiling 2', 'registered pictures are the only choices (names made unique, ones without a picture left out)')
+  ok(/## Pictures\n- Nina smiling — Nina is happy/.test(req3.prompt), 'with when each fits')
+  ok(G.readTracker({ picture: 'Nina smiling 2' }, g, undefined, 4, req3, [], id).picture === 'p2', 'a picked picture is read to its id')
+  ok(G.readTracker({ picture: 'C:/Users/x/evil.png' }, g, undefined, 4, req3, [], id).picture === undefined, 'anything not registered is ignored (no paths, no URLs)')
+  ok(G.readTracker({ picture: 'none' }, g, undefined, 4, req3, [], id).picture === undefined, '“none” is no picture')
+  ok(!('picture' in G.trackerRequest({ game, turn: 4, passage: 'x', endings: [] }).schema.properties), 'a story without pictures isn’t asked for one')
+}
+
 console.log('\nslash commands')
 const cmds = G.commandsFor([{ id: 'c1', name: '/Recap', description: 'mine', prompt: 'Story recap', aside: true }], [])
 ok(cmds.filter((c) => c.name === 'recap').length === 1 && cmds.find((c) => c.name === 'recap').id === 'c1', 'a story’s own command wins over a built-in of the same name')

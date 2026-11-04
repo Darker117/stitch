@@ -21,6 +21,26 @@ export function livingWorld(adv: Pick<Adventure, 'settings'> | undefined): boole
   return !!adv && adv.settings.livingWorld !== false && !useOffline.getState().slowText
 }
 
+/** Suggested replies for this story (unset = while the living world is on; never on the phone's own model). */
+export function suggestionsOn(adv: Pick<Adventure, 'settings'> | undefined): boolean {
+  return !!adv && (adv.settings.suggestReplies ?? adv.settings.livingWorld !== false) && !useOffline.getState().slowText
+}
+
+/** The newest passage's suggested replies (while it still has the text they were read from). */
+export function repliesFor(adv: Adventure | undefined): string[] {
+  if (!adv || !suggestionsOn(adv)) return []
+  // A picture asked for (See) since doesn't change what you could do next.
+  const last = [...adv.actions].reverse().find((a) => a.type !== 'see')
+  if (!last || !isAiAction(last) || !last.text.trim()) return []
+  const d = last.direction
+  return d && d.sig === textSig(last.text) ? (d.replies ?? []) : []
+}
+
+/** A read that already covers what this story wants of it now. */
+function covers(d: Direction | undefined, sig: string, world: boolean, replies: boolean): boolean {
+  return !!d && d.sig === sig && (!world || !d.light) && (!replies || d.replies !== undefined)
+}
+
 /** The read in progress per adventure: a new turn waits for it (a little), so its notes are about the latest passage. */
 const inflight = new Map<ID, Promise<void>>()
 /** Passages (id + sig) the director came back empty for this session: not asked again on their own. */
@@ -57,14 +77,16 @@ export function directPassage(advId: ID, actionId: ID, opts: { force?: boolean }
 
 async function direct(advId: ID, actionId: ID, opts: { force?: boolean }): Promise<void> {
   const adv = db.get('adventures', advId)
-  if (!adv || !livingWorld(adv)) return
+  const world = livingWorld(adv)
+  const replies = suggestionsOn(adv)
+  if (!adv || (!world && !replies)) return
   const idx = adv.actions.findIndex((a) => a.id === actionId)
   const action = adv.actions[idx]
   if (!action || !isAiAction(action) || !action.text.trim()) return
   const sig = textSig(action.text)
-  if (!opts.force && action.direction?.sig === sig) return
+  if (!opts.force && covers(action.direction, sig, world, replies)) return
   const known = action.altDirections?.[sig]
-  if (known && !opts.force) {
+  if (known && !opts.force && covers(known, sig, world, replies)) {
     await saveDirection(advId, actionId, known)
     return
   }
@@ -85,13 +107,15 @@ async function direct(advId: ID, actionId: ID, opts: { force?: boolean }): Promi
     player: adv.player.name,
     people: peopleOf(adv),
     premise: adv.plot.plotEssentials,
-    previous: previous?.direction && previous.direction.sig === textSig(previous.text) ? previous.direction : undefined
-  })
+    previous: previous?.direction && !previous.direction.light && previous.direction.sig === textSig(previous.text) ? previous.direction : undefined
+  }, { world, replies })
   try {
     const text = await withTextTurn(llm, () =>
-      complete({ system: `${req.system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt: req.prompt, json: true, jsonSchema: req.schema, maxTokens: 900, temperature: 0.4, llm, effort: helperEffort(adv.settings, 'world') })
+      complete({ system: `${req.system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt: req.prompt, json: true, jsonSchema: req.schema, maxTokens: world ? 1000 : 300, temperature: world ? 0.4 : 0.7, llm, effort: helperEffort(adv.settings, 'world') })
     )
-    const read = readDirection(parseJsonLoose<Record<string, unknown>>(text), sig, Date.now(), adv.player.name)
+    const got = readDirection(parseJsonLoose<Record<string, unknown>>(text), sig, Date.now(), adv.player.name, { light: !world })
+    // Replies were asked for: none back is an answer too (not asked again for this version).
+    const read = got && replies && !got.replies ? { ...got, replies: [] } : got
     if (!read) {
       missed.add(`${actionId}:${sig}`)
       console.warn('[stories] the living world read nothing usable', text.slice(0, 300))
@@ -114,9 +138,11 @@ async function saveDirection(advId: ID, actionId: ID, d: Direction): Promise<voi
 
 /** Read the latest passage when it has no read yet (a story just opened, the living world just switched on). */
 export function directLatest(adv: Adventure): void {
-  if (!livingWorld(adv)) return
+  const world = livingWorld(adv)
+  const replies = suggestionsOn(adv)
+  if (!world && !replies) return
   const last = [...adv.actions].reverse().find((a) => isAiAction(a) && a.text.trim())
-  if (!last || last.direction?.sig === textSig(last.text)) return
+  if (!last || covers(last.direction, textSig(last.text), world, replies)) return
   void directPassage(adv.id, last.id)
 }
 
@@ -133,7 +159,7 @@ export function withDirection(a: StoryAction, text: string): Pick<StoryAction, '
 export function directionFor(adv: Adventure, history: StoryAction[]): string {
   if (!livingWorld(adv)) return ''
   const lastAi = [...history].reverse().find((a) => isAiAction(a) && a.text.trim())
-  const direction = lastAi?.direction && lastAi.direction.sig === textSig(lastAi.text) ? lastAi.direction : undefined
+  const direction = lastAi?.direction && !lastAi.direction.light && lastAi.direction.sig === textSig(lastAi.text) ? lastAi.direction : undefined
   const lead = history[history.length - 1]
   const player = lead && isPlayerAction(lead) && lead.type !== 'see' ? lead : undefined
   // The player goes somewhere / skips ahead, or the passage before ended on the way somewhere new.

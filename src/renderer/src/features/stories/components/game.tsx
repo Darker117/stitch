@@ -5,7 +5,7 @@
 import { useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { nanoid } from 'nanoid'
-import { CalendarClock, ChevronDown, Crown, Eye, EyeOff, Flag, Gamepad2, Hash, List, Plus, RefreshCw, Slash, Sparkles, Trash2, Type } from 'lucide-react'
+import { ArrowUp, CalendarClock, ChevronDown, Crown, Eye, EyeOff, Flag, Gamepad2, Hash, ImageIcon, List, Plus, RefreshCw, Slash, Sparkles, Trash2, Type } from 'lucide-react'
 import type { Adventure } from '@shared/types'
 import {
   BUILTIN_COMMANDS,
@@ -14,17 +14,22 @@ import {
   DEFAULT_ENDING_EVERY,
   DEFAULT_ENDING_TURN,
   emptyGame,
+  endingsFound,
   EVENT_STATE_LABEL,
   EVENT_STATES,
   eventsNow,
   formatValue,
+  rulesText,
   stateBefore,
   turnAt,
   valuesOf,
   worldPreset,
+  type EndingCond,
+  type EndingOp,
   type EventState,
   type StoryCommand,
   type StoryEnding,
+  type StoryPicture,
   type StoryEvent,
   type StoryGame,
   type StoryLevel,
@@ -33,14 +38,15 @@ import {
   type VarValue
 } from '@shared/story-game'
 import { Button, IconButton } from '@/components/ui/button'
-import { Switch, SwitchRow } from '@/components/ui/controls'
+import { Segmented, Switch, SwitchRow } from '@/components/ui/controls'
 import { Input, Textarea } from '@/components/ui/input'
 import { Dialog, Select, Tooltip } from '@/components/ui/overlay'
 import { Badge, Field } from '@/components/ui/misc'
 import { errorText } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
-import { db, useCollection } from '@/stores/db'
+import { db, useCollection, useDoc } from '@/stores/db'
+import { AssetPicker, AssetThumb, MediaSlot } from '@/components/media'
 import { toast } from '@/stores/toast'
 import type { StoryInfo } from '../engine/ai'
 import { setEventState, setValues, suggestGame, trackPassage, useGameTrack } from '../engine/game'
@@ -230,15 +236,136 @@ function EventRow({ e, onChange, onRemove }: { e: StoryEvent; onChange: (p: Part
   )
 }
 
-function EndingRow({ e, onChange, onRemove }: { e: StoryEnding; onChange: (p: Partial<StoryEnding>) => void; onRemove: () => void }): React.JSX.Element {
+/** Which rules each kind of value takes. */
+const OPS: Record<VarKind, { value: EndingOp; label: string }[]> = {
+  number: [
+    { value: 'at-least', label: 'at least' },
+    { value: 'at-most', label: 'at most' },
+    { value: 'is', label: 'is' },
+    { value: 'is-not', label: 'is not' }
+  ],
+  flag: [
+    { value: 'is', label: 'is' },
+    { value: 'is-not', label: 'is not' }
+  ],
+  text: [
+    { value: 'has', label: 'has' },
+    { value: 'lacks', label: 'lacks' },
+    { value: 'is', label: 'is' },
+    { value: 'is-not', label: 'is not' }
+  ],
+  list: [
+    { value: 'has', label: 'has' },
+    { value: 'lacks', label: 'lacks' }
+  ]
+}
+
+/** One rule: a value, how it's compared, what to. */
+function CondRow({ c, vars, onChange, onRemove }: { c: EndingCond; vars: StoryVar[]; onChange: (p: Partial<EndingCond>) => void; onRemove: () => void }): React.JSX.Element {
+  const v = vars.find((x) => x.id === c.var)
+  const ops = v ? OPS[v.kind] : OPS.text
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 max-md:gap-1">
+      <Select
+        size="sm"
+        value={v ? c.var : ''}
+        onChange={(id) => {
+          const nv = vars.find((x) => x.id === id)
+          if (!nv) return
+          onChange({ var: id, op: OPS[nv.kind][0].value, value: nv.kind === 'flag' ? true : nv.kind === 'number' ? (nv.max ?? 1) : '' })
+        }}
+        options={[...(v ? [] : [{ value: '', label: 'Pick a value' }]), ...vars.map((x) => ({ value: x.id, label: x.name || 'Unnamed' }))]}
+        className="w-[150px] max-md:min-w-0 max-md:flex-1"
+      />
+      <Select size="sm" value={c.op} onChange={(op) => onChange({ op: op as EndingOp })} options={ops} className="w-[104px]" />
+      {v?.kind === 'flag' ? (
+        <Select size="sm" value={c.value === true || /^(true|yes)$/i.test(String(c.value)) ? 'yes' : 'no'} onChange={(x) => onChange({ value: x === 'yes' })} options={[{ value: 'yes', label: 'yes' }, { value: 'no', label: 'no' }]} className="w-[80px]" />
+      ) : (
+        <Input
+          value={String(c.value ?? '')}
+          onChange={(x) => onChange({ value: v?.kind === 'number' ? (numOr(x.target.value) ?? x.target.value) : x.target.value })}
+          inputMode={v?.kind === 'number' ? 'numeric' : undefined}
+          placeholder={v?.kind === 'number' ? '70' : v?.kind === 'list' ? 'the crown' : 'a word'}
+          className="h-8 min-w-[90px] flex-1 text-[12.5px]"
+        />
+      )}
+      <IconButton label="Remove this rule" size="sm" variant="ghost" onClick={onRemove}>
+        <Trash2 className="size-3.5" />
+      </IconButton>
+    </div>
+  )
+}
+
+function EndingRow({ e, vars, onChange, onRemove, onUp }: { e: StoryEnding; vars: StoryVar[]; onChange: (p: Partial<StoryEnding>) => void; onRemove: () => void; onUp?: () => void }): React.JSX.Element {
+  const rules = e.requires ?? { match: 'all' as const, conds: [] }
+  const setRules = (p: Partial<typeof rules>): void => {
+    const next = { ...rules, ...p }
+    onChange({ requires: next.conds.length ? next : undefined })
+  }
   return (
     <Row
       removeLabel={`Remove ${e.name || 'ending'}`}
       onRemove={onRemove}
-      head={<Input value={e.name} onChange={(x) => onChange({ name: x.target.value })} placeholder="Ending" className="h-8 min-w-0 flex-1 text-[12.5px]" />}
+      head={
+        <>
+          <Input value={e.name} onChange={(x) => onChange({ name: x.target.value })} placeholder="Ending" className="h-8 min-w-0 flex-1 text-[12.5px]" />
+          {e.requires?.conds.length ? <Badge>{e.requires.conds.length} rule{e.requires.conds.length === 1 ? '' : 's'}</Badge> : null}
+          {onUp && (
+            <IconButton label={`Move ${e.name || 'this ending'} up (it wins over the ones below when several are met)`} size="sm" variant="ghost" onClick={onUp}>
+              <ArrowUp className="size-3.5" />
+            </IconButton>
+          )}
+        </>
+      }
     >
-      <Field label="Conditions" help="What has to have happened. The game is strict about it.">
+      <Field label="Conditions" help="What has to have happened, in words — the game is strict about it. Leave it empty when the rules below say it all.">
         <Textarea value={e.conditions} onChange={(x) => onChange({ conditions: x.target.value })} minRows={2} maxRows={6} placeholder="The player rules the city openly, with the council's support" className="text-[12.5px]" />
+      </Field>
+      <Field
+        label="Only while"
+        help={
+          vars.length
+            ? 'Rules on the game’s state, checked after each passage. While they don’t hold the ending can’t be reached, whatever the story says; with rules and no conditions in words it’s reached as soon as they hold.'
+            : 'Add values to the box (a number, a yes / no, a list) to make rules on them.'
+        }
+      >
+        {vars.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            {rules.conds.length > 1 && (
+              <Segmented
+                size="sm"
+                value={rules.match}
+                onChange={(m) => setRules({ match: m as 'all' | 'any' })}
+                items={[
+                  { value: 'all', label: 'All of these' },
+                  { value: 'any', label: 'Any of these' }
+                ]}
+                className="self-start"
+              />
+            )}
+            {rules.conds.map((c, i) => (
+              <CondRow
+                key={i}
+                c={c}
+                vars={vars}
+                onChange={(p) => setRules({ conds: rules.conds.map((x, j) => (j === i ? { ...x, ...p } : x)) })}
+                onRemove={() => setRules({ conds: rules.conds.filter((_, j) => j !== i) })}
+              />
+            ))}
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Plus className="size-3.5" />}
+              className="self-start"
+              onClick={() => {
+                const v = vars.find((x) => x.kind === 'number') ?? vars[0]
+                setRules({ conds: [...rules.conds, { var: v.id, op: OPS[v.kind][0].value, value: v.kind === 'flag' ? true : v.kind === 'number' ? (v.max ?? 1) : '' }] })
+              }}
+            >
+              Add a rule
+            </Button>
+          </div>
+        )}
       </Field>
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Not before turn" className="w-28">
@@ -254,6 +381,28 @@ function EndingRow({ e, onChange, onRemove }: { e: StoryEnding; onChange: (p: Pa
       <Field label="For its epilogue">
         <Textarea value={e.epilogue ?? ''} onChange={(x) => onChange({ epilogue: x.target.value || undefined })} minRows={1} maxRows={4} placeholder="Bittersweet; say what became of Nina" className="text-[12.5px]" />
       </Field>
+    </Row>
+  )
+}
+
+/** One of the creator's scene pictures: the picture, what it's called, when it fits. */
+function PictureRow({ p, onChange, onRemove }: { p: StoryPicture; onChange: (x: Partial<StoryPicture>) => void; onRemove: () => void }): React.JSX.Element {
+  const asset = useDoc('assets', p.assetId)
+  return (
+    <Row
+      removeLabel={`Remove ${p.name || 'picture'}`}
+      onRemove={onRemove}
+      head={
+        <>
+          <span className="size-8 shrink-0 overflow-hidden rounded-lg ring-1 ring-line">{asset ? <AssetThumb asset={asset} className="size-8" rounded="rounded-lg" hoverPlay={false} /> : <ImageIcon className="m-2 size-4 text-fg-3" />}</span>
+          <Input value={p.name} onChange={(x) => onChange({ name: x.target.value })} placeholder="Name (Nina smiling, the tower at night)" className="h-8 min-w-0 flex-1 text-[12.5px]" />
+        </>
+      }
+    >
+      <Field label="When it fits" help="Helps the game pick it: who or what it shows, the mood, the place.">
+        <Input value={p.when ?? ''} onChange={(x) => onChange({ when: x.target.value || undefined })} placeholder="Nina is happy with the player" className="h-8 text-[12.5px]" />
+      </Field>
+      <MediaSlot value={p.assetId} onChange={(id) => id && onChange({ assetId: id })} kind="image" label="The picture" aspect="aspect-[4/3]" className="max-w-[260px]" />
     </Row>
   )
 }
@@ -325,6 +474,10 @@ function NowSection({ adv, game }: { adv: Adventure; game: StoryGame }): React.J
   const events = eventsNow(game, state, turn)
   const last = [...adv.actions].reverse().find((a) => isAiAction(a) && a.text.trim())
   const busy = useGameTrack((s) => (last ? !!s.busy[last.id] : false))
+  // Endings found in any playthrough of this story (the collection); this one's own are marked by turn.
+  const runs = useCollection('adventures')
+  const found = endingsFound(adv.scenarioId ? runs.filter((r) => r.scenarioId === adv.scenarioId) : [adv])
+  const foundIds = new Set(found.map((e) => e.id))
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-2">
@@ -373,14 +526,23 @@ function NowSection({ adv, game }: { adv: Adventure; game: StoryGame }): React.J
       )}
       {game.endings.length > 0 && (
         <div className="flex flex-col gap-1.5">
-          <div className="label-caps">Endings</div>
+          <div className="flex items-baseline gap-2">
+            <div className="label-caps">Endings</div>
+            <span className="text-[11px] text-fg-3 tabular-nums">
+              {game.endings.filter((e) => foundIds.has(e.id)).length} of {game.endings.length} found{adv.scenarioId ? ' across your playthroughs' : ''}
+            </span>
+          </div>
           {game.endings.map((e) => {
             const got = adv.endings?.find((r) => r.id === e.id)
+            const elsewhere = !got && foundIds.has(e.id)
+            const rules = e.requires?.conds.length ? rulesText(game, e.requires) : ''
             return (
               <div key={e.id} className="flex items-center gap-2 text-[12.5px]">
-                <Crown className={cn('size-3.5 shrink-0', got ? 'text-accent' : 'text-fg-3/50')} />
-                <span className={cn('min-w-0 flex-1 truncate', !got && 'text-fg-3')}>{got ? e.name : e.hint || 'Locked'}</span>
-                {got && <span className="text-[11px] text-fg-3 tabular-nums">turn {got.turn}</span>}
+                <Crown className={cn('size-3.5 shrink-0', got ? 'text-accent' : elsewhere ? 'text-accent/50' : 'text-fg-3/50')} />
+                <span className={cn('min-w-0 flex-1 truncate', !got && 'text-fg-3')} title={got || elsewhere ? rules || undefined : undefined}>
+                  {got || elsewhere ? e.name : e.hint || 'Locked'}
+                </span>
+                {got ? <span className="text-[11px] text-fg-3 tabular-nums">turn {got.turn}</span> : elsewhere ? <span className="text-[11px] text-fg-3">another playthrough</span> : null}
               </div>
             )
           })}
@@ -399,7 +561,7 @@ export function GameEditor({ game, onChange, info, adv, className }: { game: Sto
   const g = game ?? emptyGame()
   const set = (p: Partial<StoryGame>): void => onChange({ ...g, ...p })
   const on = !!game && g.enabled !== false
-  const has = g.vars.length + g.events.length + g.endings.length + g.commands.length > 0
+  const has = g.vars.length + g.events.length + g.endings.length + g.commands.length + (g.pictures?.length ?? 0) > 0
 
   const suggest = async (): Promise<void> => {
     setSuggesting(true)
@@ -416,6 +578,8 @@ export function GameEditor({ game, onChange, info, adv, className }: { game: Sto
     }
   }
 
+  const [picking, setPicking] = useState(false)
+  const pictures = g.pictures ?? []
   const list = <K extends 'vars' | 'events' | 'endings' | 'commands'>(key: K) => ({
     change: (id: string, p: Partial<StoryGame[K][number]>) => set({ [key]: (g[key] as StoryGame[K][number][]).map((x) => (x.id === id ? { ...x, ...p } : x)) } as Partial<StoryGame>),
     remove: (id: string) => set({ [key]: (g[key] as StoryGame[K][number][]).filter((x) => x.id !== id) } as Partial<StoryGame>)
@@ -492,10 +656,17 @@ export function GameEditor({ game, onChange, info, adv, className }: { game: Sto
       </Accordion>
 
       <Accordion title="Endings" icon={<Crown />} aside={g.endings.length ? <Badge>{g.endings.length}</Badge> : undefined}>
-        <p className="-mt-1 text-[11.5px] text-fg-3">Checked from each ending’s turn on, every few turns. The first whose conditions are met is reached: an ending card with its epilogue — and the story can go on.</p>
+        <p className="-mt-1 text-[11.5px] text-fg-3">Checked from each ending’s turn on, every few turns. When several are met, the one highest in this list wins: an ending card with its epilogue — and the story can go on.</p>
         <div className="flex flex-col gap-2">
-          {g.endings.map((e) => (
-            <EndingRow key={e.id} e={e} onChange={(p) => endings.change(e.id, p)} onRemove={() => endings.remove(e.id)} />
+          {g.endings.map((e, i) => (
+            <EndingRow
+              key={e.id}
+              e={e}
+              vars={g.vars.filter((v) => v.name.trim())}
+              onChange={(p) => endings.change(e.id, p)}
+              onRemove={() => endings.remove(e.id)}
+              onUp={i > 0 ? () => set({ endings: [...g.endings.slice(0, i - 1), e, g.endings[i - 1], ...g.endings.slice(i + 1)] }) : undefined}
+            />
           ))}
           <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} className="self-start" onClick={() => set({ enabled: game ? g.enabled : true, endings: [...g.endings, { id: nanoid(8), name: '', conditions: '' }] })}>
             Add ending
@@ -504,6 +675,30 @@ export function GameEditor({ game, onChange, info, adv, className }: { game: Sto
         <Field label="Check every" className="w-36">
           <Input value={g.endingEvery === undefined ? '' : String(g.endingEvery)} onChange={(e) => set({ endingEvery: numOr(e.target.value) })} inputMode="numeric" placeholder={`${DEFAULT_ENDING_EVERY} turns`} className="h-8 text-[12.5px]" />
         </Field>
+      </Accordion>
+
+      <Accordion title="Scene pictures" icon={<ImageIcon />} aside={pictures.length ? <Badge>{pictures.length}</Badge> : undefined}>
+        <p className="-mt-1 text-[11.5px] text-fg-3">Your own pictures for this story — nothing is rendered. After each passage the game picks the one that fits (or none) and shows it under the passage.</p>
+        <div className="flex flex-col gap-2">
+          {pictures.map((p) => (
+            <PictureRow key={p.id} p={p} onChange={(x) => set({ pictures: pictures.map((y) => (y.id === p.id ? { ...y, ...x } : y)) })} onRemove={() => set({ pictures: pictures.filter((y) => y.id !== p.id) })} />
+          ))}
+          <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} className="self-start" onClick={() => setPicking(true)}>
+            Add pictures
+          </Button>
+        </div>
+        <AssetPicker
+          open={picking}
+          onClose={() => setPicking(false)}
+          kinds={['image']}
+          multiple
+          title="Scene pictures"
+          onPick={(assets) => {
+            setPicking(false)
+            const add = assets.filter((a) => !pictures.some((p) => p.assetId === a.id)).map((a) => ({ id: nanoid(8), name: (a.name ?? 'Picture').replace(/\.[a-z0-9]{2,5}$/i, ''), assetId: a.id }))
+            if (add.length) set({ enabled: game ? g.enabled : true, pictures: [...pictures, ...add] })
+          }}
+        />
       </Accordion>
 
       <Accordion title="Slash commands" icon={<Slash />} aside={g.commands.length ? <Badge>{g.commands.length}</Badge> : undefined}>

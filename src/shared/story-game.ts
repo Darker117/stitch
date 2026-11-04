@@ -8,6 +8,13 @@
 // on that passage (`StoryAction.state`, so Retry, Undo and another version of the passage each have their own), and
 // the next turn's context carries it (`gameContext`). Events whose time has come are handed to the narrator to weave
 // in. Pure.
+//
+// The blueprint for OOC-style turns (the user's, 2026-11-04) adds: endings that can require rules on the state (all /
+// any of "Trust at least 70", "Has the key") — checked by code against the state AFTER the passage, so the narrator's
+// words can never award an ending the state doesn't allow; endings with rules alone need no model's verdict; the first
+// in the creator's order wins when several are met (`settleEnding`). And the creator's own scene pictures
+// (`StoryGame.pictures`): registered library pictures with a name, one picked per passage by the same tracker call from
+// the registered names only (`TurnState.picture`) — no generation, nothing outside what the creator registered.
 
 import type { ID } from './types'
 
@@ -72,11 +79,27 @@ export interface TrackedEvent {
   since: number
 }
 
+/** A rule an ending needs on the game's state (numbers: at least / at most / is; yes-no: is; text and lists: has / lacks). */
+export type EndingOp = 'at-least' | 'at-most' | 'is' | 'is-not' | 'has' | 'lacks'
+export interface EndingCond {
+  /** The variable (its id). One that's gone never holds. */
+  var: ID
+  op: EndingOp
+  value: VarValue
+}
+export interface EndingRules {
+  /** all = every rule holds (AND); any = at least one (OR). */
+  match: 'all' | 'any'
+  conds: EndingCond[]
+}
+
 export interface StoryEnding {
   id: ID
   name: string
-  /** What has to have happened (the tracker is strict about it). */
+  /** What has to have happened (the tracker is strict about it). Empty = its rules alone decide. */
   conditions: string
+  /** Rules on the state it needs (checked by code, after the passage): never reached while they don't hold. */
+  requires?: EndingRules
   /** Not before this turn (default 10). */
   minTurn?: number
   rarity?: 'common' | 'rare' | 'epic' | 'legendary'
@@ -84,6 +107,17 @@ export interface StoryEnding {
   hint?: string
   /** Steers its epilogue. */
   epilogue?: string
+}
+
+/** A picture the creator registered for the story: shown under a passage when the tracker picks it by name. */
+export interface StoryPicture {
+  id: ID
+  /** What it's called (the tracker picks by this). */
+  name: string
+  /** A library picture. */
+  assetId: ID
+  /** When it fits ("Nina smiling", "the tower at night"). */
+  when?: string
 }
 
 export interface StoryCommand {
@@ -110,6 +144,8 @@ export interface StoryGame {
   /** Endings are checked every this many turns from their minimum turn (default 5). */
   endingEvery?: number
   commands: StoryCommand[]
+  /** The creator's own scene pictures (no generation): one is picked per passage when one fits. */
+  pictures?: StoryPicture[]
 }
 
 // ─── What a turn keeps ───────────────────────────────────────────────────────
@@ -128,6 +164,8 @@ export interface TurnState {
   events?: TrackedEvent[]
   /** The ending this passage reached. */
   ending?: { id: ID; epilogue?: string }
+  /** The creator's picture that shows this passage (`StoryGame.pictures`). */
+  picture?: ID
   /** The passage text this was read from (`textSig`) — each version of a passage has its own. */
   sig: string
   at: number
@@ -392,7 +430,7 @@ export interface TrackerInput {
   passage: string
   /** A few passages before it, for what's going on. */
   recent?: string
-  /** Endings being checked this turn. */
+  /** Endings being checked this turn that need a verdict (ones with conditions in words; `judgedEndings`). */
   endings: StoryEnding[]
   player?: string
 }
@@ -416,6 +454,7 @@ Rules:
 - Lists: what was gained (add) and what was lost, used up or given away (remove), in a few words each.
 - Events: every event listed, with its state now — upcoming (not yet), due (its time has come but the story hasn't shown it), active (happening or under way), done, failed or missed (its time passed without it).
 - Endings: name one only if the story has now fully met its conditions — be strict. Otherwise "none".
+- Picture: the one listed picture that best shows the end of the passage, or "none" when none fits.
 - Values are short: a few words each. Reply with the JSON object only.`
 
 function varSchema(v: StoryVar): Record<string, unknown> {
@@ -462,7 +501,9 @@ export function trackerRequest(t: TrackerInput): TrackerRequest {
       `## Events\n${eventLines.length ? eventLines.join('\n') : '(none yet)'}${storyEvents ? '\nAlso add any NEW event the passage sets up — an appointment, a promise, a threat, a deadline, a plan someone is carrying out — as upcoming, with when it is meant to happen. Not ordinary actions that are already over.' : ''}`
     )
   }
-  if (t.endings.length) parts.push(`## Endings to check\n${t.endings.map((e) => `- ${e.id}: “${e.name}” — ${e.conditions.trim()}`).join('\n')}`)
+  if (t.endings.length) parts.push(`## Endings to check\n${t.endings.map((e) => `- ${e.id}: “${e.name}” — ${e.conditions.trim()}${e.requires?.conds.length ? ` (only while ${rulesText(game, e.requires)})` : ''}`).join('\n')}`)
+  const pictures = picturesOf(game)
+  if (pictures.length) parts.push(`## Pictures\n${pictures.map((p) => `- ${p.key}${p.when ? ` — ${p.when}` : ''}`).join('\n')}`)
   if (t.recent?.trim()) parts.push(`## Earlier\n${t.recent.trim()}`)
   if (t.action?.trim()) parts.push(`## The player's action${t.player ? ` (${t.player})` : ''}\n${t.action.trim()}`)
   parts.push(`## The newest passage (turn ${t.turn})\n${t.passage.trim()}`)
@@ -486,10 +527,15 @@ export function trackerRequest(t: TrackerInput): TrackerRequest {
     props.ending = { type: 'string', enum: ['none', ...t.endings.map((e) => e.id)] }
     required.push('ending')
   }
+  if (pictures.length) {
+    props.picture = { type: 'string', enum: ['none', ...pictures.map((p) => p.key)] }
+    required.push('picture')
+  }
   const shape = [
     game.vars.length ? `"vars": { ${game.vars.map((v) => `"${keys[v.id]}": ${v.kind === 'number' ? '{ "change": 0, "why": "" }' : v.kind === 'flag' ? 'true' : v.kind === 'list' ? '{ "add": [], "remove": [] }' : '"…"'}`).join(', ')} }` : '',
     game.events.length || storyEvents ? '"events": [{ "name": "…", "state": "upcoming|due|active|done|failed|missed", "when": "…", "note": "…" }]' : '',
-    t.endings.length ? `"ending": "none" or one of ${t.endings.map((e) => `"${e.id}"`).join(', ')}` : ''
+    t.endings.length ? `"ending": "none" or one of ${t.endings.map((e) => `"${e.id}"`).join(', ')}` : '',
+    pictures.length ? `"picture": "none" or one of ${pictures.map((p) => JSON.stringify(p.key)).join(', ')}` : ''
   ].filter(Boolean)
   parts.push(`Reply with JSON: { ${shape.join(', ')} }`)
   return { system: TRACKER_SYSTEM, prompt: parts.join('\n\n'), schema: { type: 'object', properties: props, required }, keys }
@@ -499,7 +545,24 @@ export interface TrackerRead {
   vars: Record<ID, VarValue>
   changes: VarChange[]
   events: TrackedEvent[]
+  /** The ending the tracker named (only a candidate: `settleEnding` decides). */
   ending?: ID
+  /** A registered picture it picked (its id). */
+  picture?: ID
+}
+
+/** The registered pictures with the names the tracker picks by (made unique). */
+export function picturesOf(game: StoryGame): { id: ID; key: string; when?: string }[] {
+  const used = new Set<string>()
+  const out: { id: ID; key: string; when?: string }[] = []
+  for (const p of game.pictures ?? []) {
+    if (!p.assetId) continue
+    let k = p.name.trim() || 'Picture'
+    for (let i = 2; used.has(k.toLowerCase()); i++) k = `${p.name.trim() || 'Picture'} ${i}`
+    used.add(k.toLowerCase())
+    out.push({ id: p.id, key: k, ...(p.when?.trim() ? { when: p.when.trim() } : {}) })
+  }
+  return out
 }
 
 const asObj = (x: unknown): Record<string, unknown> | undefined => (x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : undefined)
@@ -573,7 +636,11 @@ export function readTracker(raw: unknown, game: StoryGame, before: TurnState | u
   const endIds = new Set(endings.map((e) => e.id))
   const endRaw = asStr(obj.ending)
   const ending = endIds.has(endRaw) ? endRaw : endings.find((e) => norm(e.name) === norm(endRaw))?.id
-  return { vars, changes, events, ...(ending ? { ending } : {}) }
+  // Only a picture the creator registered: by its key, else its name.
+  const picRaw = norm(asStr(obj.picture ?? obj.image))
+  const pics = picturesOf(game)
+  const picture = picRaw && picRaw !== 'none' ? pics.find((p) => norm(p.key) === picRaw)?.id : undefined
+  return { vars, changes, events, ...(ending ? { ending } : {}), ...(picture ? { picture } : {}) }
 }
 
 function same(a: VarValue | undefined, b: VarValue | undefined): boolean {
@@ -631,7 +698,93 @@ export function endingsDue(game: StoryGame, turn: number, reached: ID[] = []): S
   if (!gameOn(game) || !game.endings.length) return []
   const every = Math.max(1, Math.round(game.endingEvery ?? DEFAULT_ENDING_EVERY))
   const done = new Set(reached)
-  return game.endings.filter((e) => !done.has(e.id) && e.conditions.trim() && turn >= (e.minTurn ?? DEFAULT_ENDING_TURN) && (turn - (e.minTurn ?? DEFAULT_ENDING_TURN)) % every === 0)
+  return game.endings.filter((e) => !done.has(e.id) && (e.conditions.trim() || !!e.requires?.conds.length) && turn >= (e.minTurn ?? DEFAULT_ENDING_TURN) && (turn - (e.minTurn ?? DEFAULT_ENDING_TURN)) % every === 0)
+}
+
+/** The due endings that need the tracker's verdict (conditions in words); ones with rules alone are code's to decide. */
+export function judgedEndings(due: StoryEnding[]): StoryEnding[] {
+  return due.filter((e) => e.conditions.trim())
+}
+
+/** Does one rule hold for these values? A variable that's gone, or a value of the wrong kind, never does. */
+export function condHolds(game: StoryGame, c: EndingCond, values: Record<ID, VarValue>): boolean {
+  const v = game.vars.find((x) => x.id === c.var)
+  if (!v) return false
+  const val = values[v.id]
+  const low = (x: unknown): string => String(x ?? '').trim().toLowerCase()
+  if (v.kind === 'number') {
+    const n = typeof val === 'number' ? val : Number(val)
+    const want = typeof c.value === 'number' ? c.value : Number(c.value)
+    if (!Number.isFinite(n) || !Number.isFinite(want)) return false
+    if (c.op === 'at-least') return n >= want
+    if (c.op === 'at-most') return n <= want
+    if (c.op === 'is') return n === want
+    if (c.op === 'is-not') return n !== want
+    return false
+  }
+  if (v.kind === 'flag') {
+    const want = typeof c.value === 'boolean' ? c.value : /^(true|yes|y|on|1)$/i.test(String(c.value))
+    if (c.op === 'is') return !!val === want
+    if (c.op === 'is-not') return !!val !== want
+    return false
+  }
+  if (v.kind === 'list') {
+    const items = Array.isArray(val) ? val.map(low) : []
+    const want = low(c.value)
+    const has = !!want && items.some((it) => it === want || (want.length > 2 && it.includes(want)))
+    if (c.op === 'has') return has
+    if (c.op === 'lacks') return !has
+    return false
+  }
+  const text = low(val)
+  const want = low(c.value)
+  if (c.op === 'is') return text === want
+  if (c.op === 'is-not') return text !== want
+  if (c.op === 'has') return !!want && text.includes(want)
+  if (c.op === 'lacks') return !want || !text.includes(want)
+  return false
+}
+
+/** All / any of the rules hold (no rules = they do). */
+export function rulesHold(game: StoryGame, rules: EndingRules | undefined, values: Record<ID, VarValue>): boolean {
+  const conds = rules?.conds ?? []
+  if (!conds.length) return true
+  return rules!.match === 'any' ? conds.some((c) => condHolds(game, c, values)) : conds.every((c) => condHolds(game, c, values))
+}
+
+const OP_WORDS: Record<EndingOp, string> = { 'at-least': 'at least', 'at-most': 'at most', is: 'is', 'is-not': 'is not', has: 'has', lacks: 'lacks' }
+
+/** The rules in words ("Trust at least 70 and Inventory has the key"). */
+export function rulesText(game: StoryGame, rules: EndingRules | undefined): string {
+  const parts = (rules?.conds ?? []).map((c) => {
+    const v = game.vars.find((x) => x.id === c.var)
+    const val = v?.kind === 'flag' ? (c.value === true || /^(true|yes)$/i.test(String(c.value)) ? 'yes' : 'no') : String(c.value)
+    return `${v?.name || '(a removed value)'} ${OP_WORDS[c.op]} ${val}`
+  })
+  return parts.join(rules?.match === 'any' ? ' or ' : ' and ')
+}
+
+/**
+ * The ending a passage reaches, if any: the due endings in the creator's order (the first wins), each only while its
+ * rules hold on the state after the passage; one with conditions in words also needs the tracker to have named it.
+ */
+export function settleEnding(game: StoryGame, due: StoryEnding[], values: Record<ID, VarValue>, named?: ID): ID | undefined {
+  for (const e of due) {
+    if (!rulesHold(game, e.requires, values)) continue
+    if (!e.conditions.trim()) {
+      if (e.requires?.conds.length) return e.id
+      continue
+    }
+    if (e.id === named) return e.id
+  }
+  return undefined
+}
+
+/** Endings found in any playthrough of the story (one card per ending, the first time it was reached). */
+export function endingsFound(runs: { endings?: ReachedEnding[] }[]): ReachedEnding[] {
+  const out = new Map<ID, ReachedEnding>()
+  for (const r of runs) for (const e of r.endings ?? []) if (!out.has(e.id) || out.get(e.id)!.at > e.at) out.set(e.id, e)
+  return [...out.values()].sort((a, b) => a.at - b.at)
 }
 
 /** The two highest numbers, for the ending card. */

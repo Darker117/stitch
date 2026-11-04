@@ -29,9 +29,12 @@ import {
   eventsNow,
   findVar,
   formatValue,
+  rulesText,
   stateBefore,
   turnAt,
   valuesOf,
+  type EndingCond,
+  type EndingOp,
   type EventState,
   type StoryEnding,
   type StoryGame,
@@ -111,6 +114,7 @@ const SETTING: Record<string, { key: keyof AdventureSettings; kind: Kind; min?: 
   bubbles: { key: 'bubbles', kind: ['off', 'auto', 'always'] },
   cast_voices: { key: 'castVoices', kind: 'bool' },
   living_world: { key: 'livingWorld', kind: 'bool' },
+  suggest_replies: { key: 'suggestReplies', kind: 'bool' },
   raw_output: { key: 'rawOutput', kind: 'bool' },
   context_warning: { key: 'contextWarning', kind: 'bool' },
   theme: { key: 'theme', kind: ['dynamic', 'orcish', 'atlantis', 'smores', 'cyber'] },
@@ -364,7 +368,7 @@ const updateStory: AppTool = {
     name: 'update_story',
     group: 'stories',
     description:
-      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, living_world (default on: after each passage the story model notes what the other characters want and will do next so they act on their own; new scenes open on the place, the story’s own rules are restated every turn, slips like a closing “What do you do?” are tidied out), stills { aspect, trigger, continuity, faces, panels (a busy moment as one page of panels), lettering (model | stitch), page_style (manga | manhwa | comic | auto), write_prompt (the story model writes the picture’s prompt), layout (single | manga | manhwa | comic | auto — every See as a manga / manhwa / comic page the story model storyboards, every line, thought and narration lettered; auto = a page when the story’s image style is Manga or its look says manhwa), page_panels (panels a page at most, 1–7; 0 = as the moment needs), page_method (layout = the image editor fills the page’s coloured layout in one render | boxes = a layout-box model (MOSS-Image, Ideogram 4) draws it from boxes, the editor puts the characters in | panels = each panel painted by the stills’ model, put together and lettered by Stitch | auto), page_color (color | bw = black and white with screentone | auto = manga black and white, the rest colour), panel_checks (look at every panel with a vision model and repair / redraw disfigured ones; default on while one is set up), checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip, settings { steps, sampler, scheduler, cfg, shift, seed… of the clips’ video model — recipe_params lists them; null clears one } }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing / world (one helper — world = the living world’s read; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
+      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, living_world (default on: after each passage the story model notes what the other characters want and will do next so they act on their own; new scenes open on the place, the story’s own rules are restated every turn, slips like a closing “What do you do?” are tidied out), suggest_replies (up to three suggested replies as chips over the turn box; default on while the living world is, on without it = a short call per passage), stills { aspect, trigger, continuity, faces, panels (a busy moment as one page of panels), lettering (model | stitch), page_style (manga | manhwa | comic | auto), write_prompt (the story model writes the picture’s prompt), layout (single | manga | manhwa | comic | auto — every See as a manga / manhwa / comic page the story model storyboards, every line, thought and narration lettered; auto = a page when the story’s image style is Manga or its look says manhwa), page_panels (panels a page at most, 1–7; 0 = as the moment needs), page_method (layout = the image editor fills the page’s coloured layout in one render | boxes = a layout-box model (MOSS-Image, Ideogram 4) draws it from boxes, the editor puts the characters in | panels = each panel painted by the stills’ model, put together and lettered by Stitch | auto), page_color (color | bw = black and white with screentone | auto = manga black and white, the rest colour), panel_checks (look at every panel with a vision model and repair / redraw disfigured ones; default on while one is set up), checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip, settings { steps, sampler, scheduler, cfg, shift, seed… of the clips’ video model — recipe_params lists them; null clears one } }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing / world (one helper — world = the living world’s read; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
     parameters: {
       type: 'object',
       properties: {
@@ -894,7 +898,8 @@ function gameSummary(game: StoryGame | undefined, adv?: Adventure): Record<strin
     vars: game.vars.map((v) => ({ name: v.name, kind: v.kind, ...(v.hint ? { hint: v.hint } : {}), ...(v.start !== undefined ? { start: v.start } : {}), ...(v.kind === 'number' ? { min: v.min, max: v.max, ...(v.levels?.length ? { levels: v.levels.map((l) => `${l.name} ${l.min}–${l.max}: ${clipText(l.prompt, 80)}`) } : {}) } : {}), shown: v.show ?? v.kind !== 'list' })),
     events: game.events.map((e) => ({ name: e.name, when: e.when, what: clipText(e.what, 160) })),
     story_events: game.storyEvents !== false,
-    endings: game.endings.map((e) => ({ name: e.name, conditions: clipText(e.conditions, 160), min_turn: e.minTurn ?? DEFAULT_ENDING_TURN, ...(e.rarity ? { rarity: e.rarity } : {}), ...(adv ? { reached: !!adv.endings?.some((r) => r.id === e.id) } : {}) })),
+    endings: game.endings.map((e) => ({ name: e.name, conditions: clipText(e.conditions, 160), ...(e.requires?.conds.length ? { only_while: rulesText(game, e.requires) } : {}), min_turn: e.minTurn ?? DEFAULT_ENDING_TURN, ...(e.rarity ? { rarity: e.rarity } : {}), ...(adv ? { reached: !!adv.endings?.some((r) => r.id === e.id) } : {}) })),
+    ...(game.pictures?.length ? { pictures: game.pictures.map((p) => ({ name: p.name, asset: p.assetId, ...(p.when ? { when: p.when } : {}) })) } : {}),
     ending_every: game.endingEvery ?? DEFAULT_ENDING_EVERY,
     commands: game.commands.map((c) => ({ name: `/${c.name}`, description: c.description, aside: !!c.aside }))
   }
@@ -906,7 +911,8 @@ function gameSummary(game: StoryGame | undefined, adv?: Adventure): Record<strin
       turn,
       values: Object.fromEntries(game.vars.map((v) => [v.name, formatValue(v, values[v.id])])),
       events: eventsNow(game, state, turn + 1).map((e) => ({ name: e.name, state: e.state, ...(e.when ? { when: e.when } : {}), ...(e.planned ? {} : { set_up_by_the_story: true }) })),
-      endings_reached: (adv.endings ?? []).map((r) => ({ name: r.name, turn: r.turn, ...(r.epilogue ? { epilogue: clipText(r.epilogue, 400) } : {}) }))
+      endings_reached: (adv.endings ?? []).map((r) => ({ name: r.name, turn: r.turn, ...(r.epilogue ? { epilogue: clipText(r.epilogue, 400) } : {}) })),
+      ...(state?.picture ? { picture: game.pictures?.find((p) => p.id === state.picture)?.name } : {})
     }
   }
   return out
@@ -917,14 +923,14 @@ const storyGame: AppTool = {
     name: 'story_game',
     group: 'stories',
     description:
-      'A story’s game (play side panel → Adventure → Game; the scenario editor’s Game tab) — the systems Stitch keeps after every passage, so a story plays like a game on any model: a box under each passage with its state (vars: text such as the date / time / location / weather, numbers with levels whose notes steer the narrator while the number is in range, yes / no flags, lists such as an inventory), events (planned ones with when + what, woven into the story once due, plus ones the story sets up itself; each upcoming / due / active / done / failed / missed), endings (conditions checked every few turns from their minimum turn → an ending card with an epilogue; the story can go on) and slash commands (built in: /recap /inner /diary /ooc /suggest answer out of the story, /timeskip /describe /twist play the next turn; plus the story’s own and the user’s). Actions: get (the game, and for an adventure where things stand now); setup (the story model proposes the game from the story — adds what’s missing); on / off; set { title, story_events, ending_every }; add_var / edit_var { name, kind text|number|flag|list, hint, start, min, max, step, show, levels [{ name, min, max, prompt }] }; remove_var { name }; add_event { name, when, what }; remove_event { name }; add_ending { name, conditions, min_turn, rarity common|rare|epic|legendary, hint, epilogue }; remove_ending { name }; add_command { name, description, prompt ({{input}}, {{input|what to use without it}}, {{user}}), aside }; remove_command { name }; for adventures only: values { values: { "<var name>": value } } (set where things stand now), event { name, state } (or state "remove" for one the story set up), track (read the latest passage again), command { name, input } (run a slash command: out-of-story ones answer apart, the others play the next turn).',
+      'A story’s game (play side panel → Adventure → Game; the scenario editor’s Game tab) — the systems Stitch keeps after every passage, so a story plays like a game on any model: a box under each passage with its state (vars: text such as the date / time / location / weather, numbers with levels whose notes steer the narrator while the number is in range, yes / no flags, lists such as an inventory), events (planned ones with when + what, woven into the story once due, plus ones the story sets up itself; each upcoming / due / active / done / failed / missed), endings (conditions checked every few turns from their minimum turn → an ending card with an epilogue; the story can go on) and slash commands (built in: /recap /inner /diary /ooc /suggest answer out of the story, /timeskip /describe /twist play the next turn; plus the story’s own and the user’s). Actions: get (the game, and for an adventure where things stand now); setup (the story model proposes the game from the story — adds what’s missing); on / off; set { title, story_events, ending_every }; add_var / edit_var { name, kind text|number|flag|list, hint, start, min, max, step, show, levels [{ name, min, max, prompt }] }; remove_var { name }; add_event { name, when, what }; remove_event { name }; add_ending { name, conditions (in words, judged strictly; may be empty with rules), rules [{ var, op at-least|at-most|is|is-not|has|lacks, value }] + match all|any (checked by code on the state after each passage — an ending whose rules don’t hold is never reached, one with rules and no conditions is reached as soon as they hold; the first ending in the list wins when several are met), min_turn, rarity common|rare|epic|legendary, hint, epilogue }; remove_ending { name }; add_picture { asset (an image asset id), name, when } — the creator’s own scene pictures: after each passage the game picks the one that fits (or none) and shows it under the passage, nothing rendered; remove_picture { name }; add_command { name, description, prompt ({{input}}, {{input|what to use without it}}, {{user}}), aside }; remove_command { name }; for adventures only: values { values: { "<var name>": value } } (set where things stand now), event { name, state } (or state "remove" for one the story set up), track (read the latest passage again), command { name, input } (run a slash command: out-of-story ones answer apart, the others play the next turn).',
     parameters: {
       type: 'object',
       properties: {
         story: { type: 'string', description: 'The adventure or scenario (id or title).' },
         action: {
           type: 'string',
-          enum: ['get', 'setup', 'on', 'off', 'set', 'add_var', 'edit_var', 'remove_var', 'add_event', 'remove_event', 'add_ending', 'remove_ending', 'add_command', 'remove_command', 'values', 'event', 'track', 'command']
+          enum: ['get', 'setup', 'on', 'off', 'set', 'add_var', 'edit_var', 'remove_var', 'add_event', 'remove_event', 'add_ending', 'remove_ending', 'add_picture', 'remove_picture', 'add_command', 'remove_command', 'values', 'event', 'track', 'command']
         },
         name: { type: 'string' },
         kind: { type: 'string', enum: ['text', 'number', 'flag', 'list'] },
@@ -938,6 +944,13 @@ const storyGame: AppTool = {
         when: { type: 'string' },
         what: { type: 'string' },
         conditions: { type: 'string' },
+        rules: {
+          type: 'array',
+          description: 'add_ending: rules on the state, e.g. [{ "var": "Trust", "op": "at-least", "value": 70 }].',
+          items: { type: 'object', properties: { var: { type: 'string' }, op: { type: 'string', enum: ['at-least', 'at-most', 'is', 'is-not', 'has', 'lacks'] }, value: {} }, required: ['var', 'op', 'value'] }
+        },
+        match: { type: 'string', enum: ['all', 'any'], description: 'add_ending: all rules (default) or any of them.' },
+        asset: { type: 'string', description: 'add_picture: the image asset id.' },
         min_turn: { type: 'number' },
         rarity: { type: 'string' },
         epilogue: { type: 'string' },
@@ -1016,10 +1029,47 @@ const storyGame: AppTool = {
       return report()
     }
     if (action === 'add_ending') {
-      if (!str(args.name) || !str(args.conditions)) return fail('add_ending needs name and conditions.')
+      // Rules by var name → the var's id; an unknown var or rule is refused (it could never hold).
+      const conds: EndingCond[] = []
+      for (const r of Array.isArray(args.rules) ? (args.rules as Record<string, unknown>[]) : []) {
+        const v = findVar(game, str(r?.var))
+        const op = str(r?.op) as EndingOp
+        if (!v) return fail(`No var “${str(r?.var)}” for a rule — add_var first.`)
+        if (!['at-least', 'at-most', 'is', 'is-not', 'has', 'lacks'].includes(op)) return fail(`Unknown rule “${op}”.`)
+        conds.push({ var: v.id, op, value: v.kind === 'number' ? Number(r.value) : v.kind === 'flag' ? r.value === true || /^(true|yes)$/i.test(String(r.value)) : str(r.value) })
+      }
+      if (!str(args.name) || (!str(args.conditions) && !conds.length)) return fail('add_ending needs a name and conditions, rules, or both.')
       const rarity = ['common', 'rare', 'epic', 'legendary'].includes(str(args.rarity)) ? (str(args.rarity) as StoryEnding['rarity']) : undefined
-      game.endings = [...game.endings, { id: nanoid(8), name: str(args.name), conditions: str(args.conditions), ...(args.min_turn !== undefined ? { minTurn: num(args.min_turn, 1, 10000, DEFAULT_ENDING_TURN) } : {}), ...(rarity ? { rarity } : {}), ...(str(args.hint) ? { hint: str(args.hint) } : {}), ...(str(args.epilogue) ? { epilogue: str(args.epilogue) } : {}) }]
+      game.endings = [
+        ...game.endings,
+        {
+          id: nanoid(8),
+          name: str(args.name),
+          conditions: str(args.conditions),
+          ...(conds.length ? { requires: { match: str(args.match) === 'any' ? 'any' : 'all', conds } } : {}),
+          ...(args.min_turn !== undefined ? { minTurn: num(args.min_turn, 1, 10000, DEFAULT_ENDING_TURN) } : {}),
+          ...(rarity ? { rarity } : {}),
+          ...(str(args.hint) ? { hint: str(args.hint) } : {}),
+          ...(str(args.epilogue) ? { epilogue: str(args.epilogue) } : {})
+        }
+      ]
       game.enabled ??= true
+      await save(game)
+      return report()
+    }
+    if (action === 'add_picture') {
+      const asset = db.get('assets', str(args.asset))
+      if (!asset || asset.kind !== 'image') return fail('add_picture needs asset = the id of an image in the library.')
+      const name = str(args.name) || (asset.name ?? 'Picture').replace(/\.[a-z0-9]{2,5}$/i, '')
+      game.pictures = [...(game.pictures ?? []).filter((p) => p.assetId !== asset.id), { id: nanoid(8), name, assetId: asset.id, ...(str(args.when) ? { when: str(args.when) } : {}) }]
+      game.enabled ??= true
+      await save(game)
+      return report()
+    }
+    if (action === 'remove_picture') {
+      const x = named(game.pictures ?? [], args.name)
+      if (!x) return fail(`No picture named “${str(args.name)}”.`)
+      game.pictures = (game.pictures ?? []).filter((p) => p.id !== x.id)
       await save(game)
       return report()
     }

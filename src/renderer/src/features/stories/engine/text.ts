@@ -106,6 +106,9 @@ export function cleanOutput(raw: string, opts: { raw?: boolean } = {}): string {
     .join('\n')
     .replace(/^\s*(narrator|assistant|ai|story)\s*:\s*/i, '')
     .replace(/\[(author'?s note|continue)[^\]]*\]/gi, '')
+    // Picture tags some prompts ask for ([image: Nina], {{img:tower}}): never shown as text — the creator's registered
+    // pictures are picked by the game instead (`StoryGame.pictures`), so a tag can't point at anything else.
+    .replace(/\[(?:image|img|picture)\s*[:=][^\]\n]{1,80}\]|\{\{\s*(?:image|img)\s*:[^}\n]{1,80}\}\}/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
   const re = /[.!?…]["”’')\]*_]*|\u0000\d+\u0000/g

@@ -12,10 +12,12 @@ import {
   endingsDue,
   epiloguePrompt,
   gameOn,
+  judgedEndings,
   readSetup,
   readTracker,
   SETUP_SCHEMA,
   SETUP_SYSTEM,
+  settleEnding,
   stateBefore,
   textSig,
   topNumbers,
@@ -117,7 +119,10 @@ async function track(advId: ID, actionId: ID, opts: { force?: boolean }): Promis
     .map((a) => (isAiAction(a) ? a.text.trim() : contextLine(a)))
     .join('\n\n')
   const reached = (adv.endings ?? []).map((e) => e.id)
-  const endings = action.type === 'continue' ? endingsDue(game, turn, reached) : []
+  // Endings due by the schedule; the tracker judges only the ones with conditions in words, and code decides from the
+  // state after the passage (an ending whose rules don't hold is never reached, whatever the reply says).
+  const due = action.type === 'continue' ? endingsDue(game, turn, reached) : []
+  const endings = judgedEndings(due)
   const req = trackerRequest({ game, before, turn, action: lead, passage: action.text, recent: clip(recent, 1600), endings, player: adv.player.name })
   setBusy(actionId, true)
   try {
@@ -131,9 +136,10 @@ async function track(advId: ID, actionId: ID, opts: { force?: boolean }): Promis
       return
     }
     const read = readTracker(raw, game, before, turn, req, endings, () => nanoid(8))
-    const state: TurnState = { vars: read.vars, changes: read.changes, events: read.events, sig, at: Date.now(), ...(read.ending ? { ending: { id: read.ending } } : {}) }
+    const ending = settleEnding(game, due, read.vars, read.ending)
+    const state: TurnState = { vars: read.vars, changes: read.changes, events: read.events, sig, at: Date.now(), ...(ending ? { ending: { id: ending } } : {}), ...(read.picture ? { picture: read.picture } : {}) }
     const saved = await saveState(advId, actionId, sig, state)
-    if (saved && read.ending) void reachEnding(advId, actionId, read.ending)
+    if (saved && ending) void reachEnding(advId, actionId, ending)
   } catch (err) {
     missed.add(`${actionId}:${sig}`)
     console.warn('[stories] game tracker failed', err)

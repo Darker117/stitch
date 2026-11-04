@@ -25,6 +25,7 @@ import type { StartPlayer } from './engine/player'
 import { addToCast } from './engine/cast'
 import { storyModel } from './engine/llm'
 import { useStoryCommands } from './engine/game'
+import { repliesFor } from './engine/direction'
 import { buildTimeline } from './engine/media'
 import { useAutosave } from './hooks'
 import { storyFont, themeDef } from './themes'
@@ -348,6 +349,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
                       onSettings={(p) => change((cur) => ({ settings: { ...cur.settings, ...p } }))}
                       commands={commands}
                       storyCommandIds={storyCommandIds}
+                      replies={repliesFor(adv as Adventure)}
                       onManageCommands={() => {
                         setPanel(true)
                         setGameTick((t) => t + 1)

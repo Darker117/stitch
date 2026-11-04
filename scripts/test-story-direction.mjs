@@ -50,6 +50,26 @@ console.log('the director’s request')
   ok(Array.isArray(r.schema.required) && r.schema.required.includes('cast'), 'a schema for constrained decoding')
 }
 
+console.log('suggested replies')
+{
+  const base = { passage: 'Mira slams the ledger shut. "You were never here," she says.', action: '> You ask Mira about the shipment.', player: 'Ren', premise: 'A smuggling port.' }
+  const off = D.directionRequest(base)
+  ok(!off.schema.properties.replies && !off.system.includes('replies:'), 'not asked for when off (the living world’s read as before)')
+  const on = D.directionRequest(base, { replies: true })
+  ok(on.schema.properties.replies?.maxItems === 3 && on.schema.required.includes('replies') && on.system.includes('- replies: up to 3') && on.prompt.includes('"replies"'), 'asked for with the living world’s read')
+  ok(on.system.indexOf('- replies:') < on.system.indexOf('- Only what the story gives'), 'the rule sits with the others')
+  const light = D.directionRequest(base, { world: false, replies: true })
+  ok(Object.keys(light.schema.properties).join() === 'replies' && light.system.startsWith('You suggest replies') && !light.prompt.includes('## Its people'), 'a light request for the replies alone (the living world off)')
+  const r = D.readReplies(['1. Ask Mira who hired her', { text: '"I was never here. Got it."' }, '- ask mira who hired her', 'none', 'Slip out the back door', 'Fourth one'])
+  ok(r.length === 3 && r[0] === 'Ask Mira who hired her' && r[1] === '"I was never here. Got it."' && r[2] === 'Slip out the back door', `read leniently: numbering gone, repeats and “none” dropped, three at most (${JSON.stringify(r)})`)
+  const d = D.readDirection({ cast: [{ name: 'Mira', wants: 'you gone', next: 'shove your coat at you' }], pressure: 'the collector comes', place: 'the tavern', nextScene: false, replies: ['Ask about the collector'] }, 'sig', 1, 'Ren')
+  ok(d.replies?.join() === 'Ask about the collector' && !d.light, 'they ride on the living world’s read')
+  const l = D.readDirection({ replies: ['Leave'] }, 'sig', 1, 'Ren', { light: true })
+  ok(l?.light && l.cast.length === 0 && l.replies[0] === 'Leave', 'a light read is replies only')
+  ok(D.readDirection({ replies: [] }, 'sig', 1, 'Ren', { light: true }) === null, 'a light read with none back is nothing')
+  ok(D.directionNote({ direction: l, player: 'Ren' }).includes('Leave') === false, 'replies never reach the narrator')
+}
+
 console.log('reading the director leniently')
 {
   const d = D.readDirection(

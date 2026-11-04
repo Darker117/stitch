@@ -10,6 +10,10 @@
 // the narrator as private notes together with scene-first and the story's own rules (`directionNote`). `tidyPassage`
 // takes back out what slips into a passage: leaked notes, a closing "What do you do?", a list of options, out-of-story
 // remarks, a paragraph copied from the passage before. Pure.
+//
+// The same read suggests up to three replies for the player (OOC's suggested replies — `Direction.replies`): different
+// things their character could do or say next, shown as chips under the newest passage. With the living world off and
+// suggestions on, a light read asks for the replies alone (`light`).
 
 export interface CastIntent {
   name: string
@@ -35,8 +39,16 @@ export interface Direction {
   pressure?: string
   /** Open threads in play (questions, promises, dangers). */
   threads?: string[]
+  /** Up to 3 things the player could do or say next ("Ask Nina about the letter", "\"I'm not leaving.\""). */
+  replies?: string[]
+  /** A read for the replies alone (the living world was off): nothing in it for the narrator. */
+  light?: boolean
   at: number
 }
+
+export const MAX_REPLIES = 3
+
+const REPLIES_RULE = `- replies: up to ${MAX_REPLIES} short, different things the player character could do or say next, written the way the player would type them — an action starting with a verb ("Ask Nina about the letter") or a line of their speech in double quotes. Each a real choice that fits the moment and takes the story a different way (say one bold, one careful, one surprising), in the story's language. Never something that already happened, never more than one sentence.`
 
 export const DIRECTION_CAST = 5
 const CLIP = 220
@@ -73,6 +85,14 @@ export const DIRECTION_SCHEMA: Record<string, unknown> = {
   required: ['cast', 'pressure', 'place', 'nextScene']
 }
 
+export const REPLIES_SYSTEM = `You suggest replies for the player of an interactive story. After each passage you offer what their character could do or say next. You never write the story yourself.
+
+Rules:
+${REPLIES_RULE}
+- Only what fits the story as it stands: no people it hasn't brought in. Reply with the JSON object only.`
+
+const REPLIES_SCHEMA = { type: 'array', items: { type: 'string' }, maxItems: MAX_REPLIES }
+
 export interface DirectionInput {
   passage: string
   /** The player's action that led to it ("> You draw your sword."). */
@@ -90,7 +110,21 @@ export interface DirectionInput {
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
-export function directionRequest(d: DirectionInput): { system: string; prompt: string; schema: Record<string, unknown> } {
+/**
+ * The director's request. `world` (default on) = the living world's read; `replies` = suggested replies with it — or,
+ * without the world, a light request for them alone.
+ */
+export function directionRequest(d: DirectionInput, opts: { world?: boolean; replies?: boolean } = {}): { system: string; prompt: string; schema: Record<string, unknown> } {
+  const world = opts.world !== false
+  if (!world) {
+    const parts: string[] = []
+    if (d.premise?.trim()) parts.push(`## The story\n${clip(d.premise.trim(), 900)}`)
+    if (d.recent?.trim()) parts.push(`## Earlier\n${d.recent.trim()}`)
+    if (d.action?.trim()) parts.push(`## The player's action${d.player ? ` (${d.player})` : ''}\n${d.action.trim()}`)
+    parts.push(`## The newest passage\n${d.passage.trim()}`)
+    parts.push(`The player character is ${d.player?.trim() || 'the one the story calls "you"'}.\nReply with JSON: { "replies": ["…", "…", "…"] }`)
+    return { system: REPLIES_SYSTEM, prompt: parts.join('\n\n'), schema: { type: 'object', properties: { replies: REPLIES_SCHEMA }, required: ['replies'] } }
+  }
   const parts: string[] = []
   if (d.premise?.trim()) parts.push(`## The story\n${clip(d.premise.trim(), 900)}`)
   if (d.people?.length) parts.push(`## Its people\n${d.people.slice(0, 16).map((p) => `- ${clip(p, 200)}`).join('\n')}`)
@@ -99,9 +133,34 @@ export function directionRequest(d: DirectionInput): { system: string; prompt: s
   if (d.action?.trim()) parts.push(`## The player's action${d.player ? ` (${d.player})` : ''}\n${d.action.trim()}`)
   parts.push(`## The newest passage\n${d.passage.trim()}`)
   parts.push(
-    `The player character is ${d.player?.trim() || 'the one the story calls "you"'} — never list them in cast.\nReply with JSON: { "cast": [{ "name": "…", "wants": "…", "feels": "…", "next": "…", "offstage": false }], "pressure": "…", "place": "…", "nextScene": false, "threads": ["…"] }`
+    `The player character is ${d.player?.trim() || 'the one the story calls "you"'} — never list them in cast.\nReply with JSON: { "cast": [{ "name": "…", "wants": "…", "feels": "…", "next": "…", "offstage": false }], "pressure": "…", "place": "…", "nextScene": false, "threads": ["…"]${opts.replies ? ', "replies": ["…", "…", "…"]' : ''} }`
   )
-  return { system: DIRECTION_SYSTEM, prompt: parts.join('\n\n'), schema: DIRECTION_SCHEMA }
+  if (!opts.replies) return { system: DIRECTION_SYSTEM, prompt: parts.join('\n\n'), schema: DIRECTION_SCHEMA }
+  const schema = DIRECTION_SCHEMA as { properties: Record<string, unknown>; required: string[] }
+  return {
+    system: DIRECTION_SYSTEM.replace('\n- Only what the story gives:', `\n${REPLIES_RULE}\n- Only what the story gives:`),
+    prompt: parts.join('\n\n'),
+    schema: { ...DIRECTION_SCHEMA, properties: { ...schema.properties, replies: REPLIES_SCHEMA }, required: [...schema.required, 'replies'] }
+  }
+}
+
+/** Suggested replies, read leniently: strings or { text } objects, no numbering, no empty or repeated ones, at most 3. */
+export function readReplies(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/\n+/) : []
+  const out: string[] = []
+  for (const x of list) {
+    const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : undefined
+    let t = asStr(o ? (o.text ?? o.reply ?? o.action ?? o.option) : x)
+      .replace(/^(\d+[.)]|[-*•]|option\s*\d+\s*[:.)-])\s*/i, '')
+      .replace(/^>\s*/, '')
+      .trim()
+    if (!t || EMPTY.test(t)) continue
+    if (t.length > 160) t = clip(t, 160)
+    if (out.some((y) => y.toLowerCase() === t.toLowerCase())) continue
+    out.push(t)
+    if (out.length >= MAX_REPLIES) break
+  }
+  return out
 }
 
 const asObj = (x: unknown): Record<string, unknown> | undefined => (x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : undefined)
@@ -118,9 +177,11 @@ function isPlayer(name: string, player?: string): boolean {
 }
 
 /** The director's reply, read leniently: other keys for the cast, names without the player, strings clipped. Null = nothing usable. */
-export function readDirection(raw: unknown, sig: string, at: number, player?: string): Direction | null {
+export function readDirection(raw: unknown, sig: string, at: number, player?: string, opts: { light?: boolean } = {}): Direction | null {
   const obj = asObj(raw)
   if (!obj) return null
+  const replies = readReplies(obj.replies ?? obj.suggestions ?? obj.options ?? obj.choices)
+  if (opts.light) return replies.length ? { sig, cast: [], replies, light: true, at } : null
   const list = [obj.cast, obj.characters, obj.npcs, obj.people, obj.others].find(Array.isArray) as unknown[] | undefined
   const cast: CastIntent[] = []
   const seen = new Set<string>()
@@ -141,10 +202,11 @@ export function readDirection(raw: unknown, sig: string, at: number, player?: st
   const place = asStr(obj.place ?? obj.location ?? obj.where)
   const threads = (Array.isArray(obj.threads) ? obj.threads : []).map(asStr).filter((t) => t && !EMPTY.test(t)).slice(0, 3).map((t) => clip(t, 120))
   const nextScene = asBool(obj.nextScene ?? obj.newScene ?? obj.sceneChange)
-  if (!cast.length && !pressure && !place) return null
+  if (!cast.length && !pressure && !place && !replies.length) return null
   return {
     sig,
     cast,
+    ...(replies.length ? { replies } : {}),
     ...(place && !EMPTY.test(place) ? { place: clip(place, 100) } : {}),
     ...(nextScene ? { nextScene: true } : {}),
     ...(pressure && !EMPTY.test(pressure) ? { pressure: clip(pressure, CLIP) } : {}),
