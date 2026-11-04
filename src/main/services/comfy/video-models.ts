@@ -83,6 +83,12 @@ const LTX2_FOLDERS = [...DIT_FOLDERS, 'checkpoints']
 const LTX2_STAGE1 = '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0'
 const LTX2_STAGE2 = '0.85, 0.7250, 0.4219, 0.0'
 const LTX20_STAGE2 = '0.909375, 0.725, 0.421875, 0.0'
+/**
+ * Seconds of silence put before a sound the clip follows, cut off the finished clip. Measured on the 4080 (LTX-2.3
+ * distilled GGUF, a start picture, a 6 s spoken line starting at 0.1 s): with none the lips stayed shut through the
+ * first phrase (0.1–0.8 s) and only followed from ~2 s.
+ */
+export const LTX2_LEAD_IN = 0.6
 const LTX2_QUALITY = [
   { value: '0.35', label: '832 × 448 · fast' },
   { value: '0.88', label: '1280 × 704' },
@@ -107,6 +113,7 @@ const ltx2Video = (): RecipeDef => {
     adv({ key: 'fps', label: 'Frames per second', type: 'int', default: 24, min: 8, max: 50, group: 'advanced' }),
     adv({ key: 'twoStage', label: 'Sharpen at full size', type: 'bool', default: true, group: 'advanced', help: 'Render at half size, upscale the latent ×2 and finish at full size (LTX’s own way, with its latent upscaler; much faster than full size from the start).' }),
     adv({ key: 'imageStrength', label: 'Start picture strength', type: 'number', default: 0.7, min: 0, max: 1, step: 0.05, group: 'advanced', showIf: { key: 'firstFrame', truthy: true } }),
+    adv({ key: 'leadIn', label: 'Lead-in before the sound (s)', type: 'number', default: LTX2_LEAD_IN, min: 0, max: 2, step: 0.1, group: 'advanced', showIf: { key: 'voiceGuide', truthy: true }, help: 'LTX-2 needs a moment to get moving from its first frame, so the lips missed the first words of a line. The sound is rendered this much later and that moment is cut off: the clip keeps its length and its sound, with the lips on from the first word. 0 = off.' }),
     ...sampling(30, 3),
     adv({ key: 'te', label: 'Text encoder', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic', help: 'LTX-2.5: Gemma 4 12B with its projections. LTX-2 / 2.3: Gemma 3 12B.' }),
     adv({ key: 'connectors', label: 'Text connectors (LTX-2.3 GGUF)', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic', help: 'A GGUF LTX-2.3 has no checkpoint to take them from: its embeddings connectors file.' }),
@@ -148,7 +155,10 @@ const ltx2Video = (): RecipeDef => {
       const distilled = /distill/.test(name) || loras.some((l) => /distill/i.test(l.name) && l.strength !== 0)
       const fps = Math.max(8, Math.round(num(p.fps, 24)))
       const seconds = num(p.duration, 5)
-      const length = framesFor(seconds, fps, 8, 481)
+      // lips to a sound: rendered with a lead-in that's cut off after (`LTX2_LEAD_IN`)
+      const lead = voice ? Math.max(0, Math.min(2, num(p.leadIn, LTX2_LEAD_IN))) : 0
+      const cut = Math.round(lead * fps)
+      const length = framesFor(seconds + cut / fps, fps, 8, 481)
 
       // the model, its VAEs and its text encoder
       let model: Link
@@ -207,9 +217,14 @@ const ltx2Video = (): RecipeDef => {
 
       // the sound: made with the picture, or the given one held fixed (lip sync)
       const keep = voice ? out(g.add('SolidMask', { value: 0, width: 1024, height: 1024 })) : undefined
-      const sound = voice ? out(g.add('TrimAudioDuration', { audio: out(g.add('LoadAudio', { audio: voice })), start_index: 0, duration: seconds })) : undefined
-      let audio: Link = sound
-        ? out(g.add('SetLatentNoiseMask', { samples: out(g.add('LTXVAudioVAEEncode', { audio: sound, audio_vae: audioVae })), mask: keep! }))
+      const silence = (s: number): Link => out(g.add('EmptyAudio', { duration: s, sample_rate: 48000, channels: 2 }))
+      const join = (a: Link, b: Link): Link => out(g.add('AudioConcat', { audio1: a, audio2: b, direction: 'after' }))
+      // the given sound exactly as long as the clip (a short line gets silence after it), and the guide the model hears:
+      // the lead-in's silence first
+      const sound = voice ? out(g.add('TrimAudioDuration', { audio: join(out(g.add('LoadAudio', { audio: voice })), silence(seconds)), start_index: 0, duration: seconds })) : undefined
+      const guide = sound && cut > 0 ? join(silence(cut / fps), sound) : sound
+      let audio: Link = guide
+        ? out(g.add('SetLatentNoiseMask', { samples: out(g.add('LTXVAudioVAEEncode', { audio: guide, audio_vae: audioVae })), mask: keep! }))
         : out(g.add('LTXVEmptyLatentAudio', { frames_number: length, frame_rate: fps, batch_size: 1, audio_vae: audioVae }))
 
       // sampling: 2.5 = its dual guider (video / audio CFG) with euler ancestral; 2.0 / 2.3 = one CFG
@@ -239,7 +254,9 @@ const ltx2Video = (): RecipeDef => {
         audio = keep ? out(g.add('SetLatentNoiseMask', { samples: res.audio, mask: keep })) : res.audio
         res = stage(out(g.add('LTXVConcatAVLatent', { video_latent: up, audio_latent: audio })), out(g.add('ManualSigmas', { sigmas: v === '2.0' ? LTX20_STAGE2 : LTX2_STAGE2 })), positive, negative, seed + 1, 'Full size')
       }
-      const images = out(g.add('VAEDecodeTiled', { samples: res.video, vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }))
+      let images = out(g.add('VAEDecodeTiled', { samples: res.video, vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }))
+      // the lead-in's frames off: the clip starts where the sound does
+      if (cut > 0) images = out(g.add('ImageFromBatch', { image: images, batch_index: cut, length: 4096 }))
       // a given sound goes out exactly as it came; else the one the model made
       saveVideo(g, images, fps, 'ltx2', sound ?? out(g.add('LTXVAudioVAEDecode', { samples: res.audio, audio_vae: audioVae })))
       return g

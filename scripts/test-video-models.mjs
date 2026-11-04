@@ -142,7 +142,7 @@ const VARIANTS = {
     [{ model: 'ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf' }, 'LTX-2.3 GGUF, text to video (two stages)'],
     [{ model: 'ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf', firstFrame: 'stitch/start.png' }, 'picture to video'],
     [{ firstFrame: 'stitch/start.png', lastFrame: 'stitch/end.png' }, 'first + last picture'],
-    [{ firstFrame: 'stitch/start.png', voiceGuide: 'stitch/line.flac' }, 'lips to a voice line'],
+    [{ model: 'ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf', firstFrame: 'stitch/start.png', voiceGuide: 'stitch/line.flac', duration: 6 }, 'lips to a voice line'],
     [{ model: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', loras: [{ name: 'mvmt_ltx_25_500.safetensors', strength: 0.8 }] }, 'LTX-2.5 split files with a LoRA'],
     [{ model: 'ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf' }, 'LTX-2.5 GGUF'],
     [{ model: 'ltx-2.3-22b-distilled-fp8.safetensors' }, 'LTX-2.3 all-in-one checkpoint'],
@@ -227,6 +227,13 @@ else {
   const lips = G(video.LTX2_RECIPE, 'lips to a voice line')
   ok(has(lips, 'LTXVAudioVAEEncode') && count(lips, 'SetLatentNoiseMask') === 2 && !has(lips, 'LTXVEmptyLatentAudio'), 'a voice line is held fixed in both stages (no sound made up)')
   ok(has(lips, 'CreateVideo', (i) => Array.isArray(i.audio) && lips.find((n) => n.class_type === 'TrimAudioDuration')) && !has(lips, 'LTXVAudioVAEDecode'), 'the clip keeps the voice line exactly as it came')
+  // lead-in: the model hears silence first, and those frames are cut off the clip
+  const leadIn = video.LTX2_LEAD_IN
+  ok(has(lips, 'ImageFromBatch', (i) => i.batch_index === Math.round(leadIn * 24)) && has(lips, 'EmptyAudio', (i) => Math.abs(i.duration - Math.round(leadIn * 24) / 24) < 1e-9) && has(lips, 'TrimAudioDuration', (i) => i.duration === 6), `a ${leadIn} s lead-in before the line, cut off after; the sound exactly 6 s`)
+  ok(has(lips, 'EmptyLTXVLatentVideo', (i) => i.length === 161), 'the render is long enough for the lead-in (161 frames = 6 s + 0.6 s)')
+  const noLead = Object.values(R[video.LTX2_RECIPE].build({ prompt: 'x', duration: 6, firstFrame: 'stitch/start.png', voiceGuide: 'stitch/line.flac', leadIn: 0, model: 'ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf' }, models).nodes)
+  ok(!has(noLead, 'ImageFromBatch') && has(noLead, 'EmptyLTXVLatentVideo', (i) => i.length === 145), 'lead-in 0 = off (the clip as long as asked)')
+  ok(!has(t2v, 'ImageFromBatch') && !has(t2v, 'EmptyAudio'), 'no sound to follow = no lead-in')
   const flf = G(video.LTX2_RECIPE, 'first + last picture')
   ok(count(flf, 'LTXVAddGuide') === 2 && has(flf, 'LTXVCropGuides') && has(flf, 'LTXVAddGuide', (i) => i.frame_idx === -1), 'first + last: guides at frame 0 and the last frame, cropped before the second stage')
   const i2v = G(video.LTX2_RECIPE, 'picture to video')
