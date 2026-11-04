@@ -3,6 +3,7 @@
 import type { GenKind, ParamSpec } from '@shared/types'
 import { dims, Graph, h3Frames, out, randomSeed } from './graph'
 import { anyModelRecipes } from './any-models'
+import { videoModelRecipes } from './video-models'
 import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
@@ -2226,7 +2227,7 @@ const LATENTSYNC_NODES = /^(?:LatentSyncEnhanced|AVLatentSync)$/
 export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]/i
 
 /** Node classes from ComfyUI extensions that recipes need: the queue asks each ComfyUI for them (`jobs.ts refreshModels`). */
-export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchPlainMesh', 'StitchBakeFromMesh', 'RemeshMesh', 'StitchIdolModel', 'StitchIdolDecoder', 'StitchSaveSplat', 'StitchLoadSplat', 'VAEDecodeTripoSplat', 'SplatToMesh']
+export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchPlainMesh', 'StitchBakeFromMesh', 'RemeshMesh', 'StitchIdolModel', 'StitchIdolDecoder', 'StitchSaveSplat', 'StitchLoadSplat', 'VAEDecodeTripoSplat', 'SplatToMesh', 'UnetLoaderGGUF']
 
 /**
  * Every node class the queue asks a ComfyUI about (the `__nodes` pseudo folder): the classes above plus each one a
@@ -3032,7 +3033,7 @@ export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWi
 
 export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, h3Ref2va, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, idol, hyMotion, msflow, meshClean, splatMesh]
 
-RECIPES.push(...anyModelRecipes())
+RECIPES.push(...anyModelRecipes(), ...videoModelRecipes())
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

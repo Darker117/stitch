@@ -717,6 +717,22 @@ export function customVideo(videoRecipeId: string | undefined): RecipeInfo | und
 }
 
 /**
+ * Automatic's other video models, for a PC without MiniMax H3: the first one installed, in this order — LTX-2 (its own
+ * sound, lips to a voice line), Wan 2.2 / 2.1, HunyuanVideo 1.5, Kandinsky 5, LTX-Video, HunyuanVideo. They run as
+ * themselves (`animateCustom`: a keyframe painted first, the spoken guide where they take one, else the lip-sync pass).
+ */
+const AUTO_VIDEO = ['ltx2-video', 'any-wan', 'hunyuan-video-15', 'kandinsky5-video', 'any-ltxv', 'any-hunyuan-video']
+export function autoVideo(): RecipeInfo | undefined {
+  const recipes = useGen.getState().recipes
+  if (recipes.some((r) => (r.id === 'h3-fast' || isRefRecipe(r.id)) && r.available)) return undefined
+  for (const id of AUTO_VIDEO) {
+    const r = recipes.find((x) => x.id === id && x.available)
+    if (r) return r
+  }
+  return undefined
+}
+
+/**
  * The video model a clip will run on, or why none can — checked before anything is painted or spoken: the one chosen
  * (when it can run), else Automatic's H3 path.
  */
@@ -724,7 +740,7 @@ export function clipRecipe(opts: { videoRecipeId?: string; characters: Character
   const recipes = useGen.getState().recipes
   const missing = (r: RecipeInfo | undefined, name: string): string =>
     r ? `Clips need ${r.name}${r.missing?.length ? ` (missing ${r.missing.join(', ')})` : ''} — install it from the Models page, or pick another video model in the story’s side panel.` : `Clips need ${name} — install it from the Models page.`
-  const custom = customVideo(opts.videoRecipeId)
+  const custom = customVideo(opts.videoRecipeId) ?? (opts.videoRecipeId ? undefined : autoVideo())
   if (custom) return custom.available ? { recipe: custom, path: 'custom' } : { path: 'custom', why: missing(custom, custom.name) }
   if (opts.videoRecipeId && !recipes.some((r) => r.id === opts.videoRecipeId)) return { path: 'fast', why: `The story’s video model (${opts.videoRecipeId}) isn’t installed any more — pick another in the side panel.` }
   const path = clipPath(opts)
@@ -812,7 +828,7 @@ export async function animateScene(opts: {
     ...(opts.voiceGuide ? { voiceGuide: opts.voiceGuide } : {}),
     ...(opts.meta ?? {})
   })
-  const custom = customVideo(opts.videoRecipeId)
+  const custom = customVideo(opts.videoRecipeId) ?? (opts.videoRecipeId ? undefined : autoVideo())
   if (custom) return animateCustom(custom, opts, { submit, step, common })
   if (clipPath(opts) === 'reference') {
     const images: ID[] = []

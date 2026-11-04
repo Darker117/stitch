@@ -1,0 +1,436 @@
+// Video models beyond MiniMax H3, built as ComfyUI's own templates build them (ComfyUI 0.43's native nodes):
+//
+// - **LTX-2** (Lightricks' LTX-2 / 2.3 / 2.5, 19–22B, `@shared/model-arch` 'ltx2'): video with its own sound in one pass
+//   (the audio latent rides beside the video latent), start picture, first + last picture, and a voice line or song the
+//   clip is made to — the sound's latent is held fixed (`SetLatentNoiseMask` 0), so lips move with the words. The
+//   distilled models run in two stages: 8 steps at half size, the latent upscaled ×2, 3 steps at full size. Loads any
+//   build: Lightricks' split files (2.5: Gemma 4 12B with its projections as one text encoder), the 2.0 / 2.3
+//   all-in-one checkpoints (their text encoder = Gemma 3 12B + the checkpoint's own connectors), and GGUF diffusion
+//   models through ComfyUI-GGUF (unsloth's — 9.5 GB for the 22B at UD-Q2_K_XL, 14 GB at UD-Q4_K_XL).
+// - **HunyuanVideo 1.5** (8.3B, Tencent): text / image to video at 480p or 720p, its step- and CFG-distilled builds.
+// - **Kandinsky 5** (Lite 2B, MIT): text / image to video, 5 or 10 s.
+//
+// Big models on two GPUs: when this ComfyUI can borrow the PC's other GPU for a clip (`jobs.ts` lends it —
+// `params.splitGpus`), the text encoder runs there (`SelectCLIPDevice gpu:1`: a ComfyUI that renders video sees the
+// others after its own), so the diffusion model keeps this GPU's memory to itself.
+import type { ParamSpec } from '@shared/types'
+import { dims, Graph, out, type Link } from './graph'
+import { dtypeParam, framesFor, modelParam } from './any-models'
+import { adv, fileArch, loraStack, num, P, pick, seedOf, str, withDefaults, type Models, type Params, type RecipeDef, type Requirement } from './recipes'
+
+// ─── shared ──────────────────────────────────────────────────────────────────
+
+/** Folders a diffusion model of these families can be in: GGUF ones are listed by ComfyUI-GGUF under `unet_gguf`. */
+const DIT_FOLDERS = ['diffusion_models', 'unet_gguf']
+const isGguf = (name: string): boolean => /\.gguf$/i.test(name)
+
+/**
+ * The family file the job runs: the user's choice, else the first installed file of the family — preferring files
+ * whose name fits the job (an image-to-video build when there's a start picture) and safetensors over GGUF.
+ */
+function familyFile(m: Models, folders: string[], arches: string[], explicit: unknown, prefer?: RegExp, avoid?: RegExp): { folder: string; name: string } {
+  const e = str(explicit)
+  if (e) {
+    for (const f of folders) if ((m[f] ?? []).includes(e)) return { folder: f, name: e }
+    return { folder: isGguf(e) ? 'unet_gguf' : folders[0], name: e }
+  }
+  const all = folders.flatMap((f) => (m[f] ?? []).filter((n) => arches.includes(fileArch(f, n)?.arch ?? '')).map((name) => ({ folder: f, name })))
+  const score = (x: { name: string }): number => (prefer?.test(x.name) ? 0 : 2) + (avoid?.test(x.name) ? 4 : 0) + (isGguf(x.name) ? 1 : 0)
+  return [...all].sort((a, b) => score(a) - score(b))[0] ?? { folder: folders[0], name: '' }
+}
+
+/** A diffusion model: GGUF through ComfyUI-GGUF, else ComfyUI's own loader. */
+function loadDiT(g: Graph, name: string, p: Params): Link {
+  if (isGguf(name)) return out(g.add('UnetLoaderGGUF', { unet_name: name }))
+  return out(g.add('UNETLoader', { unet_name: name, weight_dtype: str(p.weightDtype, 'default') }))
+}
+
+function withLoras(g: Graph, model: Link, p: Params): Link {
+  let m = model
+  for (const lr of loraStack(p)) if (lr.strength !== 0) m = out(g.add('LoraLoaderModelOnly', { model: m, lora_name: lr.name, strength_model: lr.strength }))
+  return m
+}
+
+/** The text encoder on the other GPU while this clip borrows it (it's lent to the job, its own models unloaded). */
+const encoderPlace = (g: Graph, clip: Link, p: Params): Link => (p.splitGpus === true ? out(g.add('SelectCLIPDevice', { clip, device: 'gpu:1' })) : clip)
+
+/** A clip with its sound (or none) saved under `stitch/`. */
+function saveVideo(g: Graph, images: Link, fps: number, prefix: string, audio?: Link): void {
+  const video = g.add('CreateVideo', { images, fps, ...(audio ? { audio } : {}) })
+  g.add('SaveVideo', { video: out(video), filename_prefix: `stitch/${prefix}`, format: 'auto', 'format.codec': 'auto' })
+}
+
+const ggufNode = (): Requirement => ({ folder: '__nodes', label: 'ComfyUI-GGUF (only for .gguf models)', match: /^UnetLoaderGGUF$/, optional: true })
+
+const NEGATIVE = 'blurry, low quality, still frame, frames, watermark, overlay, titles, has blurbox, has subtitles'
+
+const sampling = (steps: number, cfg: number, shift?: number): ParamSpec[] => [
+  adv({ key: 'steps', label: 'Sampling steps', type: 'int', default: 0, min: 0, max: 100, zeroLabel: `The model’s own (${steps})`, group: 'sampling' }),
+  adv({ key: 'cfg', label: 'CFG scale', type: 'number', default: 0, min: 0, max: 15, step: 0.1, zeroLabel: `The model’s own (${cfg})`, group: 'sampling' }),
+  ...(shift !== undefined ? [adv({ key: 'shift', label: 'Shift', type: 'number', default: 0, min: 0, max: 20, step: 0.5, zeroLabel: `The model’s own (${shift})`, group: 'sampling' })] : []),
+  adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' })
+]
+
+/** A setting left at 0 = the model's own value. */
+const own = (v: unknown, d: number): number => (num(v, 0) > 0 ? num(v, d) : d)
+
+// ─── LTX-2 ───────────────────────────────────────────────────────────────────
+
+export const LTX2_RECIPE = 'ltx2-video'
+const LTX2_ARCH = ['ltx2']
+const LTX2_FOLDERS = [...DIT_FOLDERS, 'checkpoints']
+/** Distilled schedules (ComfyUI's LTX-2 templates): 8 steps at half size, then 3 at full size after the ×2 upscale. */
+const LTX2_STAGE1 = '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0'
+const LTX2_STAGE2 = '0.85, 0.7250, 0.4219, 0.0'
+const LTX20_STAGE2 = '0.909375, 0.725, 0.421875, 0.0'
+const LTX2_QUALITY = [
+  { value: '0.35', label: '832 × 448 · fast' },
+  { value: '0.88', label: '1280 × 704' },
+  { value: '2', label: '1920 × 1088 · slow, more VRAM' }
+]
+
+/** Which LTX-2 a file is: 2.5's text encoder is Gemma 4, 2.0 / 2.3 run on Gemma 3 with connectors. */
+const ltxVersion = (name: string): '2.0' | '2.3' | '2.5' => (/2[._-]?5(?![0-9])/.test(name.replace(/\d+b/gi, '')) ? '2.5' : /2[._-]?3(?![0-9])/.test(name.replace(/\d+b/gi, '')) ? '2.3' : '2.0')
+
+const ltx2Video = (): RecipeDef => {
+  const params: ParamSpec[] = [
+    P.prompt('Describe the shot, what happens and what is heard — LTX-2 makes the sound with the picture (speech in quotes is spoken).'),
+    adv({ key: 'negative', label: 'Negative prompt', type: 'text', default: 'pc game, console game, video game, cartoon, childish, ugly', group: 'main' }),
+    { key: 'firstFrame', label: 'Start picture', type: 'image', help: 'Animate this picture.' },
+    { key: 'lastFrame', label: 'Last picture', type: 'image', advanced: true, help: 'The clip ends on this picture (with a start picture: it moves from one to the other).' },
+    { key: 'voiceGuide', label: 'Sound to follow', type: 'audio', advanced: true, help: 'A voice line, song or sound the clip is made to: it keeps this sound and the lips move with the words.' },
+    { key: 'duration', label: 'Length (s)', type: 'number', default: 5, min: 1, max: 20, step: 0.5 },
+    P.aspect('16:9'),
+    P.quality(0.88, LTX2_QUALITY),
+    modelParam('Model', LTX2_FOLDERS, LTX2_ARCH, 'Every LTX-2 / 2.3 / 2.5 model you have — Lightricks’ files, the all-in-one checkpoints and GGUF builds.'),
+    P.loras(),
+    adv({ key: 'fps', label: 'Frames per second', type: 'int', default: 24, min: 8, max: 50, group: 'advanced' }),
+    adv({ key: 'twoStage', label: 'Sharpen at full size', type: 'bool', default: true, group: 'advanced', help: 'Render at half size, upscale the latent ×2 and finish at full size (LTX’s own way, with its latent upscaler; much faster than full size from the start).' }),
+    adv({ key: 'imageStrength', label: 'Start picture strength', type: 'number', default: 0.7, min: 0, max: 1, step: 0.05, group: 'advanced', showIf: { key: 'firstFrame', truthy: true } }),
+    ...sampling(30, 3),
+    adv({ key: 'te', label: 'Text encoder', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic', help: 'LTX-2.5: Gemma 4 12B with its projections. LTX-2 / 2.3: Gemma 3 12B.' }),
+    adv({ key: 'connectors', label: 'Text connectors (LTX-2.3 GGUF)', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic', help: 'A GGUF LTX-2.3 has no checkpoint to take them from: its embeddings connectors file.' }),
+    adv({ key: 'vae', label: 'Video VAE', type: 'model', folder: 'vae', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'audioVae', label: 'Audio VAE', type: 'model', folder: 'vae', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'upscaler', label: 'Latent upscaler', type: 'model', folder: 'latent_upscale_models', group: 'advanced', placeholder: 'Automatic' }),
+    dtypeParam()
+  ]
+  return {
+    id: LTX2_RECIPE,
+    name: 'LTX-2 · video with sound',
+    kind: 'video',
+    mode: 'text',
+    family: 'LTX-2',
+    baseModelMatch: '^LTXV ?2',
+    refs: { syntax: 'words' },
+    description: 'Lightricks’ LTX-2 / 2.3 / 2.5: video and its sound together — text or picture to video, first and last picture, lips moving with a voice line or a song. Runs GGUF builds on smaller GPUs.',
+    estSeconds: 150,
+    params,
+    requires: [
+      { folder: LTX2_FOLDERS[0], folders: LTX2_FOLDERS, label: 'An LTX-2 model', arch: LTX2_ARCH, match: /^$/ },
+      { folder: 'text_encoders', label: 'Gemma 12B text encoder (LTX-2)', match: /gemma[-_ ]?[34].*12b|gemma4-12b-with-proj/i },
+      { folder: 'vae', label: 'LTX-2 video VAE', match: /ltx[-_ ]?2.*video[-_ ]?vae|ltx[-_ ]?2.*_video_vae/i, unlessBundled: 'vae' },
+      { folder: 'vae', label: 'LTX-2 audio VAE', match: /ltx[-_ ]?2.*audio[-_ ]?vae/i, unlessBundled: 'vae' },
+      { folder: 'latent_upscale_models', label: 'LTX-2 latent upscaler', match: /ltx.*(spatial|upscal)/i, optional: true },
+      ggufNode()
+    ],
+    anyModel: true,
+    build(raw, m) {
+      const p = withDefaults(params, raw)
+      const g = new Graph()
+      const first = str(p.firstFrame)
+      const last = str(p.lastFrame)
+      const voice = str(p.voiceGuide)
+      const file = familyFile(m, LTX2_FOLDERS, LTX2_ARCH, p.model, /distill/i)
+      const name = file.name.toLowerCase()
+      const v = ltxVersion(name)
+      const loras = loraStack(p)
+      const distilled = /distill/.test(name) || loras.some((l) => /distill/i.test(l.name) && l.strength !== 0)
+      const fps = Math.max(8, Math.round(num(p.fps, 24)))
+      const seconds = num(p.duration, 5)
+      const length = framesFor(seconds, fps, 8, 481)
+
+      // the model, its VAEs and its text encoder
+      let model: Link
+      let vae: Link
+      let audioVae: Link
+      let clip: Link
+      const gemma3 = (): string => pick(m, 'text_encoders', p.te, [/gemma[-_]?3.*12b.*fp4/i, /gemma[-_]?3.*12b.*fp8/i, /gemma[-_]?3.*12b/i], 'gemma_3_12B_it_fp4_mixed.safetensors')
+      if (file.folder === 'checkpoints') {
+        const ck = g.add('CheckpointLoaderSimple', { ckpt_name: file.name })
+        model = out(ck, 0)
+        vae = str(p.vae) ? out(g.add('VAELoader', { vae_name: str(p.vae) })) : out(ck, 2)
+        audioVae = str(p.audioVae) ? out(g.add('VAELoader', { vae_name: str(p.audioVae) })) : out(g.add('LTXVAudioVAELoader', { ckpt_name: file.name }))
+        clip = out(g.add('LTXAVTextEncoderLoader', { text_encoder: gemma3(), ckpt_name: file.name, device: 'default' }))
+      } else {
+        model = loadDiT(g, file.name, p)
+        const ver = v === '2.5' ? '2[._-]?5' : v === '2.3' ? '2[._-]?3' : '2(?![._-]?[35])'
+        vae = out(g.add('VAELoader', { vae_name: str(p.vae) || pick(m, 'vae', undefined, [new RegExp(`ltx[-_ ]?${ver}.*video[-_]?vae(?!.*conv)`, 'i'), new RegExp(`ltx[-_ ]?${ver}.*video[-_]?vae`, 'i'), /ltx[-_ ]?2.*video[-_]?vae/i], v === '2.5' ? 'ltx-2.5-video-vae-bf16.safetensors' : 'ltx-2.3-22b-distilled_video_vae.safetensors') }))
+        audioVae = out(g.add('VAELoader', { vae_name: str(p.audioVae) || pick(m, 'vae', undefined, [new RegExp(`ltx[-_ ]?${ver}.*audio[-_]?vae`, 'i'), /ltx[-_ ]?2.*audio[-_]?vae/i], v === '2.5' ? 'ltx-2.5-audio-vae-bf16.safetensors' : 'ltx-2.3-22b-distilled_audio_vae.safetensors') }))
+        if (v === '2.5') clip = out(g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', p.te, [/gemma4-12b-with-proj.*int8/i, /gemma4-12b-with-proj/i, /gemma[-_]?4.*12b.*ltx/i], 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors'), type: 'ltxv', device: 'default' }))
+        else clip = out(g.add('DualCLIPLoader', { clip_name1: gemma3(), clip_name2: pick(m, 'text_encoders', p.connectors, [/ltx[-_ ]?2[._-]?3.*connector/i, /ltx.*connector/i], 'ltx-2.3-22b-distilled_embeddings_connectors.safetensors'), type: 'ltxv', device: 'default' }))
+      }
+      model = withLoras(g, model, p)
+      clip = encoderPlace(g, clip, p)
+
+      const upscaler = str(p.upscaler) || pick(m, 'latent_upscale_models', undefined, [new RegExp(`ltx[-_ ]?${v.replace('.', '[._-]?')}.*spatial`, 'i'), /ltx[-_ ]?2.*spatial/i, /ltx.*spatial/i], '')
+      // the two-stage way needs the upscaler; a dev model only takes it with a distilled LoRA on (its refine is distilled)
+      const twoStage = p.twoStage !== false && !!upscaler && distilled
+      const { width, height } = dims(str(p.aspect, '16:9'), num(p.quality, 0.88), twoStage ? 64 : 32)
+      const w1 = twoStage ? width / 2 : width
+      const h1 = twoStage ? height / 2 : height
+
+      // the prompt
+      const cond = g.add('LTXVConditioning', {
+        positive: out(g.add('CLIPTextEncode', { clip, text: str(p.prompt) })),
+        negative: out(g.add('CLIPTextEncode', { clip, text: str(p.negative) })),
+        frame_rate: fps
+      })
+      let positive = out(cond, 0)
+      let negative = out(cond, 1)
+
+      // pictures: a start picture is put into the latent (in place); first + last are guides at frames 0 and -1
+      const prep = (img: string): Link => out(g.add('LTXVPreprocess', { image: out(g.add('LoadImage', { image: img })), img_compression: 18 }))
+      const firstImg = first ? prep(first) : undefined
+      const lastImg = last ? prep(last) : undefined
+      let video: Link = out(g.add('EmptyLTXVLatentVideo', { width: w1, height: h1, length, batch_size: 1 }))
+      const guides = !!lastImg
+      if (guides) {
+        for (const [img, idx] of [[firstImg, 0], [lastImg, -1]] as [Link | undefined, number][]) {
+          if (!img) continue
+          const gd = g.add('LTXVAddGuide', { positive, negative, vae, latent: video, image: img, frame_idx: idx, strength: num(p.imageStrength, 0.7) })
+          positive = out(gd, 0)
+          negative = out(gd, 1)
+          video = out(gd, 2)
+        }
+      } else if (firstImg) video = out(g.add('LTXVImgToVideoInplace', { vae, image: firstImg, latent: video, strength: num(p.imageStrength, 0.7), bypass: false }))
+
+      // the sound: made with the picture, or the given one held fixed (lip sync)
+      const keep = voice ? out(g.add('SolidMask', { value: 0, width: 1024, height: 1024 })) : undefined
+      const sound = voice ? out(g.add('TrimAudioDuration', { audio: out(g.add('LoadAudio', { audio: voice })), start_index: 0, duration: seconds })) : undefined
+      let audio: Link = sound
+        ? out(g.add('SetLatentNoiseMask', { samples: out(g.add('LTXVAudioVAEEncode', { audio: sound, audio_vae: audioVae })), mask: keep! }))
+        : out(g.add('LTXVEmptyLatentAudio', { frames_number: length, frame_rate: fps, batch_size: 1, audio_vae: audioVae }))
+
+      // sampling: 2.5 = its dual guider (video / audio CFG) with euler ancestral; 2.0 / 2.3 = one CFG
+      const cfg = distilled ? (num(p.cfg, 0) > 0 ? num(p.cfg, 1) : 1) : own(p.cfg, 3)
+      const guider = (pos: Link, neg: Link): Link =>
+        v === '2.5' || !distilled ? out(g.add('LTXVDualCFGGuider', { model, positive: pos, negative: neg, video_cfg: cfg, audio_cfg: distilled ? cfg : 7 })) : out(g.add('CFGGuider', { model, positive: pos, negative: neg, cfg }))
+      const sampler = out(g.add('KSamplerSelect', { sampler_name: v === '2.3' ? 'euler' : 'euler_ancestral' }))
+      const seed = seedOf(p.seed)
+      const stage = (latent: Link, sigmas: Link, pos: Link, neg: Link, noiseSeed: number, title: string): { video: Link; audio: Link } => {
+        const s = g.add('SamplerCustomAdvanced', { noise: out(g.add('RandomNoise', { noise_seed: noiseSeed })), guider: guider(pos, neg), sampler, sigmas, latent_image: latent }, title)
+        const sep = g.add('LTXVSeparateAVLatent', { av_latent: out(s) })
+        return { video: out(sep, 0), audio: out(sep, 1) }
+      }
+      const sigmas1 = distilled
+        ? out(g.add('ManualSigmas', { sigmas: LTX2_STAGE1 }))
+        : out(g.add('LTXVScheduler', { steps: Math.round(own(p.steps, 30)), max_shift: 2.05, base_shift: 0.95, stretch: true, terminal: 0.1, latent: video }))
+      let res = stage(out(g.add('LTXVConcatAVLatent', { video_latent: video, audio_latent: audio })), sigmas1, positive, negative, seed, twoStage ? 'Half size' : 'Render')
+      if (guides) {
+        const crop = g.add('LTXVCropGuides', { positive, negative, latent: res.video })
+        positive = out(crop, 0)
+        negative = out(crop, 1)
+        res = { ...res, video: out(crop, 2) }
+      }
+      if (twoStage) {
+        let up: Link = out(g.add('LTXVLatentUpsampler', { samples: res.video, upscale_model: out(g.add('LatentUpscaleModelLoader', { model_name: upscaler })), vae }))
+        if (firstImg) up = out(g.add('LTXVImgToVideoInplace', { vae, image: firstImg, latent: up, strength: 1, bypass: false }))
+        audio = keep ? out(g.add('SetLatentNoiseMask', { samples: res.audio, mask: keep })) : res.audio
+        res = stage(out(g.add('LTXVConcatAVLatent', { video_latent: up, audio_latent: audio })), out(g.add('ManualSigmas', { sigmas: v === '2.0' ? LTX20_STAGE2 : LTX2_STAGE2 })), positive, negative, seed + 1, 'Full size')
+      }
+      const images = out(g.add('VAEDecodeTiled', { samples: res.video, vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }))
+      // a given sound goes out exactly as it came; else the one the model made
+      saveVideo(g, images, fps, 'ltx2', sound ?? out(g.add('LTXVAudioVAEDecode', { samples: res.audio, audio_vae: audioVae })))
+      return g
+    }
+  }
+}
+
+// ─── HunyuanVideo 1.5 ────────────────────────────────────────────────────────
+
+export const HUNYUAN15_RECIPE = 'hunyuan-video-15'
+const HY15_ARCH = ['hunyuan-video-15']
+
+const hunyuanVideo15 = (): RecipeDef => {
+  const params: ParamSpec[] = [
+    P.prompt(),
+    adv({ key: 'negative', label: 'Negative prompt', type: 'text', default: NEGATIVE, group: 'main' }),
+    { key: 'firstFrame', label: 'Start picture', type: 'image', help: 'Image to video (with an image-to-video build of the model).' },
+    { key: 'duration', label: 'Length (s)', type: 'number', default: 5, min: 1, max: 8, step: 0.5 },
+    P.aspect('16:9'),
+    P.quality(0, [
+      { value: '0', label: 'The model’s own (480p or 720p)' },
+      { value: '0.39', label: '848 × 480' },
+      { value: '0.88', label: '1280 × 720 · slow, more VRAM' }
+    ]),
+    modelParam('Model', DIT_FOLDERS, HY15_ARCH, 'Every HunyuanVideo 1.5 model you have — 480p / 720p, text or image to video, the step- and CFG-distilled builds.'),
+    P.loras(),
+    adv({ key: 'fast', label: 'Fast (4 steps)', type: 'bool', default: true, group: 'sampling', help: 'Text to video at 480p with lightx2v’s 4-step LoRA when you have it.' }),
+    ...sampling(20, 6, 7),
+    adv({ key: 'te_qwen', label: 'Qwen 2.5 VL text encoder', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'te_byt5', label: 'ByT5 text encoder', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'vae', label: 'VAE', type: 'model', folder: 'vae', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'clipVision', label: 'SigLIP vision (image to video)', type: 'model', folder: 'clip_vision', group: 'advanced', placeholder: 'Automatic' }),
+    dtypeParam()
+  ]
+  return {
+    id: HUNYUAN15_RECIPE,
+    name: 'HunyuanVideo 1.5',
+    kind: 'video',
+    mode: 'text',
+    family: 'HunyuanVideo 1.5',
+    refs: { syntax: 'words' },
+    description: 'Tencent’s HunyuanVideo 1.5 (8.3B): text or picture to video at 480p or 720p — its distilled builds take 8 steps.',
+    estSeconds: 240,
+    params,
+    requires: [
+      { folder: DIT_FOLDERS[0], folders: DIT_FOLDERS, label: 'A HunyuanVideo 1.5 model', arch: HY15_ARCH, match: /^$/ },
+      { folder: 'text_encoders', label: 'Qwen 2.5 VL 7B text encoder', match: /qwen[-_]?2[._]?5[-_]?vl[-_]?7b/i },
+      { folder: 'text_encoders', label: 'ByT5 text encoder (Glyph)', match: /byt5/i },
+      { folder: 'vae', label: 'HunyuanVideo 1.5 VAE', match: /hunyuan[-_ ]?video[-_ ]?1[._]?5.*vae/i },
+      { folder: 'clip_vision', label: 'SigLIP vision (image to video)', match: /sigclip|siglip/i, optional: true },
+      ggufNode()
+    ],
+    anyModel: true,
+    build(raw, m) {
+      const p = withDefaults(params, raw)
+      const g = new Graph()
+      const first = str(p.firstFrame)
+      const file = familyFile(m, DIT_FOLDERS, HY15_ARCH, p.model, first ? /i2v/i : /t2v/i, /sr[-_]?distill/i)
+      const name = file.name.toLowerCase()
+      // lightx2v's 4-step LoRA (made for the 480p text-to-video model), unless one is in the stack already
+      const lightx = !first && p.fast !== false && /480p/.test(name) && !loraStack(p).some((l) => /lightx2v|4[-_]?step/i.test(l.name)) ? (m.loras ?? []).find((n) => /hunyuan[-_ ]?video[-_ ]?1[._]?5/i.test(n) && /lightx2v|4[-_]?step/i.test(n)) : undefined
+      const stepDistilled = /step[-_]?distill/.test(name) || !!lightx
+      const cfgDistilled = stepDistilled || /cfg[-_]?distill/.test(name)
+      let model = withLoras(g, loadDiT(g, file.name, p), p)
+      if (lightx) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: lightx, strength_model: 1 }))
+      model = out(g.add('ModelSamplingSD3', { model, shift: own(p.shift, 7) }))
+      const clip = encoderPlace(
+        g,
+        out(g.add('DualCLIPLoader', {
+          clip_name1: pick(m, 'text_encoders', p.te_qwen, [/qwen[-_]?2[._]?5[-_]?vl[-_]?7b.*fp8/i, /qwen[-_]?2[._]?5[-_]?vl[-_]?7b/i], 'qwen_2.5_vl_7b_fp8_scaled.safetensors'),
+          clip_name2: pick(m, 'text_encoders', p.te_byt5, [/byt5.*glyph/i, /byt5/i], 'byt5_small_glyphxl_fp16.safetensors'),
+          type: 'hunyuan_video_15',
+          device: 'default'
+        })),
+        p
+      )
+      const vae = out(g.add('VAELoader', { vae_name: str(p.vae) || pick(m, 'vae', undefined, [/hunyuan[-_ ]?video[-_ ]?1[._]?5.*vae/i], 'hunyuanvideo15_vae_fp16.safetensors') }))
+      let positive = out(g.add('CLIPTextEncode', { clip, text: str(p.prompt) }))
+      let negative = out(g.add('CLIPTextEncode', { clip, text: str(p.negative) }))
+      const quality = num(p.quality, 0) > 0 ? num(p.quality, 0.39) : /720p/.test(name) ? 0.88 : 0.39
+      const { width, height } = dims(str(p.aspect, '16:9'), quality, 16)
+      const length = framesFor(num(p.duration, 5), 24, 4, 201)
+      let latent: Link
+      if (first) {
+        const image = out(g.add('LoadImage', { image: first }))
+        const vision = out(g.add('CLIPVisionEncode', { clip_vision: out(g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', p.clipVision, [/sigclip/i, /siglip/i], 'sigclip_vision_patch14_384.safetensors') })), image, crop: 'center' }))
+        const i2v = g.add('HunyuanVideo15ImageToVideo', { positive, negative, vae, width, height, length, batch_size: 1, start_image: image, clip_vision_output: vision })
+        positive = out(i2v, 0)
+        negative = out(i2v, 1)
+        latent = out(i2v, 2)
+      } else latent = out(g.add('EmptyHunyuanVideo15Latent', { width, height, length, batch_size: 1 }))
+      const steps = Math.round(own(p.steps, lightx ? 4 : stepDistilled ? 8 : 20))
+      const s = g.add('SamplerCustomAdvanced', {
+        noise: out(g.add('RandomNoise', { noise_seed: seedOf(p.seed) })),
+        guider: out(g.add('CFGGuider', { model, positive, negative, cfg: own(p.cfg, cfgDistilled ? 1 : 6) })),
+        sampler: out(g.add('KSamplerSelect', { sampler_name: 'euler' })),
+        sigmas: out(g.add('BasicScheduler', { model, scheduler: 'simple', steps, denoise: 1 })),
+        latent_image: latent
+      })
+      saveVideo(g, out(g.add('VAEDecodeTiled', { samples: out(s), vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 })), 24, 'hunyuan-video-15')
+      return g
+    }
+  }
+}
+
+// ─── Kandinsky 5 ─────────────────────────────────────────────────────────────
+
+export const KANDINSKY5_RECIPE = 'kandinsky5-video'
+const K5_ARCH = ['kandinsky5']
+
+const kandinsky5Video = (): RecipeDef => {
+  const params: ParamSpec[] = [
+    P.prompt(),
+    adv({ key: 'negative', label: 'Negative prompt', type: 'text', default: NEGATIVE, group: 'main' }),
+    { key: 'firstFrame', label: 'Start picture', type: 'image', help: 'Image to video (with the image-to-video build).' },
+    { key: 'duration', label: 'Length (s)', type: 'number', default: 5, min: 1, max: 10, step: 0.5 },
+    P.aspect('3:2'),
+    P.quality(0.375, [
+      { value: '0.375', label: '768 × 512' },
+      { value: '0.6', label: '960 × 640 · more VRAM' }
+    ]),
+    modelParam('Model', DIT_FOLDERS, K5_ARCH, 'Every Kandinsky 5 video model you have — Lite text or image to video, 5 or 10 s.'),
+    P.loras(),
+    ...sampling(50, 5, 5),
+    adv({ key: 'te_qwen', label: 'Qwen 2.5 VL text encoder', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'te_clip_l', label: 'CLIP-L text encoder', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'vae', label: 'VAE', type: 'model', folder: 'vae', group: 'advanced', placeholder: 'Automatic', help: 'HunyuanVideo’s VAE.' }),
+    dtypeParam()
+  ]
+  return {
+    id: KANDINSKY5_RECIPE,
+    name: 'Kandinsky 5',
+    kind: 'video',
+    mode: 'text',
+    family: 'Kandinsky 5',
+    refs: { syntax: 'words' },
+    description: 'Kandinsky 5 Lite (2B, MIT): text or picture to video, light enough for smaller GPUs.',
+    estSeconds: 200,
+    params,
+    requires: [
+      { folder: DIT_FOLDERS[0], folders: DIT_FOLDERS, label: 'A Kandinsky 5 video model', arch: K5_ARCH, match: /^$/ },
+      { folder: 'text_encoders', label: 'Qwen 2.5 VL 7B text encoder', match: /qwen[-_]?2[._]?5[-_]?vl[-_]?7b/i },
+      { folder: 'text_encoders', label: 'CLIP-L text encoder', match: /clip[-_]?l/i },
+      { folder: 'vae', label: 'HunyuanVideo VAE', match: /hunyuan[-_]?video[-_]?vae|hunyuan_video_vae/i },
+      ggufNode()
+    ],
+    anyModel: true,
+    build(raw, m) {
+      const p = withDefaults(params, raw)
+      const g = new Graph()
+      const first = str(p.firstFrame)
+      const seconds = num(p.duration, 5)
+      // the build for the job: image or text to video, the 10 s one for long clips (else the 5 s one)
+      const file = familyFile(m, DIT_FOLDERS, K5_ARCH, p.model, first ? /i2v/i : /t2v/i, seconds > 6 ? /[-_]5s/i : /[-_]10s/i)
+      let model = withLoras(g, loadDiT(g, file.name, p), p)
+      model = out(g.add('ModelSamplingSD3', { model, shift: own(p.shift, 5) }))
+      const clip = encoderPlace(
+        g,
+        out(g.add('DualCLIPLoader', {
+          clip_name1: pick(m, 'text_encoders', p.te_qwen, [/qwen[-_]?2[._]?5[-_]?vl[-_]?7b.*fp8/i, /qwen[-_]?2[._]?5[-_]?vl[-_]?7b/i], 'qwen_2.5_vl_7b_fp8_scaled.safetensors'),
+          clip_name2: pick(m, 'text_encoders', p.te_clip_l, [/^(?!.*hidream).*clip_l/i, /clip[-_]?l/i], 'clip_l.safetensors'),
+          type: 'kandinsky5',
+          device: 'default'
+        })),
+        p
+      )
+      const vae = out(g.add('VAELoader', { vae_name: str(p.vae) || pick(m, 'vae', undefined, [/hunyuan[-_]?video[-_]?vae/i, /hunyuan_video_vae/i], 'hunyuan_video_vae_bf16.safetensors') }))
+      const { width, height } = dims(str(p.aspect, '3:2'), num(p.quality, 0.375), 16)
+      const image = first ? out(g.add('ImageScale', { image: out(g.add('LoadImage', { image: first })), upscale_method: 'lanczos', width, height, crop: 'center' })) : undefined
+      const i2v = g.add('Kandinsky5ImageToVideo', {
+        positive: out(g.add('CLIPTextEncode', { clip, text: str(p.prompt) })),
+        negative: out(g.add('CLIPTextEncode', { clip, text: str(p.negative) })),
+        vae,
+        width,
+        height,
+        length: framesFor(seconds, 24, 4, 241),
+        batch_size: 1,
+        ...(image ? { start_image: image } : {})
+      })
+      let samples = out(g.add('KSampler', { model, positive: out(i2v, 0), negative: out(i2v, 1), latent_image: out(i2v, 2), seed: seedOf(p.seed), steps: Math.round(own(p.steps, 50)), cfg: own(p.cfg, 5), sampler_name: 'euler_ancestral', scheduler: 'beta', denoise: 1 }))
+      // image to video: the picture's own latent back in front, its start evened out (ComfyUI's template)
+      if (image) samples = out(g.add('NormalizeVideoLatentStart', { latent: out(g.add('ReplaceVideoLatentFrames', { destination: samples, source: out(i2v, 3), index: 0 })), start_frame_count: 4, reference_frame_count: 5 }))
+      saveVideo(g, out(g.add('VAEDecodeTiled', { samples, vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 })), 24, 'kandinsky5')
+      return g
+    }
+  }
+}
+
+/** Recipes whose text encoder moves to a borrowed GPU (`jobs.ts` lends the other GPUs' ComfyUIs to the clip). */
+export const ENCODER_SPLIT_RECIPES = new Set([LTX2_RECIPE, HUNYUAN15_RECIPE, KANDINSKY5_RECIPE, 'any-wan'])
+
+export function videoModelRecipes(): RecipeDef[] {
+  return [ltx2Video(), hunyuanVideo15(), kandinsky5Video()]
+}

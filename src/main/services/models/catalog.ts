@@ -9,7 +9,8 @@ import type { CatalogEntry, CatalogFile, DownloadState, InstallPlan, InstallPlan
 import { getSettings, updateSettings } from '../../settings'
 import { knownModels } from '../comfy/jobs'
 import { scanModelsDir } from '../comfy/process'
-import { recipeById, type Requirement } from '../comfy/recipes'
+import { fileArch, recipeById, type Requirement } from '../comfy/recipes'
+import { archFromName } from '@shared/model-arch'
 import { catalogDest, downloadFor, startHfDownload } from './downloads'
 import { knownBase, modelsHome, normalizeBase } from './home'
 import { hfToken } from './hf'
@@ -144,7 +145,54 @@ const F = {
   distilbertTokenizerConfig: { ...f('msflow', 'distilbert/distilbert-base-uncased', 'tokenizer_config.json', 48, 'a025160ef0431f1a392f6f050c1310f4c5d9fb6f275932dbccba73c4d214bf10', 'distilbert-base-uncased/tokenizer_config.json'), revision: '12040accade4e8a0f71eabdb258fecc2e7e948be', role: 'config' },
   distilbertVocab: { ...f('msflow', 'distilbert/distilbert-base-uncased', 'vocab.txt', 231508, '07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3', 'distilbert-base-uncased/vocab.txt'), revision: '12040accade4e8a0f71eabdb258fecc2e7e948be', role: 'config' },
   // SDXL / Illustrious
-  illustrious2: f('checkpoints', 'OnomaAIResearch/Illustrious-XL-v2.0', 'Illustrious-XL-v2.0.safetensors', 6938040674, 'c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331')
+  illustrious2: f('checkpoints', 'OnomaAIResearch/Illustrious-XL-v2.0', 'Illustrious-XL-v2.0.safetensors', 6938040674, 'c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331'),
+  // ── more video models (sizes / hashes from the Hub API 2026-11-03) ──
+  // LTX-2.3 (Lightricks; LTX-2 Community License) as unsloth's GGUF + Comfy-Org's Gemma 3 12B — all ungated
+  ltx23Q4: f('diffusion_models', 'unsloth/LTX-2.3-GGUF', 'distilled-1.1/ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf', 14194441248, '5d09efdc0b8ec2054c44a05366cd7c6634ffa333b379b1f8baf018a78974b73d'),
+  ltx23Q3: f('diffusion_models', 'unsloth/LTX-2.3-GGUF', 'distilled-1.1/ltx-2.3-22b-distilled-1.1-Q3_K_M.gguf', 10629508128, 'f58cbbe86bffecc5779170142fcacf13b1eadf31940ea6945a03f07f2791940d'),
+  ltx23Connectors: f('text_encoders', 'unsloth/LTX-2.3-GGUF', 'text_encoders/ltx-2.3-22b-distilled_embeddings_connectors.safetensors', 2312144712, 'c61cbb396e2a8175d8b2da51f0fdac885a4ccd22c9f64dafa5aa2c455dc8a507'),
+  ltx23VideoVae: f('vae', 'unsloth/LTX-2.3-GGUF', 'vae/ltx-2.3-22b-distilled_video_vae.safetensors', 1452256522, 'e68d6d8f8a42942ac9b862cc315beb3bc30805a8876c7ad63ba5bf7a2b8e168a'),
+  ltx23AudioVae: f('vae', 'unsloth/LTX-2.3-GGUF', 'vae/ltx-2.3-22b-distilled_audio_vae.safetensors', 364853140, '3cd6a6eb8cb28f5ecc12f1f3126952b2a3d2b0b42ad3270e63cefafafe0d9b57'),
+  ltx23Upscaler: f('latent_upscale_models', 'Lightricks/LTX-2.3', 'ltx-2.3-spatial-upscaler-x2-1.1.safetensors', 995743560, '5f416311fa8172b65af67530758964708d29a317b830d689a51143b7f91913ed'),
+  gemma3Fp4: f('text_encoders', 'Comfy-Org/ltx-2', 'split_files/text_encoders/gemma_3_12B_it_fp4_mixed.safetensors', 9447702218, 'aaca463d11e6d8d2a4bdb0d6299214c15ef78a3f73e0ef8113d5a9d0219b3f6d'),
+  // LTX-2.5: Lightricks' own files are gated (accept the licence with your Hugging Face account; the Hub hides their
+  // hashes until then); unsloth's GGUF repo is open and carries the bf16 encoder, the conv-decoder VAE, audio VAE, upscaler
+  ltx25Int8: { ...f('diffusion_models', 'Lightricks/LTX-2.5', 'diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', 21504034224, ''), sha256: undefined, gated: true },
+  ltx25Nvfp4: { ...f('diffusion_models', 'Lightricks/LTX-2.5', 'diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', 18721548408, ''), sha256: undefined, gated: true },
+  ltx25TeInt8: { ...f('text_encoders', 'Lightricks/LTX-2.5', 'text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', 15372969374, ''), sha256: undefined, gated: true },
+  ltx25VideoVae: { ...f('vae', 'Lightricks/LTX-2.5', 'vae/ltx-2.5-video-vae-bf16.safetensors', 1472223346, ''), sha256: undefined, gated: true },
+  ltx25Q4: f('diffusion_models', 'unsloth/LTX-2.5-GGUF', 'distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf', 14000234880, '55442750eb0013d94fffaa4dadb577c5f4dc07107ec04389d41444f6e517d980'),
+  ltx25TeBf16: f('text_encoders', 'unsloth/LTX-2.5-GGUF', 'text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors', 26263858182, 'ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1'),
+  ltx25ConvVae: f('vae', 'unsloth/LTX-2.5-GGUF', 'vae/ltx-2.5-video-vae-conv-bf16.safetensors', 1452269922, '685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d'),
+  ltx25AudioVae: f('vae', 'unsloth/LTX-2.5-GGUF', 'vae/ltx-2.5-audio-vae-bf16.safetensors', 364866540, 'c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5'),
+  ltx25Upscaler: f('latent_upscale_models', 'unsloth/LTX-2.5-GGUF', 'latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors', 995778752, 'eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8'),
+  // LTX-Video 0.9.8 2B distilled: the light one (its VAE inside), on the T5-XXL above
+  ltxv2b: f('checkpoints', 'Lightricks/LTX-Video', 'ltxv-2b-0.9.8-distilled.safetensors', 6340744492, '76aa8c4786af752fa6f951947129d5290c3c6c0b2fadcadea6b5e114ae2cad8f'),
+  // Wan 2.2 (Apache-2.0, Comfy-Org's repackage) + lightx2v's 4-step LoRAs
+  wan22Ti2v5b: f('diffusion_models', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors', 9999658848, '456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e'),
+  wan22Vae: f('vae', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/vae/wan2.2_vae.safetensors', 1409400960, 'e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156'),
+  wan22I2vHigh: f('diffusion_models', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors', 14294742832, '6122e79d55e0f235698d11d657f3b196c5273c830da00b2b013c5a048d5e6a42'),
+  wan22I2vLow: f('diffusion_models', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors', 14294742832, '5471a457b6ac404202a5fbe6c11595a3d5641fc766b00f38763f72303fffc21e'),
+  wan22T2vHigh: f('diffusion_models', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors', 14293923632, 'cad711ae211c8b23455ec68cd6a190a33a3d874234a77eb57266d73f8f0e6c9f'),
+  wan22T2vLow: f('diffusion_models', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors', 14293923632, 'e71b96d7c82e638694c5e7fb98fac4bfb0e4ddc5fbbb4b1df40da8f0f1278a97'),
+  wan22I2vFastHigh: f('loras', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors', 1226977424, 'd176c808d6fc461999b68e321efcb7501b20b8c3797523ed0df14f7d1deff11e'),
+  wan22I2vFastLow: f('loras', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors', 1226977424, '024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9'),
+  wan22T2vFastHigh: f('loras', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors', 1226977424, '698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41'),
+  wan22T2vFastLow: f('loras', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors', 1226977424, 'ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a'),
+  umt5Fp8: f('text_encoders', 'Comfy-Org/Wan_2.1_ComfyUI_repackaged', 'split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors', 6735906897, 'c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68'),
+  wan21Vae: f('vae', 'Comfy-Org/Wan_2.1_ComfyUI_repackaged', 'split_files/vae/wan_2.1_vae.safetensors', 253815318, '2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b'),
+  // HunyuanVideo 1.5 (Tencent Hunyuan Community License; Comfy-Org's repackage)
+  hy15I2v: f('diffusion_models', 'Comfy-Org/HunyuanVideo_1.5_repackaged', 'split_files/diffusion_models/hunyuanvideo1.5_480p_i2v_step_distilled_fp8_scaled.safetensors', 8335127098, '302636263ad01e2659a18b78e96e95f44433b92def7cae1dab29b5105eeb63b1'),
+  hy15T2v: f('diffusion_models', 'Comfy-Org/HunyuanVideo_1.5_repackaged', 'split_files/diffusion_models/hunyuanvideo1.5_480p_t2v_cfg_distilled_fp8_scaled.safetensors', 8330399746, 'e1dbece6b36d4a3baf7a371e655c127db11233195c5dde44ce0c08831f92b7df'),
+  hy15Fast: f('loras', 'Comfy-Org/HunyuanVideo_1.5_repackaged', 'split_files/loras/hunyuanvideo1.5_t2v_480p_lightx2v_4step_lora_rank_32_bf16.safetensors', 341065682, '8fef6f9b9f2f6aa5259166e78b10a022485391dababc6a8c68585fddd31d5d62'),
+  hy15Vae: f('vae', 'Comfy-Org/HunyuanVideo_1.5_repackaged', 'split_files/vae/hunyuanvideo15_vae_fp16.safetensors', 2521292758, 'e7c3091949c27e2d55ae6d5df917b99dadfebbf308e5a50d0ade0d16c90297ae'),
+  qwen25vlFp8: f('text_encoders', 'Comfy-Org/HunyuanVideo_1.5_repackaged', 'split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors', 9384670680, 'cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4'),
+  byt5: f('text_encoders', 'Comfy-Org/HunyuanVideo_1.5_repackaged', 'split_files/text_encoders/byt5_small_glyphxl_fp16.safetensors', 438643184, '516910bb4c9b225370290e40585d1b0e6c8cd3583690f7eec2f7fb593990fb48'),
+  sigclip: f('clip_vision', 'Comfy-Org/HunyuanVideo_1.5_repackaged', 'split_files/clip_vision/sigclip_vision_patch14_384.safetensors', 856505640, '1fee501deabac72f0ed17610307d7131e3e9d1e838d0363aa3c2b97a6e03fb33'),
+  // Kandinsky 5 Lite (MIT) + HunyuanVideo's VAE
+  k5T2v: f('diffusion_models', 'kandinskylab/Kandinsky-5.0-T2V-Lite-sft-5s', 'model/kandinsky5lite_t2v_sft_5s.safetensors', 4573130528, '9bd1cb1e67d07de19458b9ad288b906815411c68dad7910d042ceb66f61f9f44'),
+  k5I2v: f('diffusion_models', 'kandinskylab/Kandinsky-5.0-I2V-Lite-5s', 'model/kandinsky5lite_i2v_5s.safetensors', 4573130528, '0bfa417e53d1da3f4d3be1fb33b79e3692edb60404154e9dbeb78e29e21c8f55'),
+  hyVae: f('vae', 'Comfy-Org/HunyuanVideo_repackaged', 'split_files/vae/hunyuan_video_vae_bf16.safetensors', 492984198, 'e8f8553275406d84ccf22e7a47601650d8f98bdb8aa9ccfdd6506b57a9701aed')
 }
 
 /** A model repo's small side files (configs, tokenizers) under the same folder as its weights: no hashes on the hub. */
@@ -158,6 +206,8 @@ const QWEN3_8B_SIDE = sideFiles('hymotion', 'unsloth/Qwen3-8B-bnb-4bit', 'ckpts/
 const CLIP_L14_SIDE = sideFiles('hymotion', 'openai/clip-vit-large-patch14', 'ckpts/clip-vit-large-patch14', [
   ['config.json', 4519], ['merges.txt', 524619], ['preprocessor_config.json', 316], ['special_tokens_map.json', 389], ['tokenizer.json', 2224003], ['tokenizer_config.json', 905], ['vocab.json', 961143]
 ])
+const GGUF_EXT = [{ id: 'ComfyUI-GGUF', name: 'ComfyUI-GGUF', classes: ['UnetLoaderGGUF'], url: 'https://github.com/city96/ComfyUI-GGUF' }]
+const LTX_LICENSE = 'LTX-2 Community License (free under $10M annual revenue)'
 const HY_MOTION_EXT = [{ id: 'ComfyUI-HY-Motion1', name: 'ComfyUI HY-Motion1', classes: ['HYMotionGenerate'], url: 'https://github.com/jtydhr88/ComfyUI-HY-Motion1' }]
 
 // ─── Entries ─────────────────────────────────────────────────────────────────
@@ -444,6 +494,108 @@ export const CATALOG: CatalogEntry[] = [
     url: `https://huggingface.co/${H3}`
   },
   {
+    id: 'ltx-2.3-gguf',
+    name: 'LTX-2.3 GGUF (12–16 GB GPUs)',
+    description: 'Lightricks’ 22B video-with-sound model, distilled (8 + 3 steps), as unsloth’s Q4_K_M GGUF (14.2 GB), with Gemma 3 12B (fp4), its connectors, VAEs and the ×2 latent upscaler. No account needed. Installs ComfyUI-GGUF.',
+    recipes: ['ltx2-video'],
+    files: [F.ltx23Q4, F.gemma3Fp4, F.ltx23Connectors, F.ltx23VideoVae, F.ltx23AudioVae, F.ltx23Upscaler],
+    extensions: GGUF_EXT,
+    license: LTX_LICENSE,
+    url: 'https://huggingface.co/unsloth/LTX-2.3-GGUF'
+  },
+  {
+    id: 'ltx-2.3-gguf-small',
+    name: 'LTX-2.3 GGUF, smaller (8–12 GB GPUs)',
+    description: 'The same at Q3_K_M (10.6 GB) for smaller GPUs — a little less detail.',
+    recipes: ['ltx2-video'],
+    files: [F.ltx23Q3, F.gemma3Fp4, F.ltx23Connectors, F.ltx23VideoVae, F.ltx23AudioVae, F.ltx23Upscaler],
+    extensions: GGUF_EXT,
+    license: LTX_LICENSE,
+    url: 'https://huggingface.co/unsloth/LTX-2.3-GGUF'
+  },
+  {
+    id: 'ltx-2.5',
+    name: 'LTX-2.5 (int8, 16 GB+)',
+    description: 'Lightricks’ newest: 22B distilled in int8 (21.5 GB — fast on CUDA 13 kernels), Gemma 4 12B (int8), VAEs and the upscaler. Gated: accept its licence on Hugging Face and add your token (Connectors → Keys).',
+    recipes: ['ltx2-video'],
+    files: [F.ltx25Int8, F.ltx25TeInt8, F.ltx25VideoVae, F.ltx25AudioVae, F.ltx25Upscaler],
+    license: LTX_LICENSE,
+    url: 'https://huggingface.co/Lightricks/LTX-2.5'
+  },
+  {
+    id: 'ltx-2.5-nvfp4',
+    name: 'LTX-2.5 NVFP4 (RTX 50-series)',
+    description: 'The same in NVFP4 (18.7 GB) for Blackwell GPUs. Gated like LTX-2.5.',
+    recipes: ['ltx2-video'],
+    files: [F.ltx25Nvfp4, F.ltx25TeInt8, F.ltx25VideoVae, F.ltx25AudioVae, F.ltx25Upscaler],
+    license: LTX_LICENSE,
+    url: 'https://huggingface.co/Lightricks/LTX-2.5'
+  },
+  {
+    id: 'ltx-2.5-gguf',
+    name: 'LTX-2.5 GGUF (no account)',
+    description: 'LTX-2.5 distilled as unsloth’s UD-Q4_K_XL GGUF (14 GB) with its open copies of the parts: the text encoder is the bf16 one (26 GB, needs 32 GB of RAM or more). Installs ComfyUI-GGUF.',
+    recipes: ['ltx2-video'],
+    files: [F.ltx25Q4, F.ltx25TeBf16, F.ltx25ConvVae, F.ltx25AudioVae, F.ltx25Upscaler],
+    extensions: GGUF_EXT,
+    license: LTX_LICENSE,
+    url: 'https://huggingface.co/unsloth/LTX-2.5-GGUF'
+  },
+  {
+    id: 'ltx-video-2b',
+    name: 'LTX-Video 2B distilled (fast, 8 GB GPUs)',
+    description: 'Lightricks’ small LTX-Video 0.9.8 (2B, distilled to 8 steps): a few seconds of video in well under a minute, no sound. With the T5-XXL text encoder (fp8).',
+    recipes: ['any-ltxv'],
+    files: [F.ltxv2b, F.t5xxlFp8],
+    license: 'LTX-Video Open Weights License',
+    url: 'https://huggingface.co/Lightricks/LTX-Video'
+  },
+  {
+    id: 'wan-2.2-5b',
+    name: 'Wan 2.2 5B (text / picture to video, 8 GB+)',
+    description: 'Alibaba’s Wan 2.2 TI2V 5B at 720p 24 fps (10 GB), its VAE and the UMT5 text encoder (fp8). Apache-2.0.',
+    recipes: ['any-wan'],
+    files: [F.wan22Ti2v5b, F.umt5Fp8, F.wan22Vae],
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged'
+  },
+  {
+    id: 'wan-2.2-14b-i2v',
+    name: 'Wan 2.2 14B picture to video (fast, 16 GB)',
+    description: 'Wan 2.2’s 14B image to video (its high- and low-noise halves, fp8) with lightx2v’s 4-step LoRAs, the UMT5 encoder and Wan 2.1’s VAE. First and last pictures too.',
+    recipes: ['any-wan'],
+    files: [F.wan22I2vHigh, F.wan22I2vLow, F.wan22I2vFastHigh, F.wan22I2vFastLow, F.umt5Fp8, F.wan21Vae],
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged'
+  },
+  {
+    id: 'wan-2.2-14b-t2v',
+    name: 'Wan 2.2 14B text to video (fast, 16 GB)',
+    description: 'Wan 2.2’s 14B text to video (both halves, fp8) with lightx2v’s 4-step LoRAs, the UMT5 encoder and Wan 2.1’s VAE.',
+    recipes: ['any-wan'],
+    files: [F.wan22T2vHigh, F.wan22T2vLow, F.wan22T2vFastHigh, F.wan22T2vFastLow, F.umt5Fp8, F.wan21Vae],
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged'
+  },
+  {
+    id: 'hunyuan-video-1.5',
+    name: 'HunyuanVideo 1.5 (480p, fast)',
+    description: 'Tencent’s 8.3B HunyuanVideo 1.5: picture to video step-distilled (8 steps) and text to video with lightx2v’s 4-step LoRA, both fp8, with Qwen 2.5 VL 7B (fp8), ByT5, SigLIP and its VAE.',
+    recipes: ['hunyuan-video-15'],
+    files: [F.hy15I2v, F.hy15T2v, F.hy15Fast, F.qwen25vlFp8, F.byt5, F.hy15Vae, F.sigclip],
+    license: 'Tencent Hunyuan Community License',
+    url: 'https://huggingface.co/Comfy-Org/HunyuanVideo_1.5_repackaged'
+  },
+  {
+    id: 'kandinsky-5-lite',
+    name: 'Kandinsky 5 Lite (2B)',
+    description: 'Kandinsky 5 Lite text to video and picture to video (4.6 GB each), Qwen 2.5 VL 7B (fp8), CLIP-L and HunyuanVideo’s VAE. MIT.',
+    recipes: ['kandinsky5-video'],
+    files: [F.k5T2v, F.k5I2v, F.qwen25vlFp8, F.clipL, F.hyVae],
+    license: 'MIT',
+    url: 'https://huggingface.co/kandinskylab/Kandinsky-5.0-T2V-Lite-sft-5s'
+  },
+  {
     id: 'trellis-2',
     name: 'TRELLIS.2 (image to 3D)',
     description: 'Microsoft’s 4B image-to-3D model for the 3D studio (int8), with its shape and texture VAEs, the DINOv3 image encoder and the BiRefNet background remover. About 8.9 GB; runs on 12 GB+ GPUs, best on 16 GB+.',
@@ -569,9 +721,15 @@ export function catalogIdFor(folder: string, name: string): string | undefined {
 
 const fileName = (name: string): string => name.split('/').pop() ?? name
 
-function satisfies(req: Requirement, name: string): boolean {
+function satisfies(req: Requirement, name: string, folder = req.folder): boolean {
+  // a whole model of the recipe's family: read from the file when the library has it, else by its name (catalog files)
+  if (req.arch) return req.arch.includes(fileArch(folder, name)?.arch ?? archFromName(fileName(name)))
   return req.name ? name === req.name || name.endsWith('/' + req.name) : !!req.match?.test(name)
 }
+
+/** The folders a requirement's file can be in, and the name ComfyUI lists a downloaded file under (GGUF: ComfyUI-GGUF's own list). */
+const reqFolders = (req: Requirement): string[] => req.folders ?? [req.folder]
+const listedUnder = (folder: string, name: string): string => (/\.gguf$/i.test(name) && folder === 'diffusion_models' ? 'unet_gguf' : folder)
 
 /** Files per folder on disk (every Stitch root) and as ComfyUI lists them. */
 function inventory(): { comfy: Record<string, string[]>; disk: (folder: string) => string[] } {
@@ -610,6 +768,8 @@ function entryPlan(entryId: string): InstallPlan {
     files,
     bytes: files.filter((x) => x.status === 'missing').reduce((n, x) => n + x.size, 0),
     unknown: [],
+    // its ComfyUI extensions (ComfyUI-GGUF for a GGUF build) come with it
+    ...(entry.extensions?.length ? { extensions: entry.extensions.map((x) => ({ ...x, status: x.classes.some((c) => (comfy.__nodes ?? []).includes(c)) ? ('installed' as const) : ('missing' as const) })) } : {}),
     gated: files.some((x) => x.gated && x.status === 'missing'),
     hasHfToken: !!hfToken(),
     home: modelsHome()
@@ -639,9 +799,16 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
       else if (!have) unknown.push(req.label)
       continue
     }
-    const listed = comfy[req.folder] ?? []
-    const have = listed.find((n) => satisfies(req, n)) ?? (req.or ? (comfy[req.or.folder] ?? []).find((n) => req.or!.match.test(n)) : undefined)
-    const src = entry?.files.find((x) => (x.folder === req.folder && satisfies(req, x.name)) || (!!req.or && x.folder === req.or.folder && req.or.match.test(x.name)))
+    const folders = reqFolders(req)
+    const src = entry?.files.find((x) => (folders.includes(x.folder) && satisfies(req, x.name, x.folder)) || (!!req.or && x.folder === req.or.folder && req.or.match.test(x.name)))
+    // a family model: the entry's own file when it names one (choosing the GGUF build downloads the GGUF, even with another
+    // build of the family installed), else any file of the family
+    const ownFile = req.arch && src ? (comfy[listedUnder(src.folder, src.name)] ?? []).find((n) => fileName(n).toLowerCase() === fileName(src.name).toLowerCase()) : undefined
+    const have = req.arch
+      ? src
+        ? ownFile
+        : folders.flatMap((f) => (comfy[f] ?? []).filter((n) => satisfies(req, n, f)))[0]
+      : ((comfy[req.folder] ?? []).find((n) => satisfies(req, n)) ?? (req.or ? (comfy[req.or.folder] ?? []).find((n) => req.or!.match.test(n)) : undefined))
     if (have) {
       const key = `${req.folder}|${have}`
       if (seen.has(key)) continue
@@ -656,7 +823,7 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
     const key = `${src.folder}|${src.name}`
     if (seen.has(key)) continue
     seen.add(key)
-    const onDisk = src.folder === req.folder ? disk(req.folder).find((n) => satisfies(req, n)) : disk(src.folder).find((n) => fileName(n).toLowerCase() === fileName(src.name).toLowerCase())
+    const onDisk = src.folder === req.folder && !req.arch ? disk(req.folder).find((n) => satisfies(req, n)) : disk(src.folder).find((n) => fileName(n).toLowerCase() === fileName(src.name).toLowerCase())
     if (onDisk) {
       files.push({ ...src, name: onDisk, label: req.label, status: 'hidden' })
       continue
@@ -674,7 +841,7 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
   for (const x of entry?.files ?? []) {
     const key = `${x.folder}|${x.name}`
     if (seen.has(key) || files.some((p) => p.folder === x.folder && p.name === x.name)) continue
-    if (recipe.requires.some((r) => !r.optional && ((r.folder === x.folder && satisfies(r, x.name)) || (!!r.or && r.or.folder === x.folder && r.or.match.test(x.name))))) continue
+    if (recipe.requires.some((r) => !r.optional && ((reqFolders(r).includes(x.folder) && satisfies(r, x.name, x.folder)) || (!!r.or && r.or.folder === x.folder && r.or.match.test(x.name))))) continue
     seen.add(key)
     // A file in a subfolder (LatentSync-1.6/vae/config.json) is that file there, not any config.json.
     const same = (n: string): boolean => (x.name.includes('/') ? n.replace(/\\/g, '/').toLowerCase().endsWith(x.name.toLowerCase()) : fileName(n) === fileName(x.name))
@@ -688,6 +855,8 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
     const dl = dest ? downloadFor(dest) : undefined
     files.push({ ...x, label: x.role ?? 'Recommended extra', status: present ? 'installed' : dl ? (dl.status === 'queued' ? 'queued' : 'downloading') : 'missing', dest, downloadId: dl?.id })
   }
+  // an entry's extensions no requirement names (ComfyUI-GGUF for a GGUF build): installed with it
+  for (const x of entry?.extensions ?? []) if (!extensions.some((e) => e.id === x.id)) extensions.push({ ...x, status: x.classes.some((c) => (comfy.__nodes ?? []).includes(c)) ? 'installed' : 'missing' })
   const bytes = files.filter((x) => x.status === 'missing').reduce((n, x) => n + x.size, 0)
   const alternatives = entries.map((e) => ({
     id: e.id,

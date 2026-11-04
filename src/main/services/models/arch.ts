@@ -1,19 +1,23 @@
 // A model file's family read from its own safetensors header (`@shared/model-arch archFromHeader`): the first 8 bytes say
-// how long the JSON header is, the header lists every tensor with its shape — no weights are read. Asynchronous and
+// how long the JSON header is, the header lists every tensor with its shape — no weights are read. GGUF diffusion models
+// (ComfyUI-GGUF's, unsloth's) keep their tensors' original names, so their header is read the same way
+// (`llama/gguf.ts readGgufTensorsAsync`); a file whose tensors say nothing is read by its name (`archFromName`). Asynchronous and
 // cached by path + size + modified time, in memory and in `<userData>/data/model-arch.json`, so a library scan reads each
 // file once (a drive busy streaming a model must never hold the main thread — see CLAUDE.md).
 import { app } from 'electron'
 import { existsSync, mkdirSync } from 'node:fs'
 import { open, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { archFromHeader, bundledParts, SHAPE_KEYS, type HeaderFacts, type ModelArch } from '@shared/model-arch'
+import { ARCH_RULES, archFromHeader, archFromName, bundledParts, SHAPE_KEYS, type HeaderFacts, type ModelArch } from '@shared/model-arch'
+import { readGgufTensorsAsync } from '../llama/gguf'
 
 /** Folders whose files are whole models (not LoRAs, encoders, VAEs). */
 export const ARCH_FOLDERS = new Set(['checkpoints', 'diffusion_models', 'unet'])
 /** Headers bigger than this aren't a model's (a corrupt file). */
 const MAX_HEADER = 64 * 1024 * 1024
 
-type Entry = { arch: ModelArch; bundles: ('clip' | 'vae')[]; size: number; mtime: number }
+/** `rules` = the `ARCH_RULES` it was read with: older readings are read again. */
+type Entry = { arch: ModelArch; bundles: ('clip' | 'vae')[]; size: number; mtime: number; rules?: number }
 export type ArchFacts = Pick<Entry, 'arch' | 'bundles'>
 let known: Record<string, Entry> | undefined
 let dirty = false
@@ -70,16 +74,29 @@ export async function readHeader(path: string): Promise<HeaderFacts | undefined>
   }
 }
 
-/** A whole model's family and what it bundles (cached), or undefined for files that aren't safetensors / couldn't be read. */
+/** A GGUF's tensors as a safetensors header would list them (shapes only for the ones that tell variants apart). */
+async function readGgufHeader(path: string): Promise<HeaderFacts | undefined> {
+  const { kv, tensors } = await readGgufTensorsAsync(path)
+  if (!tensors.length) return undefined
+  const shapes: Record<string, number[]> = {}
+  for (const [k, s] of tensors) if (SHAPE_KEYS.some((want) => k === want || k.endsWith(`.${want}`))) shapes[k] = s
+  const arch = kv.get('general.architecture')
+  return { keys: tensors.map(([k]) => k), shapes, ...(typeof arch === 'string' ? { meta: { 'gguf.architecture': arch } } : {}) }
+}
+
+/** A whole model's family and what it bundles (cached), or undefined for files that aren't safetensors / GGUF or couldn't be read. */
 export async function archOf(path: string, name: string, size: number, mtime: number): Promise<ArchFacts | undefined> {
-  if (!/\.safetensors$/i.test(path)) return undefined
+  const gguf = /\.gguf$/i.test(path)
+  if (!gguf && !/\.safetensors$/i.test(path)) return undefined
   const cache = await load()
   const hit = cache[path]
-  if (hit && hit.size === size && hit.mtime === mtime && Array.isArray(hit.bundles)) return hit
+  if (hit && hit.size === size && hit.mtime === mtime && Array.isArray(hit.bundles) && hit.rules === ARCH_RULES) return hit
   try {
-    const h = await readHeader(path)
+    const h = gguf ? await readGgufHeader(path) : await readHeader(path)
     if (!h) return undefined
-    const entry: Entry = { arch: archFromHeader(h, name.split('/').pop() ?? name), bundles: bundledParts(h), size, mtime }
+    const base = name.split('/').pop() ?? name
+    const read = archFromHeader(h, base)
+    const entry: Entry = { arch: read === 'unknown' ? archFromName(base) : read, bundles: gguf ? [] : bundledParts(h), size, mtime, rules: ARCH_RULES }
     cache[path] = entry
     save()
     return entry

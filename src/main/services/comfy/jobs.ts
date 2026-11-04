@@ -9,6 +9,7 @@ import { db } from '../../store'
 import { hasSoundtrack, kindForPath, saveBytes, trashAssets } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
 import { autoPickFlagged, fileArch, recipeById, RECIPES, requiredNodeClasses, setArchLookup, setFlaggedModels, type Models, type RecipeDef } from './recipes'
+import { ENCODER_SPLIT_RECIPES } from './video-models'
 import { cachedLibrary, listLocal } from '../models/library'
 import { MODEL_EXT as MODEL_FILE } from '../models/home'
 import { scanModelsDir } from './process'
@@ -46,7 +47,8 @@ export interface Instance {
   argv?: string[]
 }
 
-const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders', 'clip_vision', 'geometry_estimation', 'background_removal', 'hymotion', 'msflow', 'idol']
+// unet_gguf = the .gguf diffusion models ComfyUI-GGUF lists (ComfyUI's own diffusion_models list leaves them out)
+const MODEL_FOLDERS = ['diffusion_models', 'unet_gguf', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'latent_upscale_models', 'audio_encoders', 'clip_vision', 'geometry_estimation', 'background_removal', 'hymotion', 'msflow', 'idol']
 const MAX_INFLIGHT = 2
 /** An accepted job whose ComfyUI stays offline this long can't finish any more (a restarted ComfyUI forgets its queue). */
 const OFFLINE_GRACE = 90_000
@@ -229,24 +231,51 @@ export function knownModels(): Models {
   const online = getInstances().filter((i) => i.online && Object.keys(i.models).length)
   const localUp = online.some((i) => !i.connector.node)
   const out: Models = {}
-  for (const f of MODEL_FOLDERS) out[f] = [...new Set([...online.flatMap((i) => i.models[f] ?? []), ...(localUp ? [] : scanModelsDir(f))])].sort()
+  for (const f of MODEL_FOLDERS) out[f] = [...new Set([...online.flatMap((i) => i.models[f] ?? []), ...(localUp ? [] : diskModels(f))])].sort()
   out.__nodes = [...new Set(online.flatMap((i) => i.models.__nodes ?? []))].sort()
   return out
 }
 
+/** This PC's files of a folder as a ComfyUI would list them: .gguf diffusion models under ComfyUI-GGUF's `unet_gguf`. */
+function diskModels(folder: string): string[] {
+  const gguf = (n: string): boolean => /\.gguf$/i.test(n)
+  if (folder === 'unet_gguf') return scanModelsDir('diffusion_models').filter(gguf)
+  return folder === 'diffusion_models' ? scanModelsDir(folder).filter((n) => !gguf(n)) : scanModelsDir(folder)
+}
+
+/** The folder ComfyUI lists a picked file under: a .gguf diffusion model is ComfyUI-GGUF's. */
+const listFolder = (folder: string, name: string): string => (/\.gguf$/i.test(name) && (folder === 'diffusion_models' || folder === 'unet') ? 'unet_gguf' : folder)
+
 /** Which family each whole model is, as the library read it from the files (diffusion_models and unet are one folder to ComfyUI). */
-const archFolder = (f: string): string => (f === 'unet' ? 'diffusion_models' : f)
-let archIndex: { lib: unknown; map: Map<string, { arch: string; bundles?: string[] }> } = { lib: null, map: new Map() }
-setArchLookup((folder, name) => {
+const archFolder = (f: string): string => (f === 'unet' || f === 'unet_gguf' ? 'diffusion_models' : f)
+let archIndex: { lib: unknown; map: Map<string, { arch: string; bundles?: string[] }>; folders: Map<string, Set<string>> } = { lib: null, map: new Map(), folders: new Map() }
+function indexLibrary(): typeof archIndex | undefined {
   const lib = cachedLibrary()
   if (!lib) return undefined
   if (archIndex.lib !== lib) {
     const map = new Map<string, { arch: string; bundles?: string[] }>()
-    for (const m of lib) if (m.arch) map.set(`${archFolder(m.folder)}|${fileBase(m.name)}`, { arch: m.arch, bundles: m.bundles })
-    archIndex = { lib, map }
+    const folders = new Map<string, Set<string>>()
+    for (const m of lib) {
+      if (m.arch) map.set(`${archFolder(m.folder)}|${fileBase(m.name)}`, { arch: m.arch, bundles: m.bundles })
+      const base = fileBase(m.name)
+      if (!folders.has(base)) folders.set(base, new Set())
+      folders.get(base)!.add(archFolder(m.folder))
+    }
+    archIndex = { lib, map, folders }
   }
-  return archIndex.map.get(`${archFolder(folder)}|${fileBase(name)}`)
-})
+  return archIndex
+}
+setArchLookup((folder, name) => indexLibrary()?.map.get(`${archFolder(folder)}|${fileBase(name)}`))
+
+/**
+ * The folder a model a job picked is in, for a setting that takes files from several (LTX-2: a diffusion model, a GGUF
+ * or a checkpoint): where the library has it, a .gguf diffusion model under ComfyUI-GGUF's `unet_gguf`.
+ */
+function pickedFolder(folders: string[], name: string): string {
+  const where = indexLibrary()?.folders.get(fileBase(name))
+  const folder = (where && folders.find((f) => where.has(archFolder(f)))) ?? folders.find((f) => f !== 'unet_gguf') ?? folders[0]
+  return listFolder(folder, name)
+}
 
 /** A recipe's required files that `models` lacks. */
 export function recipeUnmet(r: RecipeDef, models: Models): RecipeDef['requires'] {
@@ -289,7 +318,7 @@ export function jobFiles(job: Pick<GenJob, 'recipeId' | 'params'>): { folder: st
   const out: { folder: string; name: string }[] = []
   for (const spec of r?.params ?? []) {
     const v = job.params[spec.key]
-    if ((spec.type === 'model' || spec.type === 'upscaler') && spec.folder && typeof v === 'string' && MODEL_FILE.test(v)) out.push({ folder: spec.folder, name: v })
+    if ((spec.type === 'model' || spec.type === 'upscaler') && spec.folder && typeof v === 'string' && MODEL_FILE.test(v)) out.push({ folder: pickedFolder(spec.folders?.length ? spec.folders : [spec.folder], v), name: v })
     else if (spec.type === 'lora' && typeof v === 'string' && v) out.push({ folder: spec.folder ?? 'loras', name: v })
     else if (spec.type === 'loras' && Array.isArray(v)) {
       for (const l of v as { name?: unknown; enabled?: unknown; strength?: unknown }[]) if (l && typeof l.name === 'string' && l.name && l.enabled !== false && l.strength !== 0) out.push({ folder: 'loras', name: l.name })
@@ -302,7 +331,7 @@ export function jobFiles(job: Pick<GenJob, 'recipeId' | 'params'>): { folder: st
 function localizeFiles(recipe: RecipeDef, params: Record<string, unknown>, models: Models): void {
   for (const spec of recipe.params) {
     const v = params[spec.key]
-    if ((spec.type === 'model' || spec.type === 'upscaler' || spec.type === 'lora') && typeof v === 'string' && v) params[spec.key] = listed(models, spec.folder ?? 'loras', v) ?? v
+    if ((spec.type === 'model' || spec.type === 'upscaler' || spec.type === 'lora') && typeof v === 'string' && v) params[spec.key] = listed(models, spec.type === 'lora' ? (spec.folder ?? 'loras') : pickedFolder(spec.folders?.length ? spec.folders : [spec.folder ?? 'loras'], v), v) ?? v
     else if (spec.type === 'loras' && Array.isArray(v)) params[spec.key] = v.map((l: { name?: unknown }) => (l && typeof l.name === 'string' ? { ...l, name: listed(models, 'loras', l.name) ?? l.name } : l))
   }
 }
@@ -686,6 +715,16 @@ function finishInflight(job: GenJob): void {
   // a clip that may have borrowed GPUs: what the split measured, for the next clip's choice (`borrowingWins`)
   if (lending.has(job.id) && job.connectorId) {
     const inst = getInstances().find((i) => i.connector.id === job.connectorId)
+    // its text encoder sat on the borrowed GPU: that ComfyUI lets go of it before the GPU goes back (its RAM cache keeps
+    // the models for the next clip), so the borrowed GPU's own ComfyUI has its memory again
+    if (ENCODER_SPLIT_RECIPES.has(job.recipeId)) {
+      const id = job.id
+      void unloadModels(job.connectorId).finally(() => {
+        releaseLent(id)
+        pump()
+      })
+      return
+    }
     if (inst) void readSplit(inst)
   }
   releaseLent(job.id)
@@ -713,11 +752,17 @@ function denseRun(job: GenJob, inst: Instance): boolean {
   return q ? !H3_PRESETS[q].sparse : job.params.sparse === false
 }
 
-/** Could this clip on `inst` borrow other GPUs at all (setting, recipe, dense attention, the node there)? Their ComfyUIs. */
+/**
+ * Could this clip on `inst` borrow other GPUs at all (setting, recipe, dense attention, the node there)? Their ComfyUIs.
+ * Big video models without Stitch's split (LTX-2, HunyuanVideo 1.5, Kandinsky 5, Wan — `ENCODER_SPLIT_RECIPES`) borrow
+ * another GPU for their text encoder (ComfyUI's own `SelectCLIPDevice`), so the diffusion model has this GPU to itself.
+ */
 function splitCandidates(inst: Instance, job: GenJob): Instance[] | undefined {
-  if (getSettings().gpu.videoSplit === 'off' || inst.connector.node || !SPLIT_RECIPES.has(job.recipeId)) return undefined
+  const encoder = ENCODER_SPLIT_RECIPES.has(job.recipeId)
+  if (getSettings().gpu.videoSplit === 'off' || inst.connector.node || (!SPLIT_RECIPES.has(job.recipeId) && !encoder)) return undefined
   const also = inst.connector.managed?.alsoGpus ?? []
-  if (!also.length || !(inst.models.__nodes ?? []).includes(SPLIT_NODE) || !denseRun(job, inst)) return undefined
+  if (!also.length) return undefined
+  if (!encoder && (!(inst.models.__nodes ?? []).includes(SPLIT_NODE) || !denseRun(job, inst))) return undefined
   return getInstances().filter((i) => !i.connector.node && i.connector.managed?.cudaDevice !== undefined && also.includes(i.connector.managed.cudaDevice))
 }
 
@@ -1047,7 +1092,7 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
     const borrowed = lending.get(job.id)
     if (borrowed?.length) {
       // the GPUs it borrows let go of their models first (kept in their RAM cache for their next job)
-      update(job.id, { phase: borrowed.length > 1 ? 'Borrowing the other GPUs…' : 'Borrowing the other GPU…' })
+      update(job.id, { phase: ENCODER_SPLIT_RECIPES.has(job.recipeId) ? 'Moving the text encoder to the other GPU…' : borrowed.length > 1 ? 'Borrowing the other GPUs…' : 'Borrowing the other GPU…' })
       await Promise.all(borrowed.map((id) => unloadModels(id)))
       // an engine that fills a GPU (Strata) lets go of the borrowed ones too
       for (const id of borrowed) {

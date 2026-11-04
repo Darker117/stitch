@@ -38,7 +38,10 @@ export type ModelArch =
   | 'wan22'
   | 'wan22-i2v'
   | 'hunyuan-video'
+  | 'hunyuan-video-15'
   | 'ltxv'
+  | 'ltx2'
+  | 'kandinsky5'
   | 'h3'
   // sound
   | 'stable-audio'
@@ -86,7 +89,10 @@ export const ARCHES: Record<ModelArch, ArchInfo> = {
   wan22: { label: 'Wan 2.2 14B (text to video)', kind: 'video', recipe: 'any-wan' },
   'wan22-i2v': { label: 'Wan 2.2 14B (image to video)', kind: 'video', recipe: 'any-wan' },
   'hunyuan-video': { label: 'HunyuanVideo', kind: 'video', recipe: 'any-hunyuan-video' },
+  'hunyuan-video-15': { label: 'HunyuanVideo 1.5', kind: 'video', recipe: 'hunyuan-video-15' },
   ltxv: { label: 'LTX-Video', kind: 'video', recipe: 'any-ltxv' },
+  ltx2: { label: 'LTX-2 (video with sound)', kind: 'video', recipe: 'ltx2-video' },
+  kandinsky5: { label: 'Kandinsky 5', kind: 'video', recipe: 'kandinsky5-video' },
   h3: { label: 'MiniMax H3', kind: 'video', recipe: 'h3-fast' },
   'stable-audio': { label: 'Stable Audio Open', kind: 'audio', recipe: 'any-stable-audio' },
   'ace-step-1': { label: 'ACE-Step 1.0', kind: 'audio', recipe: 'any-ace-step' },
@@ -113,8 +119,15 @@ export const SHAPE_KEYS = [
   'label_emb.0.0.weight',
   'img_in.weight',
   'cap_embedder.1.weight',
-  'txt_in.weight'
+  'txt_in.weight',
+  'visual_embeddings.in_layer.bias'
 ]
+
+/**
+ * Bumped whenever `archFromHeader` reads a file differently, so a library scan reads cached files again (the cache is
+ * otherwise kept by path + size + modified time).
+ */
+export const ARCH_RULES = 2
 
 /**
  * A model file's family from its tensors (and name, for the families Stitch's own recipes recognise by name — a Krea 2
@@ -154,8 +167,13 @@ export function archFromHeader(h: HeaderFacts, fileName = ''): ModelArch {
     if (inDim === 36) return has('img_emb.proj.0.weight') || has('img_emb.proj.0.bias') ? 'wan21-i2v' : 'wan22-i2v'
     return /wan[-_ ]?2[._]?2|high[-_]?noise|low[-_]?noise/.test(name) ? 'wan22' : 'wan21'
   }
-  if (has('txt_in.individual_token_refiner.blocks.0.norm1.weight')) return 'hunyuan-video'
+  // HunyuanVideo 1.5 carries a picture branch (`vision_in`, SigLIP 1152 wide) and a condition-type embedding
+  if (has('txt_in.individual_token_refiner.blocks.0.norm1.weight')) return has('cond_type_embedding.weight') || has('vision_in.proj.0.weight') ? 'hunyuan-video-15' : 'hunyuan-video'
+  // LTX-2 / 2.3 / 2.5 are LTX-Video with an audio stream beside the video (ComfyUI's "ltxav")
+  if (has('adaln_single.emb.timestep_embedder.linear_1.bias') && has('audio_adaln_single.linear.weight')) return 'ltx2'
   if (has('adaln_single.emb.timestep_embedder.linear_1.bias') && has('scale_shift_table') && !has('pos_embed.proj.bias')) return 'ltxv'
+  // Kandinsky 5: 1792 wide = Lite (video), 4096 = Pro (video), 2560 = the picture model
+  if (has('visual_transformer_blocks.0.cross_attention.key_norm.weight')) return shape('visual_embeddings.in_layer.bias')?.[0] === 2560 ? 'unknown' : 'kandinsky5'
   // pictures
   if (has('joint_blocks.0.context_block.attn.qkv.weight')) return 'sd3'
   if (has('double_layers.0.attn.w1q.weight')) return 'auraflow'
@@ -185,6 +203,24 @@ export function archFromHeader(h: HeaderFacts, fileName = ''): ModelArch {
   if (/stable-diffusion-v1/.test(spec)) return 'sd15'
   if (/flux-1-schnell/.test(spec)) return 'flux1-schnell'
   if (/flux-1/.test(spec)) return 'flux1'
+  return 'unknown'
+}
+
+/**
+ * A model file's family from its name alone — for files whose tensors couldn't be read. Only names that can mean
+ * nothing else; anything doubtful is 'unknown' (a recipe then doesn't count it as its family's).
+ */
+export function archFromName(fileName: string): ModelArch {
+  const n = fileName.toLowerCase()
+  if (/ltx[-_ ]?(2(?![0-9])|2[._]\d)|ltxav/.test(n)) return 'ltx2'
+  if (/ltx[-_ ]?v(ideo)?/.test(n)) return 'ltxv'
+  if (/hunyuan[-_ ]?video[-_ ]?1[._]5|hunyuanvideo15|hyvideo15/.test(n)) return 'hunyuan-video-15'
+  if (/kandinsky[-_ ]?5/.test(n) && !/image/.test(n)) return 'kandinsky5'
+  if (/wan[-_ ]?2[._]?2/.test(n) && /ti2v|5b/.test(n)) return 'wan22-5b'
+  if (/wan[-_ ]?2[._]?2/.test(n) && /i2v/.test(n)) return 'wan22-i2v'
+  if (/wan[-_ ]?2[._]?2/.test(n) && /t2v|high[-_]?noise|low[-_]?noise/.test(n)) return 'wan22'
+  if (/wan[-_ ]?2[._]?1/.test(n) && /i2v/.test(n)) return 'wan21-i2v'
+  if (/wan[-_ ]?2[._]?1/.test(n) && /t2v/.test(n)) return 'wan21'
   return 'unknown'
 }
 

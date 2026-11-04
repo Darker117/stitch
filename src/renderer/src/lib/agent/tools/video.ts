@@ -1,13 +1,15 @@
 // App tools: video — clips with native sound (MiniMax H3): from a prompt, from a first frame, with saved characters
 // (their reference pictures and voices; a keyframe first when the reference model isn't there), and a picture or the
-// end of a clip brought to life. Renders run as automations (`lib/flows.ts`).
+// end of a clip brought to life. The other video models (LTX-2 with its own sound, Wan 2.2, HunyuanVideo 1.5,
+// Kandinsky 5, LTX-Video) when asked for by id, or on a PC without H3 (`autoVideo`). Renders run as automations
+// (`lib/flows.ts`).
 import { Clapperboard, Film, Play } from 'lucide-react'
-import type { Character, GenJob, ID } from '@shared/types'
+import type { Character, GenJob, GenRequest, ID, RecipeInfo } from '@shared/types'
 import { clockOf, joinedSeconds, planSegments, sceneStatusText, type LongScene } from '@shared/long-scene'
 import { continueScene, nextModel, startLongScene } from '@/lib/long-scene'
 import { invoke } from '@/lib/api'
-import { animateScene, characterRefs, clipPath, hasRefModel, isRefRecipe, refRecipeId } from '@/lib/characters'
-import { fitSpan, lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
+import { animateScene, autoVideo, characterRefs, clipPath, hasRefModel, isRefRecipe, refRecipeId } from '@/lib/characters'
+import { fitSpan, lipSyncAudio, lipSyncLine, lipSyncPass, needsLipSyncPass, sentences, spanSeconds, stemSplitter, vocalsStemOf, withLipSync, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
 import { db } from '@/stores/db'
 import { promptFormat } from '@/lib/prompt-format'
 import { hasVoice } from '@/lib/voice-refs'
@@ -20,6 +22,18 @@ import { need, notReady, recipesNow, renderInFlow } from './media-util'
 import { findTimeline } from './studio'
 
 const VIDEO_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
+/** Video models besides H3 an agent can ask for by id (`services/comfy/video-models.ts`, `any-models.ts`). */
+const OTHER_VIDEO = ['ltx2-video', 'any-wan', 'hunyuan-video-15', 'kandinsky5-video', 'any-ltxv']
+const hasParam = (r: RecipeInfo, key: string): boolean => r.params.some((p) => p.key === key)
+
+/** The other video model a call runs on: the one asked for, else Automatic's on a PC without H3; `error` when it can't. */
+function otherVideo(asked: string, recipes: RecipeInfo[]): { recipe?: RecipeInfo; error?: string } {
+  if (OTHER_VIDEO.includes(asked)) {
+    const r = recipes.find((x) => x.id === asked)
+    return r?.available ? { recipe: r } : { error: r ? notReady(r) : `${asked} isn’t installed — install it under Models (or leave model out).` }
+  }
+  return asked ? {} : { recipe: autoVideo() }
+}
 
 export function guide(): string {
   return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} Only a clip that is meant to cut numbers its shots ("[Shot 1] … [Shot 2] At 00:02.5 the camera cuts to …"); otherwise it is one continuous take. When nobody speaks, say every mouth stays closed (H3 makes up speech otherwise). Animating a picture of people, a last frame (last_frame_asset_id) made from it by the image editor keeps them on-model. Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
@@ -87,7 +101,7 @@ const generateVideo: AppTool = {
         first_frame_asset_id: { type: 'string', description: 'A picture to start on.' },
         last_frame_asset_id: { type: 'string', description: 'A picture to end on (FastH3).' },
         characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters in the clip.' },
-        model: { type: 'string', enum: ['h3-fast', 'h3-reference', 'h3-ref2va'], description: 'h3-reference = FastH3 Omni, h3-ref2va = H3 Reference (MiniMax’s own reference model, slower): both reference the characters’ pictures and voices. Default: a reference model (FastH3 Omni first) when characters have pictures and one is installed, else FastH3 from a keyframe.' },
+        model: { type: 'string', enum: ['h3-fast', 'h3-reference', 'h3-ref2va', ...OTHER_VIDEO], description: 'h3-reference = FastH3 Omni, h3-ref2va = H3 Reference (MiniMax’s own reference model, slower): both reference the characters’ pictures and voices. Default: a reference model (FastH3 Omni first) when characters have pictures and one is installed, else FastH3 from a keyframe. Others: ltx2-video = LTX-2 (its own sound, lips to the audio; GGUF builds for smaller GPUs), any-wan = Wan 2.1 / 2.2 (no sound), hunyuan-video-15 = HunyuanVideo 1.5, kandinsky5-video = Kandinsky 5, any-ltxv = LTX-Video (fast, no sound) — characters get a keyframe painted from their sheets first. A PC without H3 uses the first of these it has.' },
         audio: { type: 'string', description: 'A song or recording the clip follows from its first frame (an audio file’s id — one attached in the chat works — or a song’s id / title). The clip is as long as the part used.' },
         audio_start: { type: 'number', description: 'Seconds into the audio where the clip starts (default 0).' },
         audio_end: { type: 'number', description: `Seconds into the audio where it ends (default start + duration; at most ${SPAN_MAX} s after the start).` },
@@ -124,14 +138,20 @@ const generateVideo: AppTool = {
     // The reference model: the one asked for, else the one installed (FastH3 Omni, then H3 Reference).
     const refId = (isRefRecipe(model) ? model : refRecipeId()) ?? 'h3-reference'
     const ref = recipes.find((r) => r.id === refId)
-    if (path === 'reference') {
+    // another video model: asked for by id, or Automatic's on a PC without H3
+    const otherPick = otherVideo(str(args.model), recipes)
+    if (otherPick.error) return fail(otherPick.error)
+    const other = otherPick.recipe
+    if (other) {
+      // (its own checks below)
+    } else if (path === 'reference') {
       if (!ref?.available || refRecipeId(refId) !== refId) return fail(ref && !ref.available ? notReady(ref) : `${ref?.name ?? refId} isn’t installed — use h3-fast, or install FastH3 Omni or H3 Reference under Models.`)
       if (!chars.length) return fail(`${ref.name} works from saved characters — name them in \`characters\`.`)
     } else if (!fast?.available) return fail(fast ? notReady(fast) : 'No video model is available.')
     const dialogue = /"[^"]{2,}"/.test(prompt)
     // Their voices: references on the reference model, the quoted lines spoken as FastH3's audio guide.
     const voiced = chars.some((c) => hasVoice(c.voice)) && (path === 'reference' || dialogue)
-    const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}), ...(voiced && !span ? { voice: {} } : {}) }, prompt)
+    const run = await toolFlow(ctx, { video: { dialogue, refs: !other && path === 'reference', recipeId: other?.id ?? model }, ...(chars.length && !firstAsset && (other || path === 'fast') ? { image: {} } : {}), ...(voiced && !span ? { voice: {} } : {}) }, prompt)
     const wait = shouldWait(args, ctx)
     // Sung: the lips follow the vocals alone (split out first) and the clip gets the whole mix back as its sound.
     const vocals = !!span && mode === 'sung' && args.vocals !== false
@@ -151,9 +171,49 @@ const generateVideo: AppTool = {
     const line = span ? lipSyncLine(mode, singers.length ? singers : chars.slice(0, 1).map((c) => c.name)) : ''
     const words = (tags = ''): string => sentences(tags, prompt, line)
     const extra = {
-      model: path === 'reference' ? (ref?.name ?? 'FastH3 Omni') : 'FastH3',
+      model: other ? other.name : path === 'reference' ? (ref?.name ?? 'FastH3 Omni') : 'FastH3',
       ...(chars.length ? { characters: chars.map((c) => c.name) } : {}),
       ...(span && sound ? { audio: `${sound.name} ${span.start}–${span.end} s`, lip_sync: mode, duration, ...(audio?.vocals ? { lips_on: 'the vocals alone; the clip keeps the whole song as its sound' } : {}) } : {})
+    }
+    if (other) {
+      // only the settings it has; a guide it can't follow itself gets the lip-sync pass after it (when installed)
+      const lastFrame = last?.kind === 'image' && hasParam(other, 'lastFrame') ? { lastFrame: last.id } : {}
+      const r =
+        !chars.length && !firstAsset
+          ? await renderInFlow(
+              run,
+              'video',
+              () => {
+                const req: GenRequest = run.pin({
+                  recipeId: other.id,
+                  params: { prompt: words(), ...(hasParam(other, 'duration') ? { duration } : {}), ...(hasParam(other, 'aspect') ? { aspect } : {}), ...lastFrame, ...(guide && hasParam(other, 'voiceGuide') ? { voiceGuide: guide } : {}), ...soundtrack },
+                  label: 'Video',
+                  origin: originOf(ctx),
+                  projectId: ctx.projectId
+                })
+                return useGen.getState().submit(guide && !hasParam(other, 'voiceGuide') && needsLipSyncPass(other) && lipSyncPass() ? withLipSync(req, guide) : req)
+              },
+              ctx,
+              wait
+            )
+          : await animateInFlow(
+              run,
+              {
+                prompt,
+                characters: chars,
+                duration,
+                aspect,
+                keyframeAssetId: firstAsset?.id,
+                origin: originOf(ctx),
+                projectId: ctx.projectId,
+                videoRecipeId: other.id,
+                videoParams: Object.keys(lastFrame).length ? lastFrame : undefined,
+                ...(guide ? { voiceGuide: guide, autoVoices: false, voiceIds: mode === 'music' ? undefined : [], meta: soundtrack, promptFor: (_path: 'reference' | 'fast', tags: string) => words(tags) } : {})
+              },
+              ctx,
+              wait
+            )
+      return renderResult(r, extra)
     }
     if (!chars.length && !firstAsset) {
       const r = await renderInFlow(
@@ -201,7 +261,7 @@ const animateImage: AppTool = {
     name: 'animate_image',
     group: 'video',
     generative: true,
-    description: 'Bring a picture to life as a clip with sound (FastH3), starting exactly on it. Given a clip, it continues from the clip’s last frame.',
+    description: 'Bring a picture to life as a clip with sound (FastH3; on a PC without H3, the video model it has — LTX-2 also makes sound), starting exactly on it. Given a clip, it continues from the clip’s last frame.',
     parameters: {
       type: 'object',
       properties: {
@@ -221,18 +281,23 @@ const animateImage: AppTool = {
     if (a.kind === 'audio') return fail('That’s a sound — pick a picture or a clip.')
     const prompt = str(args.prompt).trim()
     if (!prompt) return fail('Say what happens.')
-    const fast = (await recipesNow()).find((r) => r.id === 'h3-fast')
-    if (!fast?.available) return fail(fast ? notReady(fast) : 'No video model is available.')
+    const recipes = await recipesNow()
+    const fast = recipes.find((r) => r.id === 'h3-fast')
+    // without FastH3: Automatic's other video model, when it starts on a picture
+    const alt = fast?.available ? undefined : autoVideo()
+    const other = alt && hasParam(alt, 'firstFrame') ? alt : undefined
+    if (!fast?.available && !other) return fail(fast ? notReady(fast) : 'No video model is available.')
+    const recipeId = other?.id ?? 'h3-fast'
     // A clip: its exact last frame (a PNG in the library's frame cache) becomes the first frame.
     const firstFrame = a.kind === 'video' ? await invoke('editor:lastFrame', a.id) : a.id
-    const run = await toolFlow(ctx, { video: { dialogue: /"[^"]{2,}"/.test(prompt), recipeId: 'h3-fast' } }, prompt)
+    const run = await toolFlow(ctx, { video: { dialogue: /"[^"]{2,}"/.test(prompt), recipeId } }, prompt)
     const r = await renderInFlow(
       run,
       'video',
       () =>
         useGen.getState().submit(
           run.pin({
-            recipeId: 'h3-fast',
+            recipeId,
             params: { prompt, firstFrame, duration: num(args.duration, 2, 15, 5), ...(a.kind === 'video' ? { chainedFrom: a.id } : {}) },
             label: a.kind === 'video' ? 'Continued clip' : 'Animated picture',
             origin: originOf(ctx),

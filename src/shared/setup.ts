@@ -37,9 +37,11 @@ export const SETUP_PACKS: SetupPack[] = [
   {
     id: 'video',
     title: 'Video',
-    blurb: 'Clips with sound from a picture (FastH3), and shots of your characters that keep their faces and voices (FastH3 Omni).',
-    entries: () => ['minimax-h3-fast', 'fasth3-omni'],
-    minVramGb: 12,
+    blurb: 'Clips with sound from a picture (FastH3), and shots of your characters that keep their faces and voices (FastH3 Omni). Smaller GPUs get LTX instead.',
+    // MiniMax H3 needs 12 GB+; below that the light LTX-Video 2B (no extension needed — the GGUF builds of LTX-2 need
+    // ComfyUI-GGUF, which the Models dialog installs with them once ComfyUI runs)
+    entries: (hw) => (hw.vramMaxGb >= 12 ? ['minimax-h3-fast', 'fasth3-omni'] : ['ltx-video-2b']),
+    minVramGb: 6,
     defaultOn: true
   },
   {

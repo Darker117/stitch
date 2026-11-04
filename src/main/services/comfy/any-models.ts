@@ -68,7 +68,7 @@ const UMT5: Encoder = { key: 'te_umt5', label: 'UMT5-XXL text encoder', prefer: 
 const FLUX_AE: VaeSpec = { label: 'Flux VAE (ae)', prefer: [/^ae\.safetensors$/i, /flux[-_]?1?[-_]?(dev[-_]?)?vae/i, /(^|[^a-z0-9])ae\.(safetensors|sft)$/i], fallback: 'ae.safetensors' }
 
 /** The family's files and its picked file: the user's, else the first installed file of the family. */
-function wholeModel(m: Models, folders: string[], arches: string[], explicit: unknown): { folder: string; name: string } {
+export function wholeModel(m: Models, folders: string[], arches: string[], explicit: unknown): { folder: string; name: string } {
   const e = str(explicit)
   if (e) {
     for (const f of folders) if ((m[f] ?? []).includes(e)) return { folder: f, name: e }
@@ -108,7 +108,7 @@ const encoderParams = (e: Encoders | undefined): ParamSpec[] =>
 
 const vaeParam = (v: VaeSpec | undefined, help = 'Picked automatically; choose another here.'): ParamSpec[] => (v ? [adv({ key: 'vae', label: 'VAE', type: 'model', folder: 'vae', group: 'advanced', placeholder: 'Automatic', help })] : [])
 
-const dtypeParam = (): ParamSpec =>
+export const dtypeParam = (): ParamSpec =>
   adv({
     key: 'weightDtype',
     label: 'Weight type',
@@ -124,7 +124,7 @@ const dtypeParam = (): ParamSpec =>
     help: 'Diffusion models only: load the weights at lower precision to fit a smaller GPU.'
   })
 
-const modelParam = (label: string, folders: string[], arches: string[], help?: string): ParamSpec => ({ key: 'model', label, type: 'model', folder: folders[0], folders, arch: arches, help: help ?? `Every ${label.toLowerCase()} you have installed — read from each file.` })
+export const modelParam = (label: string, folders: string[], arches: string[], help?: string): ParamSpec => ({ key: 'model', label, type: 'model', folder: folders[0], folders, arch: arches, help: help ?? `Every ${label.toLowerCase()} you have installed — read from each file.` })
 
 /** Requirements: a file of the family, its encoders and VAE (not needed when its checkpoint carries them). */
 function needs(name: string, folders: string[], arches: string[], enc?: Encoders, vae?: VaeSpec, bundled = false): Requirement[] {
@@ -401,7 +401,7 @@ const VIDEO_QUALITY = [
 ]
 
 /** Frames for a clip: `step`·n + 1 at `fps`, within the family's range. */
-function framesFor(seconds: number, fps: number, step: number, max: number): number {
+export function framesFor(seconds: number, fps: number, step: number, max: number): number {
   const n = Math.max(1, Math.round((Math.max(0.5, seconds) * fps) / step))
   return Math.min(max, n * step + 1)
 }
@@ -433,10 +433,12 @@ const WAN_ARCHES = ['wan21', 'wan21-i2v', 'wan22-5b', 'wan22', 'wan22-i2v']
 const WAN_VAE: VaeSpec = { label: 'Wan VAE', prefer: [/wan[-_]?2[._]?1[-_]?vae/i, /wan.*vae/i], fallback: 'wan_2.1_vae.safetensors' }
 
 const anyWan = (): RecipeDef => {
-  const folders = ['diffusion_models']
+  const folders = ['diffusion_models', 'unet_gguf']
   const params: ParamSpec[] = [
     ...videoCommon(5),
+    { key: 'lastFrame', label: 'Last picture', type: 'image', advanced: true, help: 'Wan 2.2 14B image to video (and Wan 2.1’s first-last-frame model): the clip ends on this picture.' },
     modelParam('Model', folders, WAN_ARCHES, 'Every Wan 2.1 / 2.2 model you have (text or image to video) — a 2.2 14B high-noise file pairs with its low-noise one by itself.'),
+    adv({ key: 'fast', label: 'Fast (4 steps)', type: 'bool', default: true, group: 'sampling', help: 'Wan 2.2 14B with lightx2v’s 4-step LoRAs when you have them (ComfyUI’s own templates use them): a clip in minutes instead of half an hour.' }),
     adv({ key: 'model2', label: 'Low-noise model (Wan 2.2 14B)', type: 'model', folder: 'diffusion_models', arch: ['wan22', 'wan22-i2v'], group: 'advanced', placeholder: 'Matched to the model', help: 'Wan 2.2 14B renders in two halves: the high-noise model, then this one.' }),
     P.loras(),
     ...videoSampling(30, 6, 'uni_pc', 'simple', 8),
@@ -466,15 +468,29 @@ const anyWan = (): RecipeDef => {
       const five = arch === 'wan22-5b'
       const pair = arch === 'wan22' || arch === 'wan22-i2v'
       // the 14B's two halves: the high-noise model starts, its low-noise twin finishes
-      const lowName = pair ? (str(p.model2) || (m.diffusion_models ?? []).find((n) => n !== file.name && /low[-_]?noise/i.test(n) && n.replace(/low[-_]?noise/i, '').toLowerCase() === file.name.replace(/high[-_]?noise/i, '').toLowerCase()) || (m.diffusion_models ?? []).find((n) => n !== file.name && /low[-_]?noise/i.test(n) && fileArch('diffusion_models', n)?.arch === arch)) : undefined
-      const shiftOf = (model: Link): Link => out(g.add('ModelSamplingSD3', { model, shift: num(p.shift, 8) }))
-      const loaded = (name: string): Link => {
-        let mm: Link = out(g.add('UNETLoader', { unet_name: name, weight_dtype: str(p.weightDtype, 'default') }))
-        for (const lr of loraStack(p)) if (lr.strength !== 0) mm = out(g.add('LoraLoaderModelOnly', { model: mm, lora_name: lr.name, strength_model: lr.strength }))
+      const lowName = pair ? (str(p.model2) || [...(m.diffusion_models ?? []), ...(m.unet_gguf ?? [])].find((n) => n !== file.name && /low[-_]?noise/i.test(n) && n.replace(/low[-_]?noise/i, '').toLowerCase() === file.name.replace(/high[-_]?noise/i, '').toLowerCase()) || [...(m.diffusion_models ?? []), ...(m.unet_gguf ?? [])].find((n) => n !== file.name && /low[-_]?noise/i.test(n) && fileArch('diffusion_models', n)?.arch === arch)) : undefined
+      // lightx2v's 4-step LoRAs for the 14B pair (one per half, for text or image to video), when installed
+      const kind = arch === 'wan22-i2v' ? 'i2v' : 't2v'
+      const lightx = (half: 'high' | 'low'): string | undefined => (m.loras ?? []).find((n) => /lightx2v|lightning/i.test(n) && /wan[-_]?2[._]?2/i.test(n) && new RegExp(kind, 'i').test(n) && new RegExp(`${half}[-_]?noise`, 'i').test(n))
+      const fast = pair && p.fast !== false && !!lightx('high') && !!lightx('low') && !loraStack(p).some((l) => /lightx2v|lightning/i.test(l.name))
+      const leftShift = raw.shift === undefined || num(raw.shift, 8) === 8
+      const shiftOf = (model: Link): Link => out(g.add('ModelSamplingSD3', { model, shift: fast && leftShift ? 5 : num(p.shift, 8) }))
+      // a LoRA named for one half (high_noise / low_noise) goes on that half only
+      const loaded = (name: string, half?: 'high' | 'low'): Link => {
+        let mm: Link = /\.gguf$/i.test(name) ? out(g.add('UnetLoaderGGUF', { unet_name: name })) : out(g.add('UNETLoader', { unet_name: name, weight_dtype: str(p.weightDtype, 'default') }))
+        const stack = [...loraStack(p), ...(fast && half ? [{ name: lightx(half)!, strength: 1 }] : [])]
+        for (const lr of stack) {
+          if (lr.strength === 0) continue
+          const only = /high[-_]?noise/i.test(lr.name) ? 'high' : /low[-_]?noise/i.test(lr.name) ? 'low' : undefined
+          if (half && only && only !== half) continue
+          mm = out(g.add('LoraLoaderModelOnly', { model: mm, lora_name: lr.name, strength_model: lr.strength }))
+        }
         return shiftOf(mm)
       }
-      const model = loaded(file.name)
-      const clip = out(g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', p.te_umt5, UMT5.prefer, UMT5.fallback), type: 'wan', device: 'default' }))
+      const model = loaded(file.name, pair ? 'high' : undefined)
+      let clip = out(g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', p.te_umt5, UMT5.prefer, UMT5.fallback), type: 'wan', device: 'default' }))
+      // borrowing the other GPU for this clip (jobs.ts): the text encoder runs there
+      if (p.splitGpus === true) clip = out(g.add('SelectCLIPDevice', { clip, device: 'gpu:1' }))
       const vae = out(g.add('VAELoader', { vae_name: str(p.vae) || pick(m, 'vae', undefined, five ? [/wan[-_]?2[._]?2[-_]?vae/i] : WAN_VAE.prefer, five ? 'wan2.2_vae.safetensors' : WAN_VAE.fallback) }))
       let positive = out(g.add('CLIPTextEncode', { clip, text: str(p.prompt) }))
       let negative = out(g.add('CLIPTextEncode', { clip, text: str(p.negative) }))
@@ -482,8 +498,14 @@ const anyWan = (): RecipeDef => {
       const length = framesFor(num(p.duration, 5), fps, 4, five ? 121 : 129)
       const { width, height } = dims(str(p.aspect, '16:9'), num(p.quality, 0.4), 16)
       const start = str(p.firstFrame) ? out(g.add('LoadImage', { image: str(p.firstFrame) })) : undefined
+      const end = str(p.lastFrame) && !five ? out(g.add('LoadImage', { image: str(p.lastFrame) })) : undefined
       let latent: Link
-      if (five) latent = out(g.add('Wan22ImageToVideoLatent', { vae, width, height, length, batch_size: 1, ...(start ? { start_image: start } : {}) }))
+      if (end && (start || arch === 'wan22-i2v' || arch === 'wan21-i2v')) {
+        const flf = g.add('WanFirstLastFrameToVideo', { positive, negative, vae, width, height, length, batch_size: 1, ...(start ? { start_image: start } : {}), end_image: end })
+        positive = out(flf, 0)
+        negative = out(flf, 1)
+        latent = out(flf, 2)
+      } else if (five) latent = out(g.add('Wan22ImageToVideoLatent', { vae, width, height, length, batch_size: 1, ...(start ? { start_image: start } : {}) }))
       else if (start && (arch === 'wan21-i2v' || arch === 'wan22-i2v')) {
         const vision = arch === 'wan21-i2v' ? out(g.add('CLIPVisionEncode', { clip_vision: out(g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', p.clipVision, [/clip_vision_h/i, /clip[-_]?vision/i], 'clip_vision_h.safetensors') })), image: start, crop: 'none' })) : undefined
         const i2v = g.add('WanImageToVideo', { positive, negative, vae, width, height, length, batch_size: 1, start_image: start, ...(vision ? { clip_vision_output: vision } : {}) })
@@ -495,14 +517,16 @@ const anyWan = (): RecipeDef => {
       const steps = Math.max(1, Math.round(num(p.steps, 30)))
       // the 14B's and the 5B's own defaults (cfg 3.5 / 5, 20 steps) while the family's are untouched
       const leftCfg = raw.cfg === undefined || num(raw.cfg, 6) === 6
-      const cfg = pair && leftCfg ? 3.5 : five && leftCfg ? 5 : num(p.cfg, 6)
-      const total = (pair || five) && (raw.steps === undefined || num(raw.steps, 30) === 30) ? 20 : steps
+      const leftSteps = raw.steps === undefined || num(raw.steps, 30) === 30
+      const cfg = fast && leftCfg ? 1 : pair && leftCfg ? 3.5 : five && leftCfg ? 5 : num(p.cfg, 6)
+      const total = fast && leftSteps ? 4 : (pair || five) && leftSteps ? 20 : steps
+      const sampler = fast && (raw.sampler === undefined || raw.sampler === 'uni_pc') ? 'euler' : str(p.sampler, 'uni_pc')
       let samples: Link
       if (pair && lowName) {
         const split = Math.max(1, Math.floor(total / 2))
-        const high = g.add('KSamplerAdvanced', { model, add_noise: 'enable', noise_seed: seed, steps: total, cfg, sampler_name: str(p.sampler, 'uni_pc'), scheduler: str(p.scheduler, 'simple'), positive, negative, latent_image: latent, start_at_step: 0, end_at_step: split, return_with_leftover_noise: 'enable' }, 'High noise')
-        samples = out(g.add('KSamplerAdvanced', { model: loaded(lowName), add_noise: 'disable', noise_seed: seed, steps: total, cfg, sampler_name: str(p.sampler, 'uni_pc'), scheduler: str(p.scheduler, 'simple'), positive, negative, latent_image: out(high), start_at_step: split, end_at_step: 10000, return_with_leftover_noise: 'disable' }, 'Low noise'))
-      } else samples = out(g.add('KSampler', { model, positive, negative, latent_image: latent, seed, steps: total, cfg, sampler_name: str(p.sampler, 'uni_pc'), scheduler: str(p.scheduler, 'simple'), denoise: 1 }))
+        const high = g.add('KSamplerAdvanced', { model, add_noise: 'enable', noise_seed: seed, steps: total, cfg, sampler_name: sampler, scheduler: str(p.scheduler, 'simple'), positive, negative, latent_image: latent, start_at_step: 0, end_at_step: split, return_with_leftover_noise: 'enable' }, 'High noise')
+        samples = out(g.add('KSamplerAdvanced', { model: loaded(lowName, 'low'), add_noise: 'disable', noise_seed: seed, steps: total, cfg, sampler_name: sampler, scheduler: str(p.scheduler, 'simple'), positive, negative, latent_image: out(high), start_at_step: split, end_at_step: 10000, return_with_leftover_noise: 'disable' }, 'Low noise'))
+      } else samples = out(g.add('KSampler', { model, positive, negative, latent_image: latent, seed, steps: total, cfg, sampler_name: sampler, scheduler: str(p.scheduler, 'simple'), denoise: 1 }))
       saveClip(g, out(g.add('VAEDecode', { samples, vae })), fps, 'wan')
       return g
     }
@@ -556,7 +580,7 @@ const anyHunyuanVideo = (): RecipeDef => {
 }
 
 const anyLtxv = (): RecipeDef => {
-  const folders = ['checkpoints', 'diffusion_models']
+  const folders = ['checkpoints', 'diffusion_models', 'unet_gguf']
   const arches = ['ltxv']
   const enc: Encoders = { loader: 'CLIPLoader', type: 'ltxv', files: [T5XXL] }
   const params: ParamSpec[] = [
@@ -586,7 +610,10 @@ const anyLtxv = (): RecipeDef => {
     build(raw, m) {
       const p = withDefaults(params, raw)
       const g = new Graph()
-      const whole = loadWhole(g, wholeModel(m, folders, arches, p.model), p)
+      const file = wholeModel(m, folders, arches, p.model)
+      const whole = /\.gguf$/i.test(file.name) ? { model: out(g.add('UnetLoaderGGUF', { unet_name: file.name })), vae: undefined } : loadWhole(g, file, p)
+      // the distilled builds (0.9.6+): 8 steps on their own schedule, no CFG — the same as LTX-2's first stage
+      const distilled = /distill/i.test(file.name) && (raw.steps === undefined || num(raw.steps, 30) === 30)
       let model = whole.model
       for (const lr of loraStack(p)) if (lr.strength !== 0) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: lr.name, strength_model: lr.strength }))
       const clip = loadEncoders(g, m, enc, p)
@@ -603,8 +630,10 @@ const anyLtxv = (): RecipeDef => {
         latent = out(i2v, 2)
       } else latent = out(g.add('EmptyLTXVLatentVideo', { width, height, length, batch_size: 1 }))
       const cond = g.add('LTXVConditioning', { positive, negative, frame_rate: 24 })
-      const sigmas = out(g.add('LTXVScheduler', { steps: Math.round(num(p.steps, 30)), max_shift: 2.05, base_shift: 0.95, stretch: true, terminal: 0.1, latent }))
-      const sampled = g.add('SamplerCustom', { model, add_noise: true, noise_seed: seedOf(p.seed), cfg: num(p.cfg, 3), positive: out(cond, 0), negative: out(cond, 1), sampler: out(g.add('KSamplerSelect', { sampler_name: str(p.sampler, 'euler') })), sigmas, latent_image: latent })
+      const sigmas = distilled
+        ? out(g.add('ManualSigmas', { sigmas: '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0' }))
+        : out(g.add('LTXVScheduler', { steps: Math.round(num(p.steps, 30)), max_shift: 2.05, base_shift: 0.95, stretch: true, terminal: 0.1, latent }))
+      const sampled = g.add('SamplerCustom', { model, add_noise: true, noise_seed: seedOf(p.seed), cfg: distilled && (raw.cfg === undefined || num(raw.cfg, 3) === 3) ? 1 : num(p.cfg, 3), positive: out(cond, 0), negative: out(cond, 1), sampler: out(g.add('KSamplerSelect', { sampler_name: str(p.sampler, 'euler') })), sigmas, latent_image: latent })
       saveClip(g, out(g.add('VAEDecode', { samples: out(sampled, 0), vae })), 24, 'ltxv')
       return g
     }

@@ -81,7 +81,8 @@ ok(Object.values(arch.ARCHES).every((a) => !a.recipe || recipes.recipeById(a.rec
 
 // ── graphs ───────────────────────────────────────────────────────────────────
 const FIXTURE = join(root, 'scripts', 'fixtures', 'object-info-any.json')
-const anyRecipes = recipes.RECIPES.filter((r) => r.anyModel)
+// the video models of `comfy/video-models.ts` have their own test (test-video-models.mjs, ComfyUI 0.43's nodes)
+const anyRecipes = recipes.RECIPES.filter((r) => r.anyModel && !['ltx2-video', 'hunyuan-video-15', 'kandinsky5-video'].includes(r.id))
 
 // files of each family, and the encoders / VAEs they look for
 const FILES = {

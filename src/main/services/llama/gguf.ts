@@ -143,6 +143,19 @@ export function readGgufKv(path: string): Map<string, Value> {
 
 /** The same without blocking: the file's first 4 MB read ahead (asynchronously), more when the header is longer. */
 export async function readGgufKvAsync(path: string): Promise<Map<string, Value>> {
+  return readAhead(path, (r) => parseKv(r))
+}
+
+/**
+ * A GGUF's metadata and every tensor's name and shape (PyTorch order: GGUF stores dimensions innermost first) — the
+ * header only, without blocking. Diffusion models in GGUF (ComfyUI-GGUF's, unsloth's) keep their original tensor names,
+ * so `@shared/model-arch archFromHeader` reads their family as it reads a safetensors file's.
+ */
+export async function readGgufTensorsAsync(path: string): Promise<{ kv: Map<string, Value>; tensors: [string, number[]][] }> {
+  return readAhead(path, (r) => parseKv(r, true))
+}
+
+async function readAhead<T>(path: string, parse: (r: Reader) => T): Promise<T> {
   const fh = await open(path, 'r')
   try {
     const size = (await fh.stat()).size
@@ -156,7 +169,7 @@ export async function readGgufKvAsync(path: string): Promise<Map<string, Value>>
         got += r.bytesRead
       }
       try {
-        return parseKv(new Reader(-1, buf.subarray(0, got), got >= size))
+        return parse(new Reader(-1, buf.subarray(0, got), got >= size))
       } catch (err) {
         if (!(err instanceof NeedMore) || len >= size || want >= 1 << 30) throw err instanceof NeedMore ? new Error('GGUF header is truncated') : err
       }
@@ -166,11 +179,13 @@ export async function readGgufKvAsync(path: string): Promise<Map<string, Value>>
   }
 }
 
-function parseKv(r: Reader): Map<string, Value> {
+function parseKv(r: Reader): Map<string, Value>
+function parseKv(r: Reader, tensors: true): { kv: Map<string, Value>; tensors: [string, number[]][] }
+function parseKv(r: Reader, withTensors = false): Map<string, Value> | { kv: Map<string, Value>; tensors: [string, number[]][] } {
   if (r.u32() !== 0x46554747) throw new Error('Not a GGUF file')
   const version = r.u32()
   if (version < 2) throw new Error(`GGUF v${version} is too old`)
-  r.u64() // tensors
+  const tensorCount = r.u64()
   const kvCount = r.u64()
   const out = new Map<string, Value>()
   for (let i = 0; i < kvCount; i++) {
@@ -194,7 +209,19 @@ function parseKv(r: Reader): Map<string, Value> {
       out.set(key, { count })
     } else throw new Error('Nested GGUF arrays are not supported')
   }
-  return out
+  if (!withTensors) return out
+  const tensors: [string, number[]][] = []
+  for (let i = 0; i < tensorCount; i++) {
+    const name = r.str()
+    const dims = r.u32()
+    if (dims > 8) throw new Error('GGUF tensor has too many dimensions')
+    const shape: number[] = []
+    for (let j = 0; j < dims; j++) shape.push(r.u64())
+    r.u32() // type
+    r.u64() // offset
+    tensors.push([name, shape.reverse()])
+  }
+  return { kv: out, tensors }
 }
 
 const num = (v: Value | undefined): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
