@@ -16,7 +16,7 @@ import { editBank } from './hindsight-run'
 import { updateInfo } from './info'
 import { isAiAction } from './text'
 import { keepThinking, passageThinking, storyThinking } from './thinking'
-import { upkeep } from './turn'
+import { upkeep, upkeepStops } from './turn'
 
 export interface KeptPassage {
   /** The new passage's id, or the retried one's. */
@@ -78,13 +78,16 @@ export async function keepPassage(advId: ID, p: KeptPassage): Promise<void> {
 
 /**
  * What follows a passage the narrator wrote: the living world reads what the others will do and, while Stitch keeps
- * the INFO box, the box is updated (the next turn waits for both), then the memory and the summary catch up (`ctx` =
- * the turn's context).
+ * the INFO box, the box is updated (the next turn waits for both); after them the memory and the summary catch up
+ * (`ctx` = the turn's context).
  */
 export function afterPassage(advId: ID, actionId: ID, ctx?: ContextResult): void {
-  void directPassage(advId, actionId)
-  void updateInfo(advId, actionId)
-  if (ctx) void upkeep(advId, ctx)
+  // What the next turn waits for goes first: the memory's upkeep (background, longer) starts once they're in, so it
+  // doesn't stand in front of them on the model (a local server answers one or two requests at a time).
+  const first = Promise.all([directPassage(advId, actionId), updateInfo(advId, actionId)])
+  // …unless a new turn began meanwhile (it stops upkeep; the next passage's upkeep catches up on this one).
+  const stops = upkeepStops(advId)
+  if (ctx) void first.finally(() => upkeepStops(advId) === stops && upkeep(advId, ctx))
 }
 
 /**

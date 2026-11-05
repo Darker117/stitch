@@ -7,6 +7,8 @@
 // and any ERROR in main's log fails the run.
 //   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,plan,story,info,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
+//   --real-llm <OpenAI-compatible base URL> --real-llm-model <id> --only info-real  — a story played on a real text model
+//   with the INFO box (the narrator keeping it, then Stitch), every box printed for a person to judge
 //   --real-comfy [--models <folder>] [--gpu <n>] [--video]  — on this PC's GPU instead of the stand-in: Stitch sets up
 //   its own ComfyUI in the run's folder (step `engine`: uv, Python, PyTorch for this GPU — from uv's cache when it has
 //   them) and runs it on GPU n (default 1), with <folder> (a models home: diffusion_models/, vae/…) read as the user's
@@ -36,6 +38,9 @@ const arg = (f) => (has(f) ? process.argv[process.argv.indexOf(f) + 1] : undefin
 const real = has('--real-comfy')
 const userModels = arg('--models') ? resolve(arg('--models')) : ''
 const realGpu = Number(arg('--gpu') ?? 1)
+// A real text model for the steps that want one (info-real): an OpenAI-compatible server and the model's id there.
+const realLlm = arg('--real-llm') ?? ''
+const realLlmModel = arg('--real-llm-model') ?? ''
 if (shots) mkdirSync(shots, { recursive: true })
 const work = mkdtempSync(join(tmpdir(), 'stitch-e2e-'))
 const profile = join(work, 'profile')
@@ -178,7 +183,7 @@ async function main() {
     JSON.stringify({
       libraryDir: slash(join(work, 'library')),
       onboardingDone: true,
-      defaultLlm: { connectorId: 'mock-llm', model: 'mock' },
+      defaultLlm: realLlm ? { connectorId: 'real-llm', model: realLlmModel } : { connectorId: 'mock-llm', model: 'mock' },
       gpu: real ? { enabled: [realGpu], managed: true, videoSplit: 'off' } : { enabled: [], managed: false },
       // the user's models home is this run's (a download with --download lands there and stays the user's)
       ...(real ? { comfyEngine: { autoUpdate: false }, ...(userModels ? { modelsDir: slash(userModels) } : {}) } : {}),
@@ -201,6 +206,7 @@ async function main() {
       'voice-local': off('voice-local', 'Stitch Voice (Qwen3-TTS)', { category: 'voice', kind: 'local-qwen', baseUrl: 'http://127.0.0.1:7862', hasKey: false }),
       'voice-kokoro': off('voice-kokoro', 'Kokoro (local)', { category: 'voice', kind: 'local-kokoro', hasKey: false }),
       'voice-pocket': off('voice-pocket', 'Pocket TTS (local)', { category: 'voice', kind: 'local-pocket', hasKey: false }),
+      ...(realLlm ? { 'real-llm': { id: 'real-llm', name: 'Real model', category: 'llm', kind: 'openai-compatible', baseUrl: realLlm, hasKey: false, enabled: true, createdAt: now, models: [{ id: realLlmModel, name: realLlmModel, contextLength: 32768 }] } } : {}),
       'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }, { id: 'mock-2', name: 'mock 2', contextLength: 32768 }] },
       ...(real ? {} : { 'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now } })
     })
@@ -674,6 +680,112 @@ async function main() {
       await run(`location.hash = '#/'`)
     } catch (err) {
       check('INFO box flow', false, `${err.message} — ${llmRequests.slice(-6).map((r) => r.system.slice(0, 40)).join(' | ')}`)
+    }
+  }
+
+  // A real model (--real-llm <base url> --real-llm-model <id>): a story played with the INFO box, the narrator keeping
+  // it, then Stitch; every box printed for a person to judge, the shape checked.
+  if (realLlm && want('info-real')) {
+    console.log(`\nthe INFO box on a real model (${realLlmModel})`)
+    try {
+      const tool = (name, args, ms = 600_000) => run(`const r = await window.__agentTools.run(${JSON.stringify(name)}, ${JSON.stringify(args)}, {}); return r.text`, ms).then((t) => JSON.parse(t))
+      // The window's warnings (the box keeper's, the turn's) — printed when something goes wrong.
+      await run(`window.__warns = []; const w = console.warn; console.warn = (...a) => { window.__warns.push(a.map((x) => (x instanceof Error ? x.message : typeof x === 'string' ? x : JSON.stringify(x))).join(' ').slice(0, 600)); w(...a) }; return true`)
+      const warns = async () => {
+        const w = await run(`const w = window.__warns.splice(0); return w`)
+        for (const x of w ?? []) console.log(`  ! ${x}`)
+      }
+      const turnOf = async (mode, text) => {
+        const r = await tool('story_turn', { adventure, mode, text })
+        if (r.ok === false || r.error) console.log(`  ! story_turn: ${JSON.stringify(r).slice(0, 400)}`)
+        await warns()
+        return r
+      }
+      const made = await tool('create_story', {
+        title: 'E2E real INFO',
+        description: 'A hero in hiding in a future city.',
+        opening:
+          'Eden City, 2323. Rain streaks the glass of your cramped apartment above a noodle bar in the Low Ring. You are Kai Vance — a courier by day, and the only person alive who knows you carry an unregistered S-Rank ability: you can stop time for three heartbeats. Your phone buzzes. It is Mira, your neighbour and the closest thing you have to a friend: "Kai, there are Bureau agents downstairs asking about you."',
+        ai_instructions: 'Write in second person, present tense. Vivid, grounded, with real dialogue.',
+        plot_essentials: 'The player is Kai Vance, 24, a courier in the Low Ring of Eden City. Kai secretly carries an unregistered S-Rank ability (stopping time for three heartbeats). Mira Sol is Kai’s neighbour and friend. The Bureau hunts unregistered ability users.',
+        confirm: true
+      })
+      const scenario = made.id ?? made.scenario?.id ?? made.scenario_id
+      const started = await tool('start_story', { scenario, play_as: 'hero', hero_name: 'Kai Vance', begin: false, confirm: true })
+      const adventure = started.id ?? started.adventure?.id ?? started.adventure_id
+      const advRef = JSON.stringify(adventure)
+      await tool('update_story', { story: adventure, settings: { response_length: 350, living_world: false, suggest_replies: false } })
+      const newest = () => run(`const a = window.__stores.db.get('adventures', ${advRef}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p ? { id: p.id, text: p.text, info: p.info ?? null, n: a.actions.filter((x) => x.type === 'continue').length } : null`)
+      const fields = (box) => (box ?? '').split('\n').map((l) => /^\s*([A-Za-z][^:|()\n]{0,32}?):/.exec(l)?.[1]?.trim().toLowerCase()).filter(Boolean)
+      const WANT = ['turn', 'alias', 'ability', 'health', 'occupation', 'inventory', 'relationships']
+      const show = (label, p, ms) => {
+        console.log(`\n  ── ${label} (${(ms / 1000).toFixed(1)} s) ──`)
+        console.log((p?.info ?? '(no box)').split('\n').map((l) => `  | ${l}`).join('\n'))
+        console.log(`  > ${(p?.text ?? '').replace(/\s+/g, ' ').slice(0, 260)}…`)
+      }
+      const judge = (label, p, turn) => {
+        const f = fields(p?.info)
+        check(`${label}: a box, TURN ${turn}`, !!p?.info && new RegExp(`^TURN:\\s*${turn}\\b`).test(p.info), (p?.info ?? '').split('\n')[0])
+        check(`${label}: every field there`, WANT.every((w) => f.includes(w)), f.join(', '))
+        check(`${label}: the passage has no box in it`, !!p && !/```|^TURN:/m.test(p.text), (p?.text ?? '').slice(0, 120))
+      }
+      const moves = [
+        ['do', 'slip out the back window onto the fire escape'],
+        ['say', 'Mira, meet me at the old tram depot. Bring the medkit.'],
+        ['do', 'stop time and sprint past the agent blocking the alley']
+      ]
+      // The narrator keeps the box.
+      for (const [mode, text] of moves) {
+        const t = Date.now()
+        await turnOf(mode, text)
+        const p = await newest()
+        show(`narrator keeps it — turn ${p?.n}: ${mode} “${text}”`, p, Date.now() - t)
+        judge(`narrator, turn ${p?.n}`, p, p?.n)
+      }
+      // Stitch keeps it; a value edited by hand first.
+      const before = await newest()
+      const edited = (before?.info ?? '').replace(/^Health:.*$/m, 'Health: 60% (Grazed by a Bureau stun round)')
+      await tool('edit_story_turn', { adventure, action: 'info', turn: 'last', text: edited })
+      await tool('update_story', { story: adventure, settings: { info_by: 'stitch' } })
+      for (const [mode, text] of [
+        ['do', 'reach the tram depot and look for Mira'],
+        ['say', 'Patch me up — we need to get out of the Low Ring tonight.']
+      ]) {
+        const t = Date.now()
+        await turnOf(mode, text)
+        const wrote = Date.now() - t
+        const waited = await until(`const a = window.__stores.db.get('adventures', ${advRef}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p?.info ? true : false`, 'Stitch’s box', 300_000).catch(async (e) => {
+          await warns()
+          throw e
+        })
+        await warns()
+        const p = await newest()
+        show(`Stitch keeps it — turn ${p?.n}: ${mode} “${text}” — the passage ${(wrote / 1000).toFixed(1)} s, then its box ${((Date.now() - t - wrote) / 1000).toFixed(1)} s`, p, Date.now() - t)
+        judge(`Stitch, turn ${p?.n}`, p, p?.n)
+        if (waited && p?.n === (before?.n ?? 0) + 1) check('the hand edit is carried over (or changed by the story)', /Health:/.test(p.info ?? ''), (p.info ?? '').match(/^Health:.*$/m)?.[0])
+      }
+      if (shots) {
+        await run(`location.hash = '#/play/${adventure}'`)
+        await new Promise((r) => setTimeout(r, 3000))
+        await run(`[...document.querySelectorAll('[data-info-box]')].pop()?.scrollIntoView({ block: 'start' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('real-info-box')
+        await run(`[...document.querySelectorAll('[data-info-box]')].slice(-2)[0]?.scrollIntoView({ block: 'start' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('real-info-box-2')
+        await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
+        await run(`location.hash = '#/stories'`)
+        await new Promise((r) => setTimeout(r, 800))
+        await run(`location.hash = '#/play/${adventure}'`)
+        await new Promise((r) => setTimeout(r, 2500))
+        await run(`[...document.querySelectorAll('[data-info-box]')].pop()?.scrollIntoView({ block: 'start' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('real-info-box-phone')
+        await call('Emulation.clearDeviceMetricsOverride')
+      }
+      await run(`location.hash = '#/'`)
+    } catch (err) {
+      check('INFO box on a real model', false, err.message)
     }
   }
 

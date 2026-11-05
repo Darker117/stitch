@@ -69,6 +69,14 @@ function untilStopped<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+/** Room for a model that won't stop thinking: its last pass thinks through, on top of the reply's own cap. */
+const LET_THINK_ROOM = 3072
+/**
+ * Models that think through a cut and its continuation alike (connector id + model): from then on they aren't cut —
+ * they think through with room; cutting them twice first only cost two requests that wrote nothing. For this run.
+ */
+const thinksThroughOff = new Set<string>()
+
 /** Kinds whose thinking can be cut and the turn continued (budget forcing): exactly on llama.cpp, with notes elsewhere. */
 const CONTINUES = new Set<LlmKind>(['llamacpp', 'lmstudio', 'ollama', 'openai-compatible'])
 
@@ -186,6 +194,11 @@ async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal,
     // Budget forcing: the level's budget, or the exact one asked for. Off keeps a small one: a server or template that
     // ignores the switch is cut there and the reply continued.
     if (effort && sup.how === 'budget') budget = effort === 'off' ? OFF_BUDGET : req.thinkingBudget ? clampBudget(req.thinkingBudget) : EFFORT_BUDGET[effort]
+    // One known to think through every cut: no cut, room to think (`LET_THINK_ROOM`) — the answer in one request.
+    if (budget !== undefined && thinksThroughOff.has(`${c.id}::${req.model}`)) {
+      budget = undefined
+      if (req.maxTokens) req = { ...req, maxTokens: req.maxTokens + LET_THINK_ROOM }
+    }
     // Thinking spends the reply's token cap on most servers: room for it on top of the reply's own — `thinkingRoom`,
     // which the renderer sizes contexts with too (Anthropic adds it in anthropicThinking).
     const room = thinkingRoom(c.kind, sup, effort, req.thinkingBudget)
@@ -383,13 +396,20 @@ async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal,
   }
   if (!more) {
     // A model that thinks anyway (Off ignored) is cut again, and whatever it wrote is the reply.
-    const p = await pass(continuationRequest(next, notes), OFF_BUDGET, { text: before, reasoning })
+    let p = await pass(continuationRequest(next, notes), OFF_BUDGET, { text: before, reasoning })
+    extra = p.reasoning
+    // It thought again and wrote nothing (a template that always thinks, a server that drops the switch): this once it
+    // thinks through, with room — an empty reply helps no one.
+    if (!p.text.trim() && !before.trim() && p.thinkCut && !signal.aborted) {
+      thinksThroughOff.add(`${c.id}::${req.model}`)
+      p = await pass({ ...next, maxTokens: (cap ?? 1024) + LET_THINK_ROOM }, undefined, { text: before, reasoning: `${reasoning}\n\n${p.reasoning}` })
+      extra = `${extra}\n\n${p.reasoning}`.trim()
+    }
     more = { ...p.res, text: p.text }
     const cutOff = cutOf(p, cap)
     if (cutOff) more.cutOff = cutOff
     else delete more.cutOff
     if (p.textCut) more.stopReason = 'length'
-    extra = p.reasoning
   }
   if (extra) reasoning = `${reasoning}\n\n${extra}`
   const usage = more.usage ? { ...more.usage, output: more.usage.output + thought, reasoning: thought, reported: more.usage.reported } : { input: 0, output: thought, reasoning: thought, reported: false }

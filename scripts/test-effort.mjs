@@ -443,7 +443,14 @@ check('…each within 10% of its budget (1024 / 4096 / 12288)', Math.abs(budgets
   check('Off on a budget model whose server ignores it → cut at ~256 (OFF_BUDGET) and continued', firstBody(stub, '/chat/completions').chat_template_kwargs?.enable_thinking === false && stub.res.forced === true && Math.abs(tokens(stub) - 256) < 60 && stub.res.text.includes('after the budget'), JSON.stringify({ t: tokens(stub), text: stub.res.text }))
   const again = await run('gen', 'qwq-always-thinks', 'low')
   const reqs = again.reqs.filter((x) => x.url.endsWith('/chat/completions'))
-  check('…a model that thinks in the continuation too is cut again at ~256, whatever it wrote is the reply', reqs.length === 2 && again.res.forced === true && again.s.reasoning.length >= (1024 + 256) * 2 - 100 && again.s.reasoning.length < (1024 + 256 + 120) * 2, JSON.stringify({ n: reqs.length, chars: again.s.reasoning.length }))
+  check('…a model that thinks in the continuation too is cut again at ~256, then thinks through once with room (an empty reply helps no one)', reqs.length === 3 && again.res.forced === true && !continuingOf(reqs[2].body.messages) && reqs[2].body.max_tokens === reqs[1].body.max_tokens + 3072 && again.s.reasoning.length >= (1024 + 256) * 2 - 100, JSON.stringify({ n: reqs.length, max: reqs.map((x) => x.body.max_tokens), chars: again.s.reasoning.length }))
+  const told = await run('gen', 'qwen3-stubborn', 'off')
+  check('…one that answers after the cut needs no third pass', told.reqs.filter((x) => x.url.endsWith('/chat/completions')).length === 2 && told.res.text.includes('after the budget'))
+  const learned = await run('gen', 'qwq-always-thinks', 'off')
+  const lr = learned.reqs.filter((x) => x.url.endsWith('/chat/completions'))
+  const fresh = await run('gen', 'qwq-32b', 'off')
+  const fr = fresh.reqs.filter((x) => x.url.endsWith('/chat/completions'))
+  check('…and next time that model isn’t cut first: it thinks through with room from the first request (this mock never stops, so it’s still rescued after)', lr[0].body.max_tokens >= fr[0].body.max_tokens + 3072, JSON.stringify({ n: lr.length, max: lr[0]?.body.max_tokens, other: fr[0]?.body.max_tokens }))
 }
 
 // ─── exact thinking budgets ──────────────────────────────────────────────────

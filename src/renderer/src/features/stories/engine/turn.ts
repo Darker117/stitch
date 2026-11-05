@@ -21,9 +21,9 @@ import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
 import { helperEffort, inputThinking, narratorThink, ThinkTimer, type ThinkPlan } from './thinking'
 import type { MemoryBank } from '@shared/hindsight'
 import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
-import { INFO_ROOM, splitInfo, textSig } from '@shared/story-text'
+import { INFO_ROOM, infoFormat, readInfoUpdate, splitInfo, textSig, turnAt } from '@shared/story-text'
 import { foldPieces, foldSig, summaryStale } from './fold'
-import { infoByStitch, infoNoteFor, infoOn, narratorHistory, untilInfo } from './info'
+import { infoByStitch, infoNoteFor, infoOn, lastBox, narratorHistory, untilInfo } from './info'
 import { directionFor, livingWorld, tidyFor, untilDirected } from './direction'
 
 export interface TurnResult {
@@ -218,7 +218,10 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     if (!text && info) throw new Error('The model wrote only the INFO box. Try Retry, or raise the response length.')
     if (!text) throw new Error('The model returned an empty reply. Try Retry, raise the response length, or lower the thinking.')
     // While Stitch keeps the box, one the narrator wrote anyway isn't kept (Stitch writes the passage's own after it).
-    return { text, info: infoByStitch(adv) ? undefined : info || undefined, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
+    // The narrator's own: the turn is Stitch's count, and a field it dropped comes back from the box before.
+    const turnNo = turnAt(history) + 1
+    const box = infoByStitch(adv) || !info ? undefined : (readInfoUpdate(info, { turn: turnNo, previous: lastBox(history), format: infoFormat(s.infoFormat, turnNo) }) ?? info)
+    return { text, info: box, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
   }, stopper.signal)
   return {
     done,
@@ -238,8 +241,15 @@ const running = new Map<string, AbortController>()
 
 /** Stop the story's summary / memory upkeep in progress, and the Memory tab's Remember now (a turn starts, or the story was left). */
 export function stopUpkeep(advId: string): void {
+  stops.set(advId, (stops.get(advId) ?? 0) + 1)
   running.get(advId)?.abort()
   stopRemembering(advId)
+}
+
+/** How many times each story's upkeep was told to stop (a new turn): upkeep that waited sees whether a turn began since. */
+const stops = new Map<string, number>()
+export function upkeepStops(advId: string): number {
+  return stops.get(advId) ?? 0
 }
 
 /**
