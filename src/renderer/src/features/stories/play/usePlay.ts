@@ -16,6 +16,7 @@ import { animateAction, autoClips, narrateAction, seeAction } from '../engine/me
 import { runTurn, stopUpkeep, type TurnHandle } from '../engine/turn'
 import { cleanOutput, isAiAction } from '../engine/text'
 import { directLatest, withDirection } from '../engine/direction'
+import { infoLatest } from '../engine/info'
 import { afterPassage, editPassage, keepPassage, passageChanged, redoTurn, removePassage, storyChanged, undoTurn, versionOf } from '../engine/passage'
 import { prepareScripts, runInputScripts, runOutputScripts, ScriptStopError } from '../engine/scripts/play'
 
@@ -111,6 +112,13 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
     if (!advId) return
     prepareScripts(latest(advId))
   }, [advId])
+
+  // While Stitch keeps the INFO box, the latest passage gets one when it has none (the story opened, Stitch just put in charge).
+  const keeper = useDoc('adventures', advId)?.settings.infoBy === 'stitch'
+  useEffect(() => {
+    const adv = advId ? latest(advId) : undefined
+    if (adv && keeper) infoLatest(adv)
+  }, [advId, keeper])
 
   // The living world reads the latest passage when the story opens or it's switched on.
   const livingOn = useDoc('adventures', advId)?.settings.livingWorld !== false

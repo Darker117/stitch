@@ -577,7 +577,7 @@ export function InfoBoxSettings({ adv, set }: { adv: Adventure; set: (p: Partial
     <>
       <SwitchRow
         label="INFO box"
-        help="Every reply opens with the INFO box — turn, date, place, time and weather, then your alias, ability, health, occupation, inventory and relationships — carried over from the last one. Off: the narrator writes only the story."
+        help="Every reply opens with the INFO box — turn, date, place, time and weather, then your alias, ability, health, occupation, inventory and relationships — carried over from the last one. Its pencil edits it; the next box carries your changes over. Off: the narrator writes only the story."
         checked={on}
         onChange={(v) => set({ infoPanel: v })}
       />
@@ -585,6 +585,24 @@ export function InfoBoxSettings({ adv, set }: { adv: Adventure; set: (p: Partial
         {on && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.25, ease }} className="overflow-hidden">
             <div className="flex flex-col gap-1.5 pt-1">
+              <span className="label-caps">Who keeps it</span>
+              <Segmented
+                size="sm"
+                className="w-full [&>button]:flex-1 [&>button]:justify-center"
+                value={s.infoBy ?? 'narrator'}
+                onChange={(v) => set({ infoBy: v === 'narrator' ? undefined : v })}
+                items={[
+                  { value: 'narrator', label: 'The narrator' },
+                  { value: 'stitch', label: 'Stitch' }
+                ]}
+              />
+              <p className="text-[12px] leading-snug font-medium text-fg-2">
+                {s.infoBy === 'stitch'
+                  ? 'The narrator writes only the story. After each passage Stitch has the story model update the box in a short call of its own — the turn counted exactly, no field ever dropped — and the next turn waits for it.'
+                  : 'The narrator writes the box at the top of every reply, carrying the last one over — no extra call. A small model can slip now and then; edit the box to fix it.'}
+              </p>
+            </div>
+            <div className="flex flex-col gap-1.5 pt-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="label-caps">What it shows</span>
                 {s.infoFormat !== undefined && (

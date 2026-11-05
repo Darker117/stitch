@@ -78,6 +78,17 @@ function reply(body) {
       ...(/- replies: up to/.test(system) ? { replies: ['Ask Mira about the storm', '"We should go down now."', 'Climb higher to look'] } : {})
     })
   if (/You suggest replies for the player/.test(system)) return JSON.stringify({ replies: ['Look for shelter', '"Mira, stay close."'] })
+  if (/You keep the INFO box of an interactive story/.test(system))
+    return [
+      '```INFO',
+      '**TURN:** 99 | DATE: 05/07/2323 | LOCATION: The Valley Road | TIME: Midnight | WEATHER: Rain',
+      'Alias: None (Civilian Identity: the Wanderer)',
+      'Ability: Keen Sight — C Rank (Sees Through Rain)',
+      'Health: 40% (Wounded Arm)',
+      'Inventory: Rope, Torch',
+      'Relationships: Mira: 70 (Trusting), Bren (The Smith): 20 (Owes You)',
+      '```'
+    ].join('\n')
   // The mind's sleep (`@shared/mind/sleep`): the teacher settles what it lived, the student recalls, the teacher judges.
   if (/settling what it lived into what it knows/.test(system)) {
     const lines = [...lastText.matchAll(/^((?:m|k)\d+): (.*?)(?: \([^)]*\))?$/gm)].map((m) => ({ label: m[1], text: m[2].replace(/[“”"]/g, '').trim() })).filter((l) => l.text.split(' ').length >= 5)
@@ -616,6 +627,50 @@ async function main() {
       await tool('update_story', { story: adventure, settings: { info_box: true } })
       await until(`return !!document.querySelector('[data-info-box]')`, 'the INFO box back', 15_000)
       check('on again: the boxes are back', true)
+      // Editing the box by hand (its pencil): the next reply carries the change over.
+      await run(`[...document.querySelectorAll('[data-info-box] button')].filter((b) => b.getAttribute('aria-label') === 'Edit the INFO box').pop()?.click(); return true`)
+      await until(`return !!document.querySelector('[data-info-box] textarea')`, 'the box’s editor', 10_000)
+      await run(`const t = document.querySelector('[data-info-box] textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, t.value.replace(/Health: [^\\n]*/, 'Health: 40% (Wounded Arm)')); t.dispatchEvent(new Event('input', { bubbles: true })); return true`)
+      if (shots) {
+        await run(`document.querySelector('[data-info-box] textarea')?.closest('[data-info-box]')?.scrollIntoView({ block: 'center' }); return true`)
+        await new Promise((r) => setTimeout(r, 700))
+        await shot('info-edit')
+      }
+      await run(`[...document.querySelectorAll('[data-info-box] button')].find((b) => b.textContent.trim() === 'Save')?.click(); return true`)
+      const edited = await until(`const a = window.__stores.db.get('adventures', ${advRef}); const p = [...a.actions].reverse().find((x) => x.info); return p && /Health: 40% \\(Wounded Arm\\)/.test(p.info) ? p.info : false`, 'the edited box saved', 10_000)
+      check('the box is edited by hand', /Health: 40% \(Wounded Arm\)/.test(edited) && /Relationships: Mira/.test(edited))
+      const b4 = llmRequests.length
+      await tool('story_turn', { adventure, mode: 'do', text: 'bind the wound' })
+      const n4 = llmRequests.slice(b4).find((r) => /\[INFO box:/.test(r.last))
+      check('…and the next reply is given the edited box to carry over', !!n4 && n4.all.includes('Health: 40% (Wounded Arm)'))
+      // Stitch keeping the box: the narrator writes only the story, then Stitch has the box updated.
+      await tool('update_story', { story: adventure, settings: { info_by: 'stitch' } })
+      const b5 = llmRequests.length
+      await tool('story_turn', { adventure, mode: 'do', text: 'walk down to the valley road' })
+      const n5 = llmRequests.slice(b5).find((r) => /narrat/i.test(r.full) && !/director behind|You keep the INFO box/.test(r.full))
+      check('Stitch keeps it: the narrator is shown the box and writes only the story', !!n5 && /\[The INFO box as it stands — Stitch keeps it/.test(n5.last) && !/\[INFO box:/.test(n5.last), n5?.last.slice(-400))
+      const kept = await until(`const a = window.__stores.db.get('adventures', ${advRef}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p?.info ? { info: p.info, text: p.text } : false`, 'Stitch’s box for the passage', 30_000)
+      const turnNow = await run(`return window.__stores.db.get('adventures', ${advRef}).actions.filter((x) => x.type === 'continue').length`)
+      check('…the box written after the passage, the turn Stitch’s count', kept.info.startsWith(`TURN: ${turnNow} | DATE: 05/07/2323 | LOCATION: The Valley Road`) && !kept.text.includes('```'), kept.info.split('\n')[0])
+      check('…and a field the keeper dropped put back in its place', /Health: 40% \(Wounded Arm\)\nOccupation: Courier/.test(kept.info), kept.info)
+      const b6 = llmRequests.length
+      await tool('story_turn', { adventure, mode: 'continue' })
+      const n6 = llmRequests.slice(b6).find((r) => /narrat/i.test(r.full) && !/director behind|You keep the INFO box/.test(r.full))
+      check('…and the next turn is written with it', !!n6 && n6.last.includes(`TURN: ${turnNow} | DATE: 05/07/2323 | LOCATION: The Valley Road`))
+      check('the newest box offers Update now while Stitch keeps it', !!(await until(`return !!document.querySelector('[data-info-box] button[aria-label="Update the box from the story"]')`, 'Update now on the newest box', 15_000)))
+      if (shots) {
+        await run(`[...document.querySelectorAll('[data-info-box]')].pop()?.scrollIntoView({ block: 'start' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('info-keeper')
+        await run(`[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Settings')?.click(); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await run(`[...document.querySelectorAll('aside [role=tab], aside button')].find((b) => /gameplay/i.test(b.textContent.trim()))?.click(); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await run(`[...document.querySelectorAll('aside .label-caps')].find((l) => /who keeps it/i.test(l.textContent))?.scrollIntoView({ block: 'center' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('info-who')
+        await run(`[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Close panel')?.click(); return true`)
+      }
       await run(`location.hash = '#/'`)
     } catch (err) {
       check('INFO box flow', false, `${err.message} — ${llmRequests.slice(-6).map((r) => r.system.slice(0, 40)).join(' | ')}`)

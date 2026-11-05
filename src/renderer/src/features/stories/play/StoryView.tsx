@@ -16,7 +16,7 @@ import { TurnMedia } from './TurnMedia'
 import type { PlayController, Streaming } from './usePlay'
 import { useRecent } from '@/lib/recent'
 import { splitInfo } from '@shared/story-text'
-import { InfoBox } from './InfoBox'
+import { InfoBox, PassageInfo } from './InfoBox'
 import { boxOf, infoOn } from '../engine/info'
 
 function norm(text: string): string {
@@ -184,7 +184,8 @@ const Passage = memo(function Passage({
   onOpen,
   touch,
   selected,
-  onSelect
+  onSelect,
+  newestAi
 }: {
   adv: Adventure
   a: StoryAction
@@ -198,6 +199,8 @@ const Passage = memo(function Passage({
   touch: boolean
   selected: boolean
   onSelect: (id: ID | null) => void
+  /** The newest AI passage (its INFO box can be updated now). */
+  newestAi: boolean
 }): React.JSX.Element {
   const [editing, setEditing] = useState(false)
   // Clips only where a video recipe exists (not on the phone offline).
@@ -292,8 +295,8 @@ const Passage = memo(function Passage({
             <Editor text={a.text} onDone={done} className="whitespace-pre-wrap" />
           ) : (
             <>
-              {/* The INFO box the narrator opened this passage with (while the story's switch is on). */}
-              {infoOn(adv) && box.info && <InfoBox text={box.info} />}
+              {/* The passage's INFO box (while the story's switch is on): edited by hand, kept by the narrator or Stitch. */}
+              {infoOn(adv) && <PassageInfo adv={adv} action={a} latest={newestAi} />}
               <p className={cn('whitespace-pre-wrap', fresh ? 'st-fresh-line' : 'st-stale-line')}>{norm(box.prose)}</p>
             </>
           )}
@@ -335,6 +338,10 @@ export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; c
   }, [sel])
   // A long story opens on its latest stretch; earlier passages come in as you scroll up (`lib/recent`).
   const { start, top } = useRecent(adv.actions.length, adv.id)
+  let newest = -1
+  adv.actions.forEach((a, i) => {
+    if (isAiAction(a) && a.text.trim()) newest = i
+  })
   return (
     <div>
       {start > 0 && <div ref={top} aria-hidden className="h-px" />}
@@ -353,6 +360,7 @@ export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; c
             touch={touch}
             selected={sel === a.id}
             onSelect={setSel}
+            newestAi={start + i === newest}
           />
         ))}
       </AnimatePresence>

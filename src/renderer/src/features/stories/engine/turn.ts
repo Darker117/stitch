@@ -23,7 +23,7 @@ import type { MemoryBank } from '@shared/hindsight'
 import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
 import { INFO_ROOM, splitInfo, textSig } from '@shared/story-text'
 import { foldPieces, foldSig, summaryStale } from './fold'
-import { infoNoteFor, infoOn, narratorHistory } from './info'
+import { infoByStitch, infoNoteFor, infoOn, narratorHistory, untilInfo } from './info'
 import { directionFor, livingWorld, tidyFor, untilDirected } from './direction'
 
 export interface TurnResult {
@@ -120,9 +120,10 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     model: llm.model,
     system: sent.system,
     messages: messages(),
-    // The passage's own length (+ the INFO box's room): main adds the thinking's room on top and cuts the text there.
-    maxTokens: s.responseLength + (infoOn(adv) ? INFO_ROOM : 0),
-    replyTokens: s.responseLength + (infoOn(adv) ? INFO_ROOM : 0),
+    // The passage's own length (+ the INFO box's room while the narrator writes it): main adds the thinking's room on top
+    // and cuts the text there.
+    maxTokens: s.responseLength + (infoOn(adv) && !infoByStitch(adv) ? INFO_ROOM : 0),
+    replyTokens: s.responseLength + (infoOn(adv) && !infoByStitch(adv) ? INFO_ROOM : 0),
     temperature: s.temperature,
     topP: s.topP,
     // 0 = off: sent as 0 so local servers really switch it off instead of using their default.
@@ -151,9 +152,12 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   const done = withTextTurn(llm, async () => {
     // Stopped before it began: no scripts run, nothing is sent.
     if (aborted) throw new Error('Stopped')
-    // The living world's read of the passage before this one, a little while at most (the passages as the store has them now).
-    if (livingWorld(adv)) {
-      await untilDirected(adv.id)
+    // The living world's read of the passage before this one and, while Stitch keeps the INFO box, its update — a little
+    // while at most (the passages as the store has them now).
+    const world = livingWorld(adv)
+    const keeper = infoByStitch(adv)
+    if (world || keeper) {
+      await Promise.all([world ? untilDirected(adv.id) : undefined, keeper ? untilInfo(adv.id) : undefined])
       if (aborted) throw new Error('Stopped')
       const now = db.get('adventures', adv.id) ?? adv
       const byId = new Map(now.actions.map((a) => [a.id, a]))
@@ -213,7 +217,8 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     const text = prefill || hideBlock ? prose : tidyFor(adv, history, prose)
     if (!text && info) throw new Error('The model wrote only the INFO box. Try Retry, or raise the response length.')
     if (!text) throw new Error('The model returned an empty reply. Try Retry, raise the response length, or lower the thinking.')
-    return { text, info: info || undefined, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
+    // While Stitch keeps the box, one the narrator wrote anyway isn't kept (Stitch writes the passage's own after it).
+    return { text, info: infoByStitch(adv) ? undefined : info || undefined, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
   }, stopper.signal)
   return {
     done,

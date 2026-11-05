@@ -13,6 +13,7 @@ import type { ContextResult } from './context'
 import { directPassage } from './direction'
 import { resyncScene } from './director'
 import { editBank } from './hindsight-run'
+import { updateInfo } from './info'
 import { isAiAction } from './text'
 import { keepThinking, passageThinking, storyThinking } from './thinking'
 import { upkeep } from './turn'
@@ -76,11 +77,13 @@ export async function keepPassage(advId: ID, p: KeptPassage): Promise<void> {
 }
 
 /**
- * What follows a passage the narrator wrote: the living world reads what the others will do (the next turn waits for
- * it), then the memory and the summary catch up (`ctx` = the turn's context).
+ * What follows a passage the narrator wrote: the living world reads what the others will do and, while Stitch keeps
+ * the INFO box, the box is updated (the next turn waits for both), then the memory and the summary catch up (`ctx` =
+ * the turn's context).
  */
 export function afterPassage(advId: ID, actionId: ID, ctx?: ContextResult): void {
   void directPassage(advId, actionId)
+  void updateInfo(advId, actionId)
   if (ctx) void upkeep(advId, ctx)
 }
 
@@ -137,7 +140,10 @@ export async function removePassage(advId: ID, actionId: ID): Promise<void> {
 export function passageChanged(advId: ID, actionId: ID): void {
   const adv = db.get('adventures', advId)
   const last = adv ? [...adv.actions].reverse().find((a) => isAiAction(a) && a.text.trim()) : undefined
-  if (last?.id === actionId) void directPassage(advId, actionId)
+  if (last?.id === actionId) {
+    void directPassage(advId, actionId)
+    void updateInfo(advId, actionId)
+  }
   void syncMemory(advId)
   void resyncScene(advId).catch(() => {})
 }

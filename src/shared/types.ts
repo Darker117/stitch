@@ -1392,6 +1392,12 @@ export interface AdventureSettings {
   infoPanel?: boolean
   /** The box's format (unset = `INFO_FORMAT`); `{turn}` = the turn Stitch counts. */
   infoFormat?: string
+  /**
+   * Who keeps the box's values (unset = 'narrator'): the narrator writes it at the top of every reply, or 'stitch' =
+   * the narrator writes only the story and Stitch has the story model update the box after each passage in a call of
+   * its own (the turn counted exactly, no field dropped; the next turn waits for it — `engine/info.ts updateInfo`).
+   */
+  infoBy?: 'narrator' | 'stitch'
 }
 
 /** The story's helper calls to the story model, each with its own thinking level. */

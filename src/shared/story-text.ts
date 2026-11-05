@@ -53,6 +53,106 @@ export function infoNote(turn: number, format?: string): string {
 /** For the narrator while the box is off: write only the story, whatever the story's own instructions say about a box. */
 export const NO_INFO = '[No INFO box: write only the story — no INFO box, status block or code block, even where the instructions above ask for one.]'
 
+/**
+ * For the narrator while Stitch keeps the box (`AdventureSettings.infoBy` 'stitch'): where things stand, to stay
+ * consistent with — it writes only the story.
+ */
+export function infoStateNote(box: string | undefined): string {
+  if (!box?.trim()) return NO_INFO
+  return `[The INFO box as it stands — Stitch keeps it after every passage, so never write a box, status block or code block yourself; keep the story consistent with it:\n\`\`\`INFO\n${box.trim()}\n\`\`\`]`
+}
+
+// ─── Stitch keeping the box ──────────────────────────────────────────────────
+
+export const INFO_KEEPER_SYSTEM = `You keep the INFO box of an interactive story: the status box that shows where things stand for the player. You are given the box as it stood before the newest passage (or none yet), what the player did, and the newest passage. Write the box as it stands at the end of that passage.
+
+Rules:
+- Exactly the box's format: the same fields in the same order, one field per line (the first line's fields separated by " | "). Nothing else — no story, no comments, no code fence.
+- Carry every value over and change only what the passage changes: time moves on as much as the passage lets it pass, the place changes when the player goes somewhere, things gained are added and things used up, lost or given away are removed, health and relationships shift by what happened.
+- Relationships: every person the player knows, as Name: 0–100 (how they stand). Add people the player meets; never drop anyone. Move a number by what happened in this passage — a little for small things, more for big ones.
+- Only what the passage shows or clearly implies — never invent events. Where a field doesn't apply yet, write None.
+- Keep the box's own style: short values, details in (brackets).`
+
+export interface InfoUpdateInput {
+  /** The box's format, its turn filled in. */
+  format: string
+  /** The box as it stood before the newest passage. */
+  previous?: string
+  /** What the player did (the line before the passage). */
+  action?: string
+  passage: string
+  /** The story so far, when there's no box yet to start from. */
+  story?: string
+  player?: string
+  turn: number
+}
+
+/** The keeper's request: the format, the box before, the player's move and the passage. */
+export function infoUpdatePrompt(i: InfoUpdateInput): string {
+  return [
+    `## The box's format\n${i.format}`,
+    i.previous?.trim() ? `## The box as it stood\n${i.previous.trim()}` : i.story?.trim() ? `## The story so far (there's no box yet — start it from this)\n${i.story.trim()}` : '',
+    i.player?.trim() ? `## The player\n${i.player.trim()}` : '',
+    i.action?.trim() ? `## What the player did\n${i.action.trim()}` : '',
+    `## The newest passage (turn ${i.turn})\n${i.passage.trim()}`,
+    `Write the INFO box as it stands now (TURN: ${i.turn}).`
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/** A box line's field name (at the line's start), lower case. */
+function fieldOf(line: string): string | undefined {
+  return /^\s*([A-Za-z][^:|()\n]{0,32}?):(?=\s|$)/.exec(line)?.[1].trim().toLowerCase()
+}
+
+/**
+ * The keeper's reply as a box: its lines (a fence, an INFO heading or stray prose around it taken off), the turn set to
+ * the one Stitch counts, and any field the box had before that the reply dropped put back as it was. Undefined = no box.
+ */
+export function readInfoUpdate(text: string, opts: { turn: number; previous?: string; format?: string }): string | undefined {
+  const t = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+  const split = splitInfo(t)
+  let box = (split.info ?? t)
+    .split('\n')
+    .map((l) => l.replace(/\*\*/g, '').trimEnd())
+    .filter((l) => l.trim() && !/^`{3}/.test(l.trim()) && !/^INFO:?$/i.test(l.trim()))
+    .join('\n')
+    .trim()
+  if (!box || !box.split('\n').some((l) => fieldOf(l))) return undefined
+  // The turn is Stitch's count, whatever the reply says.
+  if (/^\s*TURN\s*:/im.test(box)) box = box.replace(/^(\s*TURN\s*:\s*)[^|\n]*?(\s*(?:\||$))/im, `$1${opts.turn}$2`)
+  else if (/^\s*TURN\s*:/i.test(opts.format ?? opts.previous ?? '')) {
+    const lines = box.split('\n')
+    lines[0] = `TURN: ${opts.turn} | ${lines[0]}`
+    box = lines.join('\n')
+  }
+  // A field the box had that the reply left out comes back as it was (nothing is dropped without a passage saying so).
+  if (opts.previous?.trim()) {
+    const lines = box.split('\n')
+    const have = new Set(lines.map(fieldOf).filter(Boolean))
+    const before = opts.previous.trim().split('\n')
+    for (let k = 1; k < before.length; k++) {
+      const f = fieldOf(before[k])
+      if (!f || have.has(f)) continue
+      // In its place: after the nearest field above it that the box still has.
+      let at = lines.length
+      for (let j = k - 1; j >= 0; j--) {
+        const pf = fieldOf(before[j])
+        const pos = pf ? lines.findIndex((l) => fieldOf(l) === pf) : -1
+        if (pos >= 0) {
+          at = pos + 1
+          break
+        }
+      }
+      lines.splice(at, 0, before[k])
+      have.add(f)
+    }
+    box = lines.join('\n')
+  }
+  return box
+}
+
 /** The box as the narrator wrote it (a past passage read back to it, so it can carry the values over). */
 export function withInfo(info: string | undefined, prose: string): string {
   return info?.trim() ? `\`\`\`INFO\n${info.trim()}\n\`\`\`\n\n${prose}` : prose

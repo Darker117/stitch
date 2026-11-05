@@ -85,5 +85,23 @@ ok(/write only the story/.test(T.NO_INFO) && /even where the instructions above 
 ok(T.withInfo(BOX, PROSE) === `\`\`\`INFO\n${BOX}\n\`\`\`\n\n${PROSE}` && T.splitInfo(T.withInfo(BOX, PROSE)).info === BOX, 'a past box read back as it was written')
 ok(T.turnAt([{ type: 'start' }, { type: 'do' }, { type: 'continue' }, { type: 'do' }, { type: 'continue' }]) === 2, 'the turn count')
 
+console.log('\nStitch keeping the box')
+const state = T.infoStateNote(BOX)
+ok(/^\[The INFO box as it stands — Stitch keeps it/.test(state) && state.includes('```INFO\n' + BOX + '\n```') && /never write a box/.test(state), 'the narrator is shown the box and told not to write one')
+ok(T.infoStateNote(undefined) === T.NO_INFO, '…none yet: only the story')
+const prompt = T.infoUpdatePrompt({ format: T.infoFormat(undefined, 113), previous: BOX, action: '> You head downstairs.', passage: PROSE, player: 'Nyx Regulus', turn: 113 })
+ok(prompt.includes('## The box as it stood\n' + BOX) && prompt.includes('## The newest passage (turn 113)') && prompt.includes('## What the player did') && /TURN: 113\)\.$/.test(prompt), 'the keeper is given the box before, the move and the passage')
+const first = T.infoUpdatePrompt({ format: T.infoFormat(undefined, 1), passage: PROSE, story: 'You wake in the penthouse.', turn: 1 })
+ok(/## The story so far \(there's no box yet/.test(first) && !/as it stood/.test(first), '…no box yet: the story so far')
+// A sloppy reply: in a fence, the wrong turn, Occupation dropped, bold markers.
+const sloppy = '```INFO\n**TURN:** 99 | DATE: 05/07/2323 | LOCATION: Grand Living Lounge | TIME: 10:15 AM | WEATHER: Bright Sunny Morning\nAlias: None (Civilian Identity: Nyx Regulus)\nAbility: Absolute Sovereignty — EX Rank (Concealed as A-Rank Physical Enhancement to Public)\nHealth: 100% (Fully Rested/Peak Godlike Condition)\nInventory: Smartphone, Coffee Cup\nRelationships: Ivy Cole: 52 (Warmer), Atlas May (Apex): 100 (Soul-Brother/Happy Step-Son/Arriving at Noon)\n```'
+const kept = T.readInfoUpdate(sloppy, { turn: 113, previous: BOX })
+const lines = kept?.split('\n') ?? []
+ok(lines[0]?.startsWith('TURN: 113 | DATE: 05/07/2323 | LOCATION: Grand Living Lounge'), 'the turn is Stitch’s count: ' + lines[0])
+ok(lines[4] === BOX.split('\n')[4] && lines[5]?.startsWith('Inventory: Smartphone, Coffee Cup'), 'a dropped field comes back as it was, in its place: ' + JSON.stringify(lines.slice(3, 6)))
+ok(!kept?.includes('```') && !kept?.includes('**'), 'no fence, no bold markers')
+ok(T.readInfoUpdate('The story goes on.', { turn: 3 }) === undefined, 'a reply with no fields isn’t a box')
+ok(T.readInfoUpdate('Alias: None\nHealth: 90%', { turn: 4, format: T.INFO_FORMAT })?.startsWith('TURN: 4 | Alias: None'), 'a box without its TURN gets it')
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed')
 process.exit(failed ? 1 : 0)

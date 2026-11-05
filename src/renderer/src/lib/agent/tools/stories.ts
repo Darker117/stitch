@@ -216,7 +216,7 @@ const getStory: AppTool = {
         // The living world (default on) and what it read of the latest passage.
         livingWorld: a.settings.livingWorld !== false ? { on: true, others: latestDirection(a) } : { on: false },
         // The INFO box every reply opens with (update_story settings.info_box), and the latest one.
-        infoBox: a.settings.infoPanel !== false ? { on: true, latest: [...a.actions].reverse().find((x) => x.info)?.info } : { on: false },
+        infoBox: a.settings.infoPanel !== false ? { on: true, keptBy: a.settings.infoBy ?? 'narrator', latest: [...a.actions].reverse().find((x) => x.info)?.info } : { on: false },
         recent: n ? a.actions.slice(-n).map((x) => turnLine(x, ctx.voice ? 400 : 900)) : undefined
       },
       { assets: a.coverAssetId ? [a.coverAssetId] : undefined }
