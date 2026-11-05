@@ -22,7 +22,6 @@ import { generateCover } from '@/features/stories/engine/cover'
 import { characterFor } from '@/features/stories/engine/director'
 import { CARD_TYPES, LIMITS, newCard } from '@/features/stories/engine/defaults'
 import { storyModel } from '@/features/stories/engine/llm'
-import { infoPanelShowing } from '@/features/stories/engine/game'
 import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
 import { clipRecipe, clipsRunnable } from '@/lib/characters'
 import { findPrompts, promptLabel } from '@/features/stories/engine/placeholders'
@@ -30,7 +29,7 @@ import { playerLabel } from '@/features/stories/engine/player'
 import { isAiAction, playerLine } from '@/features/stories/engine/text'
 import { storyThinking } from '@/features/stories/engine/thinking'
 import { turnThinking } from '@/features/stories/engine/turn'
-import { textSig } from '@shared/story-game'
+import { textSig } from '@shared/story-text'
 import { storyNsfw } from '@/components/nsfw'
 import { navigateApp } from '../app-nav'
 import { assetInfo, bool, fail, failed, findCharacter, findCharacters, followJobs, list, num, ok, renderResult, shouldWait, str, WAIT_PARAM } from '../helpers'
@@ -216,8 +215,8 @@ const getStory: AppTool = {
         auto: { see: a.settings.autoSee, animate: !!a.settings.autoAnimate, narrate: a.settings.autoNarrate },
         // The living world (default on) and what it read of the latest passage.
         livingWorld: a.settings.livingWorld !== false ? { on: true, others: latestDirection(a) } : { on: false },
-        // The INFO box under passages (update_story settings.info_panel).
-        infoPanel: infoPanelShowing(a),
+        // The INFO box every reply opens with (update_story settings.info_box), and the latest one.
+        infoBox: a.settings.infoPanel !== false ? { on: true, latest: [...a.actions].reverse().find((x) => x.info)?.info } : { on: false },
         recent: n ? a.actions.slice(-n).map((x) => turnLine(x, ctx.voice ? 400 : 900)) : undefined
       },
       { assets: a.coverAssetId ? [a.coverAssetId] : undefined }

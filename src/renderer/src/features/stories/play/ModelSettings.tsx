@@ -4,7 +4,7 @@
 // LM Studio · 16k context"). `ModelSettings` and `ContextSettings` are generic
 // (chat can use them); `StoryModelSettings` is the play panel's AI models block,
 // whose thinking lives in its own section (`StoryThinking.tsx`).
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Brain, ChevronDown, Dices, SlidersHorizontal, Users } from 'lucide-react'
 import {
@@ -31,7 +31,7 @@ import type { Adventure, AdventureSettings, LlmConnector, LlmKind, LlmModelInfo 
 import { PhoneModelNote } from '@/components/offline'
 import { Button } from '@/components/ui/button'
 import { Segmented, Slider, SliderField, SwitchRow } from '@/components/ui/controls'
-import { Input } from '@/components/ui/input'
+import { Input, Textarea } from '@/components/ui/input'
 import { Badge, Spinner, StatusDot } from '@/components/ui/misc'
 import { errorText, invoke, on } from '@/lib/api'
 import { LLM_KIND_LABEL, contextWindow, modelLabel, type LlmChoice } from '@/lib/llm'
@@ -40,8 +40,7 @@ import { cn } from '@/lib/utils'
 import { useCollection } from '@/stores/db'
 import { DEFAULT_CONTEXT, DEFAULT_RESPONSE, defaultSettings } from '../engine/defaults'
 import { narratorThink } from '../engine/thinking'
-import { gameOf, infoPanelShowing } from '../engine/game'
-import { InfoPanelSwitch } from './GameCards'
+import { INFO_FORMAT } from '@shared/story-text'
 import { Accordion } from './bits'
 import { ModelChooser } from './ModelChooser'
 import { StoryThinkingSettings } from './StoryThinking'
@@ -568,24 +567,45 @@ const STORY_DEFAULTS: Partial<Record<LlmParamKey, number>> = { temperature: STOR
 
 /** Play panel → Gameplay → AI models: story generator, memory system and model settings. */
 /**
- * The info panel's switch: the box under each passage with where things stand (the story game's), or the status box the
- * story's own instructions ask for. Off = neither shows and the narrator writes only the story.
+ * The INFO box (`@shared/story-text`): the narrator opens every reply with it, carried over from the last one — and
+ * what it shows, for this story (unset = the default format).
  */
-export function InfoPanelRow({ adv, set }: { adv: Adventure; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
-  const panel = useContext(InfoPanelSwitch)
-  const on = infoPanelShowing(adv)
-  const game = gameOf(adv)
+export function InfoBoxSettings({ adv, set }: { adv: Adventure; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
+  const s = adv.settings
+  const on = s.infoPanel !== false
   return (
-    <SwitchRow
-      label="Info panel"
-      help={
-        on || !game
-          ? 'A box under each passage with where things stand — the date, the place, your health, what you carry, who you know — kept up to date by Stitch after every passage. Off: no box, and the narrator writes only the story (no status blocks, even where this story’s instructions ask for one).'
-          : 'A box under each passage with where things stand, kept up to date by Stitch after every passage. While it’s off the story’s game still runs (events, endings) — you just don’t see the box.'
-      }
-      checked={on}
-      onChange={(v) => (panel ? panel(v) : set({ infoPanel: v }))}
-    />
+    <>
+      <SwitchRow
+        label="INFO box"
+        help="Every reply opens with the INFO box — turn, date, place, time and weather, then your alias, ability, health, occupation, inventory and relationships — carried over from the last one. Off: the narrator writes only the story."
+        checked={on}
+        onChange={(v) => set({ infoPanel: v })}
+      />
+      <AnimatePresence initial={false}>
+        {on && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.25, ease }} className="overflow-hidden">
+            <div className="flex flex-col gap-1.5 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="label-caps">What it shows</span>
+                {s.infoFormat !== undefined && (
+                  <Button size="sm" variant="ghost" onClick={() => set({ infoFormat: undefined })}>
+                    Reset
+                  </Button>
+                )}
+              </div>
+              <Textarea
+                value={s.infoFormat ?? INFO_FORMAT}
+                onChange={(e) => set({ infoFormat: e.target.value === INFO_FORMAT ? undefined : e.target.value })}
+                rows={7}
+                aria-label="What the INFO box shows"
+                className="font-mono text-[12px] leading-relaxed"
+              />
+              <p className="text-[11.5px] text-fg-3">One field per line. {'{turn}'} is the turn number Stitch counts.</p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
   )
 }
 
@@ -660,7 +680,7 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
           checked={s.suggestReplies ?? s.livingWorld !== false}
           onChange={(v) => set({ suggestReplies: v })}
         />
-        <InfoPanelRow adv={adv} set={set} />
+        <InfoBoxSettings adv={adv} set={set} />
       </Accordion>
 
       <Accordion title="Model settings" icon={<SlidersHorizontal />} aside={kind ? <Badge>{LLM_KIND_LABEL[kind]}</Badge> : undefined}>

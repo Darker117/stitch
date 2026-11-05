@@ -1016,8 +1016,6 @@ export interface Scenario {
   storyCast?: StoryCastSettings
   /** Imported from Chub or a Tavern card file (`services/chub`). */
   chub?: import('./chub').ChubLink
-  /** The story's game: the box, its state, events, endings and slash commands (`@shared/story-game`); adventures copy it. */
-  game?: import('./story-game').StoryGame
 }
 
 // ─── Story scripts (AI Dungeon-compatible) ───────────────────────────────────
@@ -1074,12 +1072,13 @@ export interface StoryAction {
    * them in whatever the passage says.
    */
   cast?: { include?: ID[]; exclude?: ID[] }
-  /** The story game's state at the end of this passage (`@shared/story-game`, the tracker in `engine/game.ts`). */
-  state?: import('./story-game').TurnState
-  /** Each version's state, by its text's `textSig` (Retry keeps several versions of a passage). */
-  altStates?: Record<string, import('./story-game').TurnState>
-  /** A player action that ran a slash command (the story kind; out-of-story ones are `Adventure.asides`). */
-  command?: import('./story-game').ActionCommand
+  /**
+   * The INFO box the narrator wrote at the top of this passage (`@shared/story-text`): its lines, without the fence —
+   * `text` is the passage alone, so everything else reads only the story.
+   */
+  info?: string
+  /** Each version's box, by its text's `textSig` (Retry keeps several versions of a passage). */
+  altInfo?: Record<string, string>
   /** The living world's read of this passage (`@shared/story-direction`, `engine/direction.ts`): what the others want and will do next. */
   direction?: import('./story-direction').Direction
   /** Each version's read, by its text's `textSig`. */
@@ -1386,12 +1385,13 @@ export interface AdventureSettings {
    */
   suggestReplies?: boolean
   /**
-   * The info panel (unset = on): the story game's box under each passage and the status boxes a story's own
-   * instructions ask the narrator for (fenced blocks). Off = neither shows, the narrator is told to write only the story
-   * and older boxes are left out of what it reads; the game itself (state, events, endings) keeps running. Switched on
-   * for a story with nothing to show, it gets a starter box (`@shared/story-game infoPreset`).
+   * The INFO box (unset = on; `@shared/story-text`): the narrator opens every reply with it — TURN | DATE | LOCATION |
+   * TIME | WEATHER, then the player's alias, ability, health, occupation, inventory and relationships — carried over
+   * from the box before; shown as a card above the passage. Off = the narrator is told to write only the story.
    */
   infoPanel?: boolean
+  /** The box's format (unset = `INFO_FORMAT`); `{turn}` = the turn Stitch counts. */
+  infoFormat?: string
 }
 
 /** The story's helper calls to the story model, each with its own thinking level. */
@@ -1548,12 +1548,6 @@ export interface Adventure {
   voiceCast?: Record<string, CharacterVoice>
   /** Imported from a Chub chat (`services/chub`). */
   chub?: import('./chub').ChubLink
-  /** The story's game (copied from its scenario at the start, then its own — `@shared/story-game`). */
-  game?: import('./story-game').StoryGame
-  /** Endings this playthrough reached (kept after an Undo, like collected cards). */
-  endings?: import('./story-game').ReachedEnding[]
-  /** Slash commands answered out of the story (recaps, inner thoughts, diaries): shown, never read back into it. */
-  asides?: import('./story-game').StoryAside[]
 }
 
 // ─── Projects, chats, skills, timelines ──────────────────────────────────────
@@ -2182,7 +2176,6 @@ export type CollectionName =
   | 'storyMemory'
   | 'savedPrompts'
   | 'userMemories'
-  | 'storyCommands'
   | 'trash'
 
 export interface CollectionMap {
@@ -2228,8 +2221,6 @@ export interface CollectionMap {
   savedPrompts: SavedPrompt
   /** What Stitch remembers about the user, in every chat (Settings → Memory). */
   userMemories: UserMemory
-  /** The user's own story slash commands, in every story (`@shared/story-game`; a story's own live on it). */
-  storyCommands: import('./story-game').StoryCommand & { createdAt: number; updatedAt: number }
   /** The Trash: what was deleted, waiting to be restored or to go for good (`@shared/trash`, `services/trash.ts`). */
   trash: import('./trash').TrashEntry
 }

@@ -56,7 +56,6 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   storyMemory: 'stories',
   savedPrompts: 'settings',
   userMemories: 'chats',
-  storyCommands: 'stories',
   // The Trash keeps its own copies; a restore point never brings an emptied entry back.
   trash: null
 }

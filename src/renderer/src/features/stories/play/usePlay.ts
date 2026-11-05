@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, GenJob, ID, StoryAction } from '@shared/types'
-import { commandInstruction, type StoryCommand } from '@shared/story-game'
+import { splitInfo } from '@shared/story-text'
 import { errorText } from '@/lib/api'
 import { db, useDoc } from '@/stores/db'
 import { chainResult } from '@/stores/gen'
@@ -15,9 +15,8 @@ import type { ContextResult } from '../engine/context'
 import { animateAction, autoClips, narrateAction, seeAction } from '../engine/media'
 import { runTurn, stopUpkeep, type TurnHandle } from '../engine/turn'
 import { cleanOutput, isAiAction } from '../engine/text'
-import { saveAside, trackLatest, withVersion } from '../engine/game'
 import { directLatest, withDirection } from '../engine/direction'
-import { afterPassage, editPassage, keepPassage, passageChanged, redoTurn, removePassage, storyChanged, undoTurn } from '../engine/passage'
+import { afterPassage, editPassage, keepPassage, passageChanged, redoTurn, removePassage, storyChanged, undoTurn, versionOf } from '../engine/passage'
 import { prepareScripts, runInputScripts, runOutputScripts, ScriptStopError } from '../engine/scripts/play'
 
 export type TurnMode = 'do' | 'say' | 'story' | 'see'
@@ -42,15 +41,6 @@ export interface Thought {
   forced?: boolean
 }
 
-/** A slash command being answered out of the story. */
-export interface AsideStream {
-  id: ID
-  name: string
-  input: string
-  text: string
-  reasoning: string
-}
-
 export interface MediaPending {
   see?: 'prompt'
   animate?: 'prompt' | 'keyframe' | 'video'
@@ -67,12 +57,7 @@ export interface PlayController {
   /** Thinking behind passages generated this session. */
   thoughts: Record<string, Thought>
   autoplay: string | null
-  /** A slash command answered out of the story, while it's written. */
-  aside: AsideStream | null
   submit: (mode: TurnMode, text: string) => Promise<void>
-  /** Run a slash command: out of the story (an aside) or as the next turn. `retryId` = write that aside again. */
-  command: (command: StoryCommand, input: string, retryId?: ID) => Promise<void>
-  removeAside: (id: ID) => Promise<void>
   continueStory: () => Promise<void>
   retry: () => Promise<void>
   erase: () => Promise<void>
@@ -113,7 +98,6 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
   const [pending, setPending] = useState<Record<string, MediaPending>>({})
   const [autoplay, setAutoplay] = useState<string | null>(null)
   const [thoughts, setThoughts] = useState<Record<string, Thought>>({})
-  const [aside, setAside] = useState<AsideStream | null>(null)
   const handle = useRef<TurnHandle | null>(null)
   const stopped = useRef(false)
   const partial = useRef('')
@@ -122,13 +106,10 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
   const running = useRef(false)
   const [scripting, setScripting] = useState(false)
 
-  // Warm the script sandbox when the adventure has scripts; the story game reads a latest passage it hasn't read yet
-  // (the opening of a new story, a game just switched on).
+  // Warm the script sandbox when the adventure has scripts.
   useEffect(() => {
     if (!advId) return
     prepareScripts(latest(advId))
-    const adv = latest(advId)
-    if (adv) trackLatest(adv)
   }, [advId])
 
   // The living world reads the latest passage when the story opens or it's switched on.
@@ -285,9 +266,6 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       const idx = retryId ? adv.actions.findIndex((a) => a.id === retryId) : -1
       const history = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
       const targetId = retryId ?? nanoid(10)
-      // The player's last action ran a slash command: its instruction goes with this turn (a retry runs it again).
-      const lead = history[history.length - 1]
-      const command = lead?.command ? commandInstruction(lead.command.prompt, lead.command.input ?? '', false) : undefined
       stopped.current = false
       partial.current = ''
       const startedAt = Date.now()
@@ -307,17 +285,19 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
         (reasoning) => {
           if (!mounted.current) return
           setStreaming((s) => (s && s.targetId === targetId ? { ...s, reasoning } : s))
-        },
-        { command }
+        }
       )
       handle.current = h
       let text: string | null = null
+      // The INFO box the reply opened with (kept beside the passage).
+      let info: string | undefined
       let ctx: ContextResult | null = null
       let model: string | undefined
       let thought: Thought | undefined
       try {
         const res = await h.done
         text = res.text
+        info = res.info
         ctx = res.context
         model = res.llm.model
         if (res.reasoning) {
@@ -328,7 +308,10 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
         }
       } catch (err) {
         if (stopped.current && partial.current.trim()) {
-          text = cleanOutput(partial.current, { raw: adv.settings.rawOutput }) || partial.current.trim()
+          // Stopped: what streamed, its INFO box apart.
+          const cut = splitInfo(cleanOutput(partial.current, { raw: adv.settings.rawOutput }) || partial.current.trim())
+          text = cut.prose
+          info = cut.info || undefined
         } else if (err instanceof ScriptStopError) {
           toast.info('A script stopped this turn', err.message)
         } else if (!stopped.current && mounted.current) {
@@ -339,13 +322,17 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       }
       // (The play screen may be gone by now: the reply is still kept — the store works without it — only the screen's
       // own state isn't touched.)
-      if (text === null && stopped.current && partial.current.trim()) text = partial.current.trim()
+      if (text === null && stopped.current && partial.current.trim()) {
+        const cut = splitInfo(partial.current.trim())
+        text = cut.prose
+        info = cut.info || undefined
+      }
       // Output hook: scripts may rewrite (or swallow) the reply before it is kept.
       if (text) text = (await runOutputScripts(advId, history, text)).trim()
       if (text) {
-        await keepPassage(advId, { targetId, retryId, text, model, thought })
+        await keepPassage(advId, { targetId, retryId, text, info, model, thought })
         if (mounted.current) setFreshId(targetId)
-        // The story game and the living world read the passage (the next turn waits for them), then memory upkeep.
+        // The living world reads the passage (the next turn waits for it), then memory upkeep.
         afterPassage(advId, targetId, ctx ?? undefined)
         if (ctx && mounted.current) setLastCtx(ctx)
         const fresh = latest(advId)
@@ -410,67 +397,6 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       await generate()
     },
     [advId, append, generate, see, flush]
-  )
-
-  /** A slash command: out of the story = an aside written apart; else the player's turn asking for it, then the passage. */
-  const command = useCallback(
-    async (cmd: StoryCommand, input: string, retryId?: ID) => {
-      if (!advId || running.current) return
-      if (!cmd.aside) {
-        await append(makeAction('story', input, { command: { id: cmd.id, name: cmd.name, prompt: cmd.prompt, ...(input ? { input } : {}) } }))
-        setFreshId(undefined)
-        await generate()
-        return
-      }
-      running.current = true
-      try {
-        await flush()
-        const adv = latest(advId)
-        if (!adv) return
-        const id = retryId ?? nanoid(10)
-        stopped.current = false
-        partial.current = ''
-        setAside({ id, name: cmd.name, input, text: '', reasoning: '' })
-        const h = runTurn(
-          adv,
-          adv.actions,
-          (t) => {
-            partial.current = t
-            if (mounted.current) setAside((s) => (s && s.id === id ? { ...s, text: t } : s))
-          },
-          (r) => {
-            if (mounted.current) setAside((s) => (s && s.id === id ? { ...s, reasoning: r } : s))
-          },
-          { command: commandInstruction(cmd.prompt, input, true), aside: true }
-        )
-        handle.current = h
-        let text = ''
-        let model: string | undefined
-        try {
-          const res = await h.done
-          text = res.text
-          model = res.llm.model
-        } catch (err) {
-          if (stopped.current && partial.current.trim()) text = cleanOutput(partial.current, { raw: adv.settings.rawOutput }) || partial.current.trim()
-          else if (!stopped.current && mounted.current) toast.error(`/${cmd.name} failed`, errorText(err))
-        } finally {
-          handle.current = null
-        }
-        if (text.trim()) await saveAside(advId, { id, command: { id: cmd.id, name: cmd.name }, ...(input ? { input } : {}), text: text.trim(), at: Date.now(), model })
-      } finally {
-        running.current = false
-        if (mounted.current) setAside(null)
-      }
-    },
-    [advId, append, generate, flush]
-  )
-
-  const removeAside = useCallback(
-    async (id: ID) => {
-      if (!advId) return
-      await db.update('adventures', advId, (cur) => ({ ...cur, asides: (cur.asides ?? []).filter((x) => x.id !== id) }))
-    },
-    [advId]
   )
 
   const continueStory = useCallback(async () => {
@@ -538,8 +464,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
           const i = a.alternates.indexOf(a.text)
           const n = a.alternates.length
           const next = a.alternates[(((i < 0 ? n - 1 : i) + dir) % n + n) % n]
-          // Each version keeps its own game state and living-world read.
-          return { ...withVersion(a, next), ...withDirection(a, next) }
+          // Each version keeps its own INFO box and living-world read.
+          return { ...versionOf(a, next), ...withDirection(a, next) }
         })
       }))
       passageChanged(advId, id)
@@ -563,16 +489,13 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
 
   return {
     streaming,
-    busy: !!streaming || scripting || !!aside,
+    busy: !!streaming || scripting,
     freshId,
     lastCtx,
     pending,
     thoughts,
     autoplay,
-    aside,
     submit,
-    command,
-    removeAside,
     continueStory,
     retry,
     erase,

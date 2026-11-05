@@ -71,14 +71,12 @@ export function playerLine(type: ActionType, text: string): string {
 }
 
 /** How a player action is written into the model's context (AI Dungeon style). */
-export function contextLine(a: Pick<StoryAction, 'type' | 'text' | 'command'>): string {
-  // A slash command (`@shared/story-game`): what the player asked for, by name.
-  if (a.command) return `[The player used /${a.command.name}${a.command.input?.trim() ? `: ${a.command.input.trim()}` : ''}]`
+export function contextLine(a: Pick<StoryAction, 'type' | 'text'>): string {
   if (a.type === 'do' || a.type === 'say') return `> ${playerLine(a.type, a.text)}`
   return a.text.trim()
 }
 
-/** Fenced blocks (``` … ```): a story's status box when its own instructions ask the narrator for one. */
+/** Fenced blocks (``` … ```): the INFO box (`@shared/story-text`), kept whole until it's taken off the passage. */
 const FENCE = /```[^\n`]*\n[\s\S]*?\n?```/g
 
 /** Thinking blocks: <think>, <thinking> and Mistral's [THINK]. */
@@ -106,9 +104,6 @@ export function cleanOutput(raw: string, opts: { raw?: boolean } = {}): string {
     .join('\n')
     .replace(/^\s*(narrator|assistant|ai|story)\s*:\s*/i, '')
     .replace(/\[(author'?s note|continue)[^\]]*\]/gi, '')
-    // Picture tags some prompts ask for ([image: Nina], {{img:tower}}): never shown as text — the creator's registered
-    // pictures are picked by the game instead (`StoryGame.pictures`), so a tag can't point at anything else.
-    .replace(/\[(?:image|img|picture)\s*[:=][^\]\n]{1,80}\]|\{\{\s*(?:image|img)\s*:[^}\n]{1,80}\}\}/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
   const re = /[.!?…]["”’')\]*_]*|\u0000\d+\u0000/g
@@ -131,6 +126,6 @@ export function streamingDisplay(raw: string): string {
 export function storyText(actions: StoryAction[]): string {
   return actions
     .filter((a) => a.type !== 'see')
-    .map((a) => (a.command ? `> /${a.command.name}${a.command.input ? ` ${a.command.input}` : ''}` : isPlayerAction(a) ? `> ${playerLine(a.type, a.text)}` : a.text.trim()))
+    .map((a) => (isPlayerAction(a) ? `> ${playerLine(a.type, a.text)}` : a.text.trim()))
     .join('\n\n')
 }

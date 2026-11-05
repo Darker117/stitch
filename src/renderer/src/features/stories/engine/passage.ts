@@ -1,17 +1,17 @@
 // Keeping what the narrator wrote, and keeping every system of the story in step with it. A new passage (or a new
-// version of a retried one) goes in through `keepPassage`; what follows it — the story game's read, the living world's
-// read, the memory and summary upkeep — through `afterPassage`. Changes to passages already there (another version,
+// version of a retried one) goes in through `keepPassage` with its INFO box (`@shared/story-text`); what follows it —
+// the living world's read, the memory and summary upkeep — through `afterPassage`. Changes to passages already there (another version,
 // an edit, Undo / Redo, a removal) go through `passageChanged` / `storyChanged`: each system takes back what it had for
 // a version it read before, reads the newest passage again, the memory drops what it read from passages that aren't
 // there any more, and the scene goes back to where the remaining turns put it. The play screen and the agents' story
 // tools both use these, so every system sees every passage the same way.
 import type { ID, StoryAction } from '@shared/types'
 import { dropStale } from '@shared/hindsight'
+import { textSig } from '@shared/story-text'
 import { db } from '@/stores/db'
 import type { ContextResult } from './context'
 import { directPassage } from './direction'
 import { resyncScene } from './director'
-import { trackPassage } from './game'
 import { editBank } from './hindsight-run'
 import { isAiAction } from './text'
 import { keepThinking, passageThinking, storyThinking } from './thinking'
@@ -23,8 +23,23 @@ export interface KeptPassage {
   /** Regenerating this AI passage: the text becomes a new version of it. */
   retryId?: ID
   text: string
+  /** The INFO box the narrator wrote above it (`StoryAction.info`). */
+  info?: string
   model?: string
   thought?: { text: string; ms?: number; forced?: boolean }
+}
+
+/** A passage's INFO box and its versions' boxes, with `info` as the box of the version `text`. */
+function withBox(a: StoryAction, text: string, info: string | undefined): Pick<StoryAction, 'info' | 'altInfo'> {
+  const alt = { ...(a.altInfo ?? {}) }
+  if (info) alt[textSig(text)] = info
+  else delete alt[textSig(text)]
+  return { info, altInfo: Object.keys(alt).length ? alt : undefined }
+}
+
+/** The version `text` of a passage, with that version's own INFO box (Retry's arrows). */
+export function versionOf(a: StoryAction, text: string): StoryAction {
+  return { ...a, text, info: a.altInfo?.[textSig(text)] ?? (text === a.text ? a.info : undefined) }
 }
 
 /**
@@ -47,24 +62,24 @@ export async function keepPassage(advId: ID, p: KeptPassage): Promise<void> {
           cur.actions.map((a) => {
             if (a.id !== p.retryId) return a
             const alts = a.alternates?.length ? a.alternates : [a.text]
-            // The new version's game state and living-world read are its own (the old ones stay with their versions).
-            return { ...a, text: p.text, alternates: [...alts.filter((x) => x !== p.text), p.text], model: p.model, state: undefined, direction: undefined, ...thinking }
+            // The new version's INFO box and living-world read are its own (the old ones stay with their versions).
+            const kept = a.info && !a.altInfo?.[textSig(a.text)] ? { ...a, altInfo: { ...(a.altInfo ?? {}), [textSig(a.text)]: a.info } } : a
+            return { ...kept, text: p.text, alternates: [...alts.filter((x) => x !== p.text), p.text], model: p.model, direction: undefined, ...withBox(kept, p.text, p.info), ...thinking }
           }),
           keep
         )
       }
     }
-    const added: StoryAction = { id: p.targetId, type: 'continue', text: p.text, createdAt: now, alternates: [p.text], model: p.model, ...thinking }
+    const added: StoryAction = { id: p.targetId, type: 'continue', text: p.text, createdAt: now, alternates: [p.text], model: p.model, ...(p.info ? { info: p.info, altInfo: { [textSig(p.text)]: p.info } } : {}), ...thinking }
     return { ...cur, updatedAt: now, lastPlayedAt: now, redo: [], actions: keepThinking([...cur.actions, added], keep) }
   })
 }
 
 /**
- * What follows a passage the narrator wrote: the story game reads what it changed and the living world what the others
- * will do (the next turn waits for both), then the memory and the summary catch up (`ctx` = the turn's context).
+ * What follows a passage the narrator wrote: the living world reads what the others will do (the next turn waits for
+ * it), then the memory and the summary catch up (`ctx` = the turn's context).
  */
 export function afterPassage(advId: ID, actionId: ID, ctx?: ContextResult): void {
-  void trackPassage(advId, actionId)
   void directPassage(advId, actionId)
   if (ctx) void upkeep(advId, ctx)
 }
@@ -77,7 +92,8 @@ export async function editPassage(advId: ID, actionId: ID, text: string): Promis
   await db.update('adventures', advId, (cur) => ({
     ...cur,
     redo: [],
-    actions: cur.actions.map((a) => (a.id === actionId ? { ...a, text, ...(a.alternates?.length ? { alternates: a.alternates.map((x) => (x === a.text ? text : x)) } : {}) } : a)),
+    // Its INFO box stays with it (under the new words' signature).
+    actions: cur.actions.map((a) => (a.id === actionId ? { ...a, text, ...(a.alternates?.length ? { alternates: a.alternates.map((x) => (x === a.text ? text : x)) } : {}), ...(a.info ? withBox(a, text, a.info) : {}) } : a)),
     updatedAt: Date.now()
   }))
   passageChanged(advId, actionId)
@@ -114,17 +130,14 @@ export async function removePassage(advId: ID, actionId: ID): Promise<void> {
 }
 
 /**
- * A passage already there changed (another version picked, its text edited): the game and the living world take back
- * what they had for that version or read it again — for the newest passage; older ones keep theirs — and the memory
- * drops what it read from the words it had.
+ * A passage already there changed (another version picked, its text edited): the living world takes back what it had
+ * for that version or reads it again — for the newest passage; older ones keep theirs — and the memory drops what it
+ * read from the words it had.
  */
 export function passageChanged(advId: ID, actionId: ID): void {
   const adv = db.get('adventures', advId)
   const last = adv ? [...adv.actions].reverse().find((a) => isAiAction(a) && a.text.trim()) : undefined
-  if (last?.id === actionId) {
-    void trackPassage(advId, actionId)
-    void directPassage(advId, actionId)
-  }
+  if (last?.id === actionId) void directPassage(advId, actionId)
   void syncMemory(advId)
   void resyncScene(advId).catch(() => {})
 }

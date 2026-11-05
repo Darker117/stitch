@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, Check, Gamepad2, LayoutGrid, List, Pencil, Play, Settings, SlidersHorizontal } from 'lucide-react'
+import { ArrowLeft, Check, LayoutGrid, List, Pencil, Play, Settings, SlidersHorizontal } from 'lucide-react'
 import type { Scenario } from '@shared/types'
 import { Page } from '@/components/shell/page'
 import { NsfwScope, storyKey } from '@/components/nsfw'
@@ -19,7 +19,6 @@ import { LocationSheetsPanel } from './components/locations'
 import { PlotComponentsEditor } from './components/plot'
 import { OpeningEditor } from './components/opening'
 import { StoryDetails } from './components/details'
-import { GameEditor } from './components/game'
 import { CoverArt } from './components/art'
 import { FrostHeader } from './components/frost'
 import { useCoverProgress } from './engine/cover'
@@ -31,7 +30,7 @@ import { cardTypeLabel } from './engine/defaults'
 import { useAutosave, type SaveState, type StoryChange } from './hooks'
 import { ChubCardsMenu, ChubShareSection } from '../chub/Share'
 
-type Tab = 'plot' | 'cards' | 'game' | 'details'
+type Tab = 'plot' | 'cards' | 'details'
 
 export function SavedIndicator({ state }: { state: SaveState }): React.JSX.Element {
   return (
@@ -231,7 +230,6 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
                 icon: <LayoutGrid />,
                 count: scenario.cards.length
               },
-              { value: 'game', label: 'Game', icon: <Gamepad2 /> },
               { value: 'details', label: 'Details', icon: <List /> }
             ]}
           />
@@ -261,7 +259,6 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
                 />
               </div>
             )}
-            {tab === 'game' && <GameEditor game={scenario.game} info={info} onChange={(game) => change({ game })} />}
             {tab === 'details' && (
               <StoryDetails doc={scenario} change={storyChange} collection="scenarios" template={scenario.template} info={info} onExportBackup={exportBackup} onExportText={exportText} extra={<ChubShareSection source={{ scenarioId: scenario.id }} />} />
             )}

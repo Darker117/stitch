@@ -28,7 +28,7 @@ export interface CastIntent {
 }
 
 export interface Direction {
-  /** The passage text it was read from (`@shared/story-game textSig`). */
+  /** The passage text it was read from (`@shared/story-text textSig`). */
   sig: string
   /** Where the end of the passage happens. */
   place?: string

@@ -6,7 +6,7 @@
 // phone's own model (offline) skips it.
 import type { Adventure, ID, StoryAction } from '@shared/types'
 import { directionNote, directionRequest, movesScene, readDirection, tidyPassage, tidyRules, type Direction } from '@shared/story-direction'
-import { textSig } from '@shared/story-game'
+import { textSig } from '@shared/story-text'
 import { parseJsonLoose } from '@/lib/api'
 import { withTextTurn } from '@/lib/flows'
 import { useOffline } from '@/lib/offline'
@@ -163,7 +163,7 @@ export function directionFor(adv: Adventure, history: StoryAction[]): string {
   const lead = history[history.length - 1]
   const player = lead && isPlayerAction(lead) && lead.type !== 'see' ? lead : undefined
   // The player goes somewhere / skips ahead, or the passage before ended on the way somewhere new.
-  const newScene = (!!player?.command && /^timeskip$/i.test(player.command.name)) || movesScene(player?.command ? player.command.input : player?.text) || !!direction?.nextScene
+  const newScene = movesScene(player?.text) || !!direction?.nextScene
   return directionNote({ direction, newScene, rules: ownInstructions(adv.plot.aiInstructions), player: adv.player.name, playOut: adv.plot.writingGuide !== false && adv.plot.playOut !== false })
 }
 

@@ -2,7 +2,7 @@
 // — an undo, edit or removal before `summaryUpTo`, while the summary is still the one Stitch wrote), and the passages to
 // fold in pieces the summarizer reads whole (`foldPieces`). `scripts/test-story-fold.mjs` tests it.
 import type { Adventure, StoryAction } from '@shared/types'
-import { textSig } from '@shared/story-game'
+import { textSig } from '@shared/story-text'
 import { contextLine, isAiAction } from './text'
 
 /** The passages auto summarization folded in, as they were (ids and texts of the actions before `upTo`). */
@@ -27,7 +27,7 @@ export function summaryStale(adv: Pick<Adventure, 'actions' | 'summaryUpTo' | 's
 }
 
 /** The passages `from`..`end` in pieces of about `max` characters (whole passages; `end` = the index after the piece). */
-export function foldPieces(actions: Pick<StoryAction, 'type' | 'text' | 'command'>[], from: number, end: number, max = 5500): { text: string; end: number }[] {
+export function foldPieces(actions: Pick<StoryAction, 'type' | 'text'>[], from: number, end: number, max = 5500): { text: string; end: number }[] {
   const out: { text: string; end: number }[] = []
   let buf: string[] = []
   let len = 0

@@ -21,13 +21,16 @@ import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
 import { helperEffort, inputThinking, narratorThink, ThinkTimer, type ThinkPlan } from './thinking'
 import type { MemoryBank } from '@shared/hindsight'
 import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
-import { textSig } from '@shared/story-game'
+import { INFO_ROOM, splitInfo, textSig } from '@shared/story-text'
 import { foldPieces, foldSig, summaryStale } from './fold'
-import { gameOf, infoPanelOn, momentFor, narratorHistory, untilTracked } from './game'
+import { infoNoteFor, infoOn, narratorHistory } from './info'
 import { directionFor, livingWorld, tidyFor, untilDirected } from './direction'
 
 export interface TurnResult {
+  /** The passage (without its INFO box). */
   text: string
+  /** The INFO box the reply opened with (`@shared/story-text`). */
+  info?: string
   raw: string
   reasoning?: string
   llm: LlmChoice
@@ -56,7 +59,7 @@ export function turnThinking(adv: Pick<Adventure, 'settings'>, llm: LlmChoice | 
   return narratorThink(adv.settings, kind, info, { contextLength: Math.min(adv.settings.contextLength, contextWindow(llm) ?? Infinity), prefill })
 }
 
-export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice, recalled: { bank?: MemoryBank; vector?: number[] } = {}, opts: TurnOptions = {}): ContextResult {
+export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice, recalled: { bank?: MemoryBank; vector?: number[] } = {}): ContextResult {
   const choice = llm ?? storyModel(adv)
   // Scripts' state.memory takes precedence over the plot components (as in AID).
   const mem = scriptMemory(adv)
@@ -71,7 +74,7 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     // The story's memory bank (as the store has it, unless the turn fetched it with the moment's embedding).
     bank: recalled.bank ?? db.get('storyMemory', adv.id),
     bankVector: recalled.vector,
-    // While the info panel is off, earlier passages' status boxes aren't read back (the model would copy them).
+    // The latest passages with the INFO box they opened with (while it's on), so the narrator carries it over.
     actions: narratorHistory(adv, history),
     settings: adv.settings,
     player: adv.player,
@@ -79,20 +82,11 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     frontMemory: mem?.frontMemory,
     // Room for the narrator's thinking without a script's prefill: the most a turn may need.
     reserve: turnThinking(adv, choice).reserve,
-    // The story game: where things stand as of the latest passage, and the events due in the next.
-    game: momentFor(adv, history),
-    command: opts.command,
-    // The living world: what the others want and will do, scene-first, the story's own rules (not for an aside).
-    direction: opts.aside ? undefined : directionFor(adv, history),
-    noInfoPanel: !infoPanelOn(adv)
+    // The living world: what the others want and will do, scene-first, the story's own rules.
+    direction: directionFor(adv, history),
+    // The INFO box (or, while it's off, none): last, so the reply opens with it.
+    info: infoNoteFor(adv, history)
   })
-}
-
-/** What a turn does beyond continuing: a slash command's instruction for this turn (`@shared/story-game`). */
-export interface TurnOptions {
-  command?: string
-  /** Answered out of the story (a recap, inner thoughts…): story scripts don't touch it. */
-  aside?: boolean
 }
 
 /** The reply stopped at its token limit (thinking used it up). */
@@ -104,7 +98,7 @@ function ranOut(r: LlmResult): boolean {
  * Stream a story continuation for `history`. `onText` gets display-ready text (and, once the model is done thinking,
  * how long it thought), `onReasoning` the model's hidden thinking.
  */
-export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: string, thinkingMs?: number) => void, onReasoning?: (thinking: string) => void, opts: TurnOptions = {}): TurnHandle {
+export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: string, thinkingMs?: number) => void, onReasoning?: (thinking: string) => void): TurnHandle {
   const llm = storyModel(adv)
   if (!llm) {
     return { done: Promise.reject(new NoModelError()), abort: () => {} }
@@ -126,9 +120,9 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     model: llm.model,
     system: sent.system,
     messages: messages(),
-    // The passage's own length: main adds the thinking's room on top and cuts the text there.
-    maxTokens: s.responseLength,
-    replyTokens: s.responseLength,
+    // The passage's own length (+ the INFO box's room): main adds the thinking's room on top and cuts the text there.
+    maxTokens: s.responseLength + (infoOn(adv) ? INFO_ROOM : 0),
+    replyTokens: s.responseLength + (infoOn(adv) ? INFO_ROOM : 0),
     temperature: s.temperature,
     topP: s.topP,
     // 0 = off: sent as 0 so local servers really switch it off instead of using their default.
@@ -157,15 +151,11 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   const done = withTextTurn(llm, async () => {
     // Stopped before it began: no scripts run, nothing is sent.
     if (aborted) throw new Error('Stopped')
-    // The story game's read of the passage before this one finishes first, so this turn is written with the state
-    // as it now stands — and the living world's read of it, a little while at most (the passages as the store has them now).
-    let now = adv
-    const game = !!gameOf(adv)
-    const world = !opts.aside && livingWorld(adv)
-    if (game || world) {
-      await Promise.all([game ? untilTracked(adv.id) : undefined, world ? untilDirected(adv.id) : undefined])
+    // The living world's read of the passage before this one, a little while at most (the passages as the store has them now).
+    if (livingWorld(adv)) {
+      await untilDirected(adv.id)
       if (aborted) throw new Error('Stopped')
-      now = db.get('adventures', adv.id) ?? adv
+      const now = db.get('adventures', adv.id) ?? adv
       const byId = new Map(now.actions.map((a) => [a.id, a]))
       history = history.map((a) => byId.get(a.id) ?? a)
     }
@@ -177,10 +167,10 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
       .join('\n')
     const recalled = await recallInput(adv, moment).catch(() => ({}))
     if (aborted) throw new Error('Stopped')
-    const ctx = contextFor({ ...adv, game: now.game }, history, llm, recalled, opts)
+    const ctx = contextFor(adv, history, llm, recalled)
     sent = ctx
-    // Context hook: scripts may rewrite what the model sees (not for an answer out of the story).
-    const scripted = opts.aside ? undefined : await runContextScripts(adv.id, history, ctx)
+    // Context hook: scripts may rewrite what the model sees.
+    const scripted = await runContextScripts(adv.id, history, ctx)
     if (scripted) sent = scripted
     if (aborted) throw new Error('Stopped')
     if (scripted?.prefill && prefillSupported(kind, false)) {
@@ -211,17 +201,19 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     let r = await handle.done
     // Thinking used up the reply: once more without it (already Off: with more room, for servers that think anyway).
     if (!cleanOutput(r.text).trim() && (r.reasoning || ranOut(r)) && !aborted) {
-      handle = streamLlm(plan.effort === 'off' ? { ...request(), maxTokens: s.responseLength + 2048 } : request('off'), onOut, onReason)
+      handle = streamLlm(plan.effort === 'off' ? { ...request(), maxTokens: (request().maxTokens ?? s.responseLength) + 2048 } : request('off'), onOut, onReason)
       r = await handle.done
     }
     timer.finish()
     const raw = applyPrefill(prefill, r.text)
-    // The living world's tidy pass takes out what slipped in (a closing "What do you do?", options, leaked notes) —
-    // not from an aside, nor where scripts shape the reply (a prefill, an Output hook).
-    const cleaned = cleanOutput(raw, { raw: s.rawOutput })
-    const text = opts.aside || prefill || hideBlock ? cleaned : tidyFor(adv, history, cleaned)
+    // The INFO box comes off the passage (it's kept beside it); the living world's tidy pass takes out what slipped
+    // into the passage (a closing "What do you do?", options, leaked notes) — not where scripts shape the reply (a
+    // prefill, an Output hook).
+    const { info, prose } = splitInfo(cleanOutput(raw, { raw: s.rawOutput }))
+    const text = prefill || hideBlock ? prose : tidyFor(adv, history, prose)
+    if (!text && info) throw new Error('The model wrote only the INFO box. Try Retry, or raise the response length.')
     if (!text) throw new Error('The model returned an empty reply. Try Retry, raise the response length, or lower the thinking.')
-    return { text, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
+    return { text, info: info || undefined, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
   }, stopper.signal)
   return {
     done,

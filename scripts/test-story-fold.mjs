@@ -19,7 +19,7 @@ await build({
   logLevel: 'error',
   plugins: [{ name: 'shared', setup: (b) => b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(root, 'src/shared', a.path.slice(8)) + '.ts' })) }]
 })
-await build({ entryPoints: [join(root, 'src/shared/story-game.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'g.mjs'), logLevel: 'error' })
+await build({ entryPoints: [join(root, 'src/shared/story-text.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'g.mjs'), logLevel: 'error' })
 const F = await import(pathToFileURL(join(dir, 'f.mjs')).href)
 const { textSig } = await import(pathToFileURL(join(dir, 'g.mjs')).href)
 rmSync(dir, { recursive: true, force: true })

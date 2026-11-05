@@ -2,6 +2,7 @@
 // Auto-Cards) played through the real runtime, sandbox and turn plumbing with
 // a mocked story model. Run by `node scripts/test-story-scripts.mjs`, which
 // stubs the store, toasts and model transport. Not imported by the app.
+import { INFO_ROOM } from '@shared/story-text'
 import { nanoid } from 'nanoid'
 import type { LlmRequest } from '@shared/ipc'
 import type { ActionType, Adventure, LlmKind, LlmModelInfo, StoryAction, StoryCard, StoryScript } from '@shared/types'
@@ -262,7 +263,7 @@ async function innerSelfThinking(t: Ctx): Promise<void> {
   const model = innerSelfModel(THOUGHTS)
   const r0 = await playTurn(plain.id, 'do', 'shake the rain off your coat', model)
   t.check(r0.sent?.effort === 'medium' && r0.sent.messages[r0.sent.messages.length - 1]?.role === 'user', `A plain turn thinks at the story's level (${r0.sent?.effort})`)
-  t.check(r0.sent?.maxTokens === 250 && r0.sent.replyTokens === 250 && r0.sent.contextAuto === false, 'The reply cap is the passage length (main adds the thinking on top) and the context stays the story’s')
+  t.check(r0.sent?.maxTokens === 250 + INFO_ROOM && r0.sent.replyTokens === 250 + INFO_ROOM && r0.sent.contextAuto === false, 'The reply cap is the passage length + the INFO box’s room (main adds the thinking on top) and the context stays the story’s')
   const a0 = await makeAdventure([INNER], { settings })
   await playTurn(a0.id, 'do', 'shake the rain off your coat', model)
   await alwaysThink(a0.id)

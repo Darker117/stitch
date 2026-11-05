@@ -43,7 +43,7 @@ import { completeJson, storyModel } from './llm'
 import { helperEffort } from './thinking'
 import { isAiAction } from './text'
 import { isLocationCard, makeLocationSheet, missingViews, resumeLocationSheets } from './location-sheets'
-import { textSig } from '@shared/story-game'
+import { textSig } from '@shared/story-text'
 
 /** Someone the scene director sees in a shot. */
 export interface StoryPerson {

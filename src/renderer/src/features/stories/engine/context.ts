@@ -14,7 +14,6 @@
 // and may rewrite it; `fromAidContext` turns their text back into model input.
 import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard, StoryMemory } from '@shared/types'
 import { memoryContext, recallLine, type MemoryBank, type RecallItem } from '@shared/hindsight'
-import { gameContext, NO_INFO_PANEL, type GameMoment } from '@shared/story-game'
 import { fillUser } from '@shared/tavern'
 import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
@@ -42,14 +41,10 @@ export interface ContextInput {
   frontMemory?: string
   /** Tokens of the context kept free for the model's thinking (`engine/thinking.ts`; at most half of what's left). */
   reserve?: number
-  /** The story's game as it stands (`@shared/story-game`): its state, the numbers' levels and the events go to the narrator. */
-  game?: GameMoment
-  /** A slash command this turn runs: its instruction takes the place of the continue cue. */
-  command?: string
   /** The living world's private notes for this passage (`engine/direction.ts directionFor`): last, where the model reads them last. */
   direction?: string
-  /** The story's info panel is off (`AdventureSettings.infoPanel`): the narrator writes only the story, no status box. */
-  noInfoPanel?: boolean
+  /** The INFO box (`@shared/story-text infoNote` / `NO_INFO`): the very last thing, so the reply opens with the box. */
+  info?: string
 }
 
 export interface ContextMessage {
@@ -76,7 +71,7 @@ export interface ContextResult {
   /** Writing guide + AI instructions + POV + safety: the system prompt without story sections. */
   instructions: string
   /** The pieces that made it in, for the AI Dungeon rendering (`memory` = the story's memory as the narrator reads it). */
-  parts: { plotEssentials: string; player: string; cast: string; summary: string; memory: string; authorsNote: string; frontMemory: string; history: StoryAction[]; game?: string; direction?: string }
+  parts: { plotEssentials: string; player: string; cast: string; summary: string; memory: string; authorsNote: string; frontMemory: string; history: StoryAction[]; direction?: string; info?: string }
 }
 
 export const CONTINUE_CUE = '[Continue the story from exactly where it left off.]'
@@ -237,24 +232,19 @@ export function buildContext(input: ContextInput): ContextResult {
   const cast = castRoster(input.cards)
   core += section('Cast', cast && `${CAST_NOTE}\n${cast}`)
   core += section('Story so far', plot.storySummary)
-  // The story's game: where things stand, what its numbers' levels say, the events coming up or due.
-  const gameText = input.game ? gameContext(input.game).map((s) => section(s.title, s.body)).join('') : ''
-  core += gameText
 
   // ── History candidates ────────────────────────────────────────────────────
-  const story = input.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.type !== 'see' && (a.text.trim() || a.command))
+  const story = input.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.type !== 'see' && a.text.trim())
   const lastAi = story.length > 0 && isAiAction(story[story.length - 1].a)
   const authors = plot.authorsNote.trim() ? `[Author's note: ${plot.authorsNote.trim()}]` : ''
   const front = input.frontMemory?.trim() ?? ''
   const direction = input.direction?.trim() ?? ''
-  // On the player's turn (not a slash command): the length and, by default, to open on their turn played out.
+  // On the player's turn: the length and, by default, to open on their turn played out.
   const turn = story.length > 0 ? story[story.length - 1].a : undefined
-  const ask = !input.command?.trim() && turn && isPlayerAction(turn) ? turnCue(plot, settings.responseLength, player.name, turn.text) : null
-  const noBox = input.noInfoPanel ? NO_INFO_PANEL : ''
-  const extras = [ask, authors, front, noBox, direction].filter(Boolean).join('\n')
-  // A slash command's instruction stands where the continue cue would (and after the player's own line).
-  const cue = input.command?.trim() || CONTINUE_CUE
-  const tail = lastAi ? `${cue}${extras ? `\n${extras}` : ''}` : input.command?.trim() ? `\n\n${[cue, extras].filter(Boolean).join('\n')}` : extras ? `\n\n${extras}` : ''
+  const ask = turn && isPlayerAction(turn) ? turnCue(plot, settings.responseLength, player.name, turn.text) : null
+  const info = input.info?.trim() ?? ''
+  const extras = [ask, authors, front, direction, info].filter(Boolean).join('\n')
+  const tail = lastAi ? `${CONTINUE_CUE}${extras ? `\n${extras}` : ''}` : extras ? `\n\n${extras}` : ''
 
   // ── Triggered cards & memories ────────────────────────────────────────────
   const recent = story
@@ -393,8 +383,8 @@ export function buildContext(input: ContextInput): ContextResult {
       authorsNote: fillUser(plot.authorsNote.trim(), who),
       frontMemory: front,
       history: chosen.map(({ a }) => a),
-      game: gameText.trim(),
-      direction: fillUser(direction, who)
+      direction: fillUser(direction, who),
+      info
     }
   }
 }
@@ -435,7 +425,6 @@ export function aidContext(res: ContextResult): AidContext {
   const lore = res.included.map((c) => c.entry.trim()).filter(Boolean)
   if (lore.length) blocks.push(`World Lore:\n${lore.join('\n\n')}`)
   if (p.summary) blocks.push(`Story Summary:\n${p.summary}`)
-  if (p.game) blocks.push(p.game.replace(/^## (.+)$/gm, '$1:'))
   if (p.memory) blocks.push(`Story Memory:\n${p.memory.replace(/^## (.+)$/gm, '$1:')}`)
   if (res.memoriesUsed.length) blocks.push(`Memories:\n${res.memoriesUsed.map((m) => m.text.trim()).join('\n')}`)
   const acts = p.history.map((a, i) => aidActionText(a, i === 0))
@@ -444,6 +433,8 @@ export function aidContext(res: ContextResult): AidContext {
   if (p.frontMemory) story = `${story.replace(/\s+$/, '')}\n${p.frontMemory}`
   // The living world's notes stay at the very end, where the narrator reads them last.
   if (p.direction) story = `${story.replace(/\s+$/, '')}\n${p.direction}`
+  // The INFO box's note after it: the reply opens with the box.
+  if (p.info) story = `${story.replace(/\s+$/, '')}\n${p.info}`
   const recent = `Recent Story:\n${story.replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n')}`
   const header = blocks.join('\n\n')
   return {

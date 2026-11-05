@@ -259,7 +259,8 @@ console.log('the narrator’s instructions')
   check('second person: “the player’s turn”', /playing out the player's turn/.test(last(t.emptyPlot())))
   check('Play out my turn off: only the length', /\[Write the next passage: about 450 words \(a few paragraphs\)\.\]$/.test(last({ ...third, playOut: false })))
   check('no ask with the guide off', !/Write the next passage/.test(last({ ...third, writingGuide: false })))
-  check('no ask on Continue or a slash command', !/Write the next passage/.test(last(third, turn.slice(0, 1))) && !/Write the next passage/.test(last(third, turn, { command: '[Skip ahead.]' })))
+  check('no ask on Continue', !/Write the next passage/.test(last(third, turn.slice(0, 1))))
+  check('the INFO box’s note comes last, after the living world’s', last(third, turn, { direction: '[Private notes]', info: '[INFO box: …]' }).endsWith('[Private notes]\n[INFO box: …]'))
   check('no ask on the opening', !/Write the next passage/.test(last(third, [])))
 }
 
