@@ -4,7 +4,7 @@
 // LM Studio · 16k context"). `ModelSettings` and `ContextSettings` are generic
 // (chat can use them); `StoryModelSettings` is the play panel's AI models block,
 // whose thinking lives in its own section (`StoryThinking.tsx`).
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Brain, ChevronDown, Dices, SlidersHorizontal, Users } from 'lucide-react'
 import {
@@ -40,6 +40,8 @@ import { cn } from '@/lib/utils'
 import { useCollection } from '@/stores/db'
 import { DEFAULT_CONTEXT, DEFAULT_RESPONSE, defaultSettings } from '../engine/defaults'
 import { narratorThink } from '../engine/thinking'
+import { gameOf, infoPanelShowing } from '../engine/game'
+import { InfoPanelSwitch } from './GameCards'
 import { Accordion } from './bits'
 import { ModelChooser } from './ModelChooser'
 import { StoryThinkingSettings } from './StoryThinking'
@@ -565,6 +567,28 @@ const REQUIRED: LlmParamKey[] = ['temperature', 'topP', 'topK']
 const STORY_DEFAULTS: Partial<Record<LlmParamKey, number>> = { temperature: STORY.temperature, topP: STORY.topP, topK: STORY.topK }
 
 /** Play panel → Gameplay → AI models: story generator, memory system and model settings. */
+/**
+ * The info panel's switch: the box under each passage with where things stand (the story game's), or the status box the
+ * story's own instructions ask for. Off = neither shows and the narrator writes only the story.
+ */
+export function InfoPanelRow({ adv, set }: { adv: Adventure; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
+  const panel = useContext(InfoPanelSwitch)
+  const on = infoPanelShowing(adv)
+  const game = gameOf(adv)
+  return (
+    <SwitchRow
+      label="Info panel"
+      help={
+        on || !game
+          ? 'A box under each passage with where things stand — the date, the place, your health, what you carry, who you know — kept up to date by Stitch after every passage. Off: no box, and the narrator writes only the story (no status blocks, even where this story’s instructions ask for one).'
+          : 'A box under each passage with where things stand, kept up to date by Stitch after every passage. While it’s off the story’s game still runs (events, endings) — you just don’t see the box.'
+      }
+      checked={on}
+      onChange={(v) => (panel ? panel(v) : set({ infoPanel: v }))}
+    />
+  )
+}
+
 export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventure; set: (p: Partial<AdventureSettings>) => void; model?: LlmChoice; onModel: (c: LlmChoice) => void }): React.JSX.Element {
   const s = adv.settings
   const [changing, setChanging] = useState(false)
@@ -636,6 +660,7 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
           checked={s.suggestReplies ?? s.livingWorld !== false}
           onChange={(v) => set({ suggestReplies: v })}
         />
+        <InfoPanelRow adv={adv} set={set} />
       </Accordion>
 
       <Accordion title="Model settings" icon={<SlidersHorizontal />} aside={kind ? <Badge>{LLM_KIND_LABEL[kind]}</Badge> : undefined}>

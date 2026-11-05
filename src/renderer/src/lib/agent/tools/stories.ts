@@ -22,6 +22,7 @@ import { generateCover } from '@/features/stories/engine/cover'
 import { characterFor } from '@/features/stories/engine/director'
 import { CARD_TYPES, LIMITS, newCard } from '@/features/stories/engine/defaults'
 import { storyModel } from '@/features/stories/engine/llm'
+import { infoPanelShowing } from '@/features/stories/engine/game'
 import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
 import { clipRecipe, clipsRunnable } from '@/lib/characters'
 import { findPrompts, promptLabel } from '@/features/stories/engine/placeholders'
@@ -215,6 +216,8 @@ const getStory: AppTool = {
         auto: { see: a.settings.autoSee, animate: !!a.settings.autoAnimate, narrate: a.settings.autoNarrate },
         // The living world (default on) and what it read of the latest passage.
         livingWorld: a.settings.livingWorld !== false ? { on: true, others: latestDirection(a) } : { on: false },
+        // The INFO box under passages (update_story settings.info_panel).
+        infoPanel: infoPanelShowing(a),
         recent: n ? a.actions.slice(-n).map((x) => turnLine(x, ctx.voice ? 400 : 900)) : undefined
       },
       { assets: a.coverAssetId ? [a.coverAssetId] : undefined }

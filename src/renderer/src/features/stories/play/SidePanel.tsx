@@ -56,7 +56,7 @@ import { StorySkillsPanel } from '@/features/skills/StorySkills'
 import type { StoryChange } from '../hooks'
 import { TEXT_STYLES, THEMES, type ThemeDef } from '../themes'
 import { Accordion } from './bits'
-import { StoryModelSettings } from './ModelSettings'
+import { InfoPanelRow, StoryModelSettings } from './ModelSettings'
 import { MemoryPanel } from './MemoryPanel'
 import { PlayerChoice } from './PlayerChoice'
 import { InstallMissingButton } from '../../models/install'
@@ -125,17 +125,23 @@ function AdventureTab({
           )}
           {sub === 'scripts' && <AdventureScripts adv={adv} scenario={scenario} change={change} />}
           {sub === 'game' && (
-            <GameEditor
-              game={adv.game}
-              adv={adv}
-              info={info}
-              onChange={(game) => {
-                const had = !!gameOf(adv)
-                change({ game })
-                // A game just switched on reads the latest passage, so the box shows from now on.
-                if (!had && gameOf({ game })) setTimeout(() => void flush?.().then(() => trackLatest({ ...adv, game })), 0)
-              }}
-            />
+            <div className="flex flex-col gap-3">
+              {/* Whether the box shows at all (Storytelling has the same switch). */}
+              <div className="rounded-2xl border border-line p-3.5">
+                <InfoPanelRow adv={adv} set={(p) => change((cur) => ({ settings: { ...cur.settings, ...p } }))} />
+              </div>
+              <GameEditor
+                game={adv.game}
+                adv={adv}
+                info={info}
+                onChange={(game) => {
+                  const had = !!gameOf(adv)
+                  change({ game })
+                  // A game just switched on reads the latest passage, so the box shows from now on.
+                  if (!had && gameOf({ game })) setTimeout(() => void flush?.().then(() => trackLatest({ ...adv, game })), 0)
+                }}
+              />
+            </div>
           )}
           {sub === 'cards' && (
             <div className="flex flex-col gap-5">

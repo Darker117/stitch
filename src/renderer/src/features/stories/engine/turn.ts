@@ -23,7 +23,7 @@ import type { MemoryBank } from '@shared/hindsight'
 import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
 import { textSig } from '@shared/story-game'
 import { foldPieces, foldSig, summaryStale } from './fold'
-import { gameOf, momentFor, untilTracked } from './game'
+import { gameOf, infoPanelOn, momentFor, narratorHistory, untilTracked } from './game'
 import { directionFor, livingWorld, tidyFor, untilDirected } from './direction'
 
 export interface TurnResult {
@@ -71,7 +71,8 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     // The story's memory bank (as the store has it, unless the turn fetched it with the moment's embedding).
     bank: recalled.bank ?? db.get('storyMemory', adv.id),
     bankVector: recalled.vector,
-    actions: history,
+    // While the info panel is off, earlier passages' status boxes aren't read back (the model would copy them).
+    actions: narratorHistory(adv, history),
     settings: adv.settings,
     player: adv.player,
     modelWindow: contextWindow(choice),
@@ -82,7 +83,8 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     game: momentFor(adv, history),
     command: opts.command,
     // The living world: what the others want and will do, scene-first, the story's own rules (not for an aside).
-    direction: opts.aside ? undefined : directionFor(adv, history)
+    direction: opts.aside ? undefined : directionFor(adv, history),
+    noInfoPanel: !infoPanelOn(adv)
   })
 }
 

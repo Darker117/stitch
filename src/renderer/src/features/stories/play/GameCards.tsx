@@ -2,11 +2,12 @@
 // numbers with their level and change, flags, lists, events), the ending card when a passage reaches an ending,
 // slash commands answered out of the story (asides), and fenced blocks a story's own instructions ask for, drawn as
 // cards like the box.
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, ChevronDown, Copy, Crown, RefreshCw, Slash, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, Copy, Crown, EyeOff, RefreshCw, Slash, Trash2 } from 'lucide-react'
 import type { Adventure, StoryAction } from '@shared/types'
-import { boxText, EVENT_STATE_LABEL, eventsNow, formatValue, levelOf, shown, valuesOf, type StoryAside, type StoryGame, type TrackedEvent, type VarChange } from '@shared/story-game'
+import { boxText, EVENT_STATE_LABEL, eventsNow, formatValue, levelOf, shown, valuesOf, withoutStatusBoxes, type StoryAside, type StoryGame, type TrackedEvent, type VarChange } from '@shared/story-game'
+import { useToasts } from '@/stores/toast'
 import { Tooltip } from '@/components/ui/overlay'
 import { NsfwVeil, useAssetNsfw } from '@/components/nsfw'
 import { fileUrl } from '@/lib/api'
@@ -14,7 +15,7 @@ import { useDoc } from '@/stores/db'
 import { Loader } from '@/components/ui/loader'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
-import { gameOf, rewriteEpilogue, trackPassage, useGameTrack } from '../engine/game'
+import { gameOf, infoPanelOn, rewriteEpilogue, trackPassage, useGameTrack } from '../engine/game'
 import type { AsideStream } from './usePlay'
 
 function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }): React.JSX.Element {
@@ -151,6 +152,15 @@ export function GameBox({ adv, action, turn, latest }: { adv: Adventure; action:
   if (!game || !game.vars.some(shown) && !game.events.length && game.storyEvents === false) return null
   const state = action.state
   if (!state && !busy) return null
+  // The info panel off: the game runs on unseen — only an ending reached still shows.
+  if (!infoPanelOn(adv)) {
+    if (!state?.ending) return null
+    return (
+      <div className="mt-3 font-sans" data-game-ending>
+        <EndingCard adv={adv} game={game} endingId={state.ending.id} epilogue={state.ending.epilogue} />
+      </div>
+    )
+  }
   const expanded = open ?? latest
   const title = game.title?.trim() || 'Info'
   if (!state) {
@@ -182,6 +192,7 @@ export function GameBox({ adv, action, turn, latest }: { adv: Adventure; action:
           {!expanded && head.length > 0 && <span className="min-w-0 truncate text-[11.5px] text-fg-3">· {head.join(' · ')}</span>}
         </button>
         <CopyButton text={boxText(game, values, turn)} label="Copy the box" />
+        <HidePanelButton />
         {latest && (
           <Tooltip content="Read this passage again">
             <button aria-label="Update the game from this passage" onClick={() => void trackPassage(adv.id, action.id, { force: true })} disabled={busy} className="grid size-6 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg disabled:opacity-40">
@@ -340,29 +351,64 @@ export function AsideCard({ aside, live, onRemove, onRetry }: { aside: StoryAsid
   )
 }
 
-/** A passage's text with its fenced blocks (a status box its own instructions ask for) drawn as cards. */
-export function PassageText({ text, className }: { text: string; className?: string }): React.JSX.Element {
+/**
+ * Switches the story's info panel (the play screen provides it, through its own pending edits): the box's and a status
+ * box's Hide button. Unset = no button (a preview, the scenario editor).
+ */
+export const InfoPanelSwitch = createContext<((on: boolean) => void) | null>(null)
+
+/** The info panel's Hide button: off for this story, with the way back named and Undo. */
+function HidePanelButton(): React.JSX.Element | null {
+  const set = useContext(InfoPanelSwitch)
+  if (!set) return null
+  return (
+    <Tooltip content="Hide the info panel in this story">
+      <button
+        aria-label="Hide the info panel"
+        onClick={(e) => {
+          e.stopPropagation()
+          set(false)
+          useToasts.getState().push({ title: 'Info panel hidden', body: 'The narrator writes only the story now. Turn it back on in Settings → Gameplay → Storytelling.', action: { label: 'Undo', run: () => set(true) }, ms: 6000 })
+        }}
+        className="grid size-6 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg"
+      >
+        <EyeOff className="size-3.5" />
+      </button>
+    </Tooltip>
+  )
+}
+
+/**
+ * A passage's text with its fenced blocks (a status box its own instructions ask for) drawn as cards — one still being
+ * written too. `boxes` false = the info panel is off: they're left out.
+ */
+export function PassageText({ text, className, boxes = true }: { text: string; className?: string; boxes?: boolean }): React.JSX.Element {
   if (!text.includes('```')) return <span className={className}>{text}</span>
+  // A fence just starting (no line break after its label yet) isn't shown as text in the meantime.
+  const t = text.replace(/```[^\n`]*$/, '')
+  if (!boxes) return <span className={className}>{withoutStatusBoxes(t)}</span>
   const parts: React.ReactNode[] = []
-  const re = /```([^\n`]*)\n([\s\S]*?)\n?```/g
+  const re = /```([^\n`]*)\n([\s\S]*?)(?:\n?```|$)/g
   let at = 0
   let m: RegExpExecArray | null
   let k = 0
-  while ((m = re.exec(text))) {
-    if (m.index > at) parts.push(<span key={k++}>{text.slice(at, m.index).replace(/\n+$/, '')}</span>)
+  while ((m = re.exec(t))) {
+    if (!m[0]) break
+    if (m.index > at) parts.push(<span key={k++}>{t.slice(at, m.index).replace(/\n+$/, '')}</span>)
     const label = m[1].trim() || 'Info'
     const body = m[2].replace(/\s+$/, '')
     parts.push(
-      <span key={k++} className="my-2.5 block overflow-hidden rounded-2xl border border-line bg-[color-mix(in_oklab,var(--fg)_3.5%,transparent)] font-sans not-italic">
-        <span className="flex items-center gap-2 px-3.5 pt-2">
+      <span key={k++} className="my-2.5 block overflow-hidden rounded-2xl border border-line bg-[color-mix(in_oklab,var(--fg)_3.5%,transparent)] font-sans not-italic" data-status-box>
+        <span className="flex items-center gap-1 px-3.5 pt-2">
           <span className="flex-1 text-[10.5px] font-bold tracking-[0.12em] text-accent uppercase">{label}</span>
           <CopyButton text={body} />
+          <HidePanelButton />
         </span>
         <span className="block px-3.5 pt-1 pb-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{body}</span>
       </span>
     )
     at = m.index + m[0].length
   }
-  if (at < text.length) parts.push(<span key={k++}>{text.slice(at).replace(/^\n+/, '')}</span>)
+  if (at < t.length) parts.push(<span key={k++}>{t.slice(at).replace(/^\n+/, '')}</span>)
   return <span className={className}>{parts}</span>
 }

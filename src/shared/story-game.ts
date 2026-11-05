@@ -988,3 +988,43 @@ export function worldPreset(newId: () => string = randomId): StoryVar[] {
     { id: newId(), name: 'Weather', kind: 'text', hint: 'Weather and temperature where the player is' }
   ]
 }
+
+/**
+ * The info panel's starter box (a story with nothing to show when its info panel is switched on): the world, then the
+ * player's condition, what they carry and who they know — what an OOC-style INFO panel shows. "Set it up with AI" adds
+ * the story's own (an alias, powers, a rank…).
+ */
+export function infoPreset(newId: () => string = randomId): StoryVar[] {
+  return [
+    ...worldPreset(newId),
+    { id: newId(), name: 'Health', kind: 'text', hint: 'The player’s condition in a few words: injuries, tiredness, anything affecting them' },
+    { id: newId(), name: 'Inventory', kind: 'list', show: true, hint: 'What the player carries or owns that matters to the story' },
+    {
+      id: newId(),
+      name: 'Relationships',
+      kind: 'list',
+      show: true,
+      hint: 'Each person the player knows, one item each with how they stand: "Mira — wary ally". When that changes, remove the name and add the new item'
+    }
+  ]
+}
+
+/** Fenced blocks (``` … ```, one still open at the end too): the status boxes a story's own instructions ask for. */
+const BOX_FENCE = /```[^\n`]*\n[\s\S]*?(?:\n?```|$)/g
+
+/** Does this passage carry a status box (a fenced block)? */
+export function hasStatusBox(text: string): boolean {
+  return /```[^\n`]*\n/.test(text)
+}
+
+/** The passage without its status boxes (the info panel off: never shown, never read back to the narrator). */
+export function withoutStatusBoxes(text: string): string {
+  if (!text.includes('```')) return text
+  return text
+    .replace(BOX_FENCE, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** For the narrator while the info panel is off: write only the story, whatever its own instructions say about a box. */
+export const NO_INFO_PANEL = '[No info panel: write only the story — no status box, stat block, INFO panel or code block, even where the instructions above ask for one.]'

@@ -658,6 +658,33 @@ async function main() {
       check('typing / opens the commands', /\/recap/.test(menu) && /\/timeskip/.test(menu) && /Out of the story/i.test(menu), menu.slice(0, 200))
       if (shots) await shot('slash-menu')
       await run(`document.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true`)
+      // The info panel: the box's Hide switches it off for the story (an ending reached still shows), the narrator is
+      // told to write only the story and older status boxes aren't read back; on again, both show.
+      const advRef = JSON.stringify(adventure)
+      await run(`window.__stores.db.update('adventures', ${advRef}, (cur) => ({ ...cur, actions: cur.actions.map((x) => (x.type === 'start' ? { ...x, text: x.text + '\\n\\n\\u0060\\u0060\\u0060STATUS\\nMood: calm\\n\\u0060\\u0060\\u0060' } : x)) })); return true`)
+      await until(`return !!document.querySelector('[data-status-box]')`, 'a status box the narrator wrote, as a card', 10_000)
+      await run(`[...document.querySelectorAll('[data-game-box] button')].find((b) => b.getAttribute('aria-label') === 'Hide the info panel')?.click(); return true`)
+      await until(`return window.__stores.db.get('adventures', ${advRef})?.settings?.infoPanel === false && !document.querySelector('[data-game-box]') && !document.querySelector('[data-status-box]')`, 'the info panel hidden', 10_000)
+      check('Hide on the box hides the info panel and the status boxes', true)
+      check('…an ending reached still shows', await run(`return !!document.querySelector('[data-game-ending]')`))
+      const hiddenInfo = await tool('get_story', { story: adventure })
+      check('get_story says the info panel is off', hiddenInfo.infoPanel === false, String(hiddenInfo.infoPanel))
+      const before3 = llmRequests.length
+      await tool('story_turn', { adventure, mode: 'continue' })
+      const quiet = llmRequests.slice(before3).find((r) => /## Game state/.test(r.full) && !/You keep the game state/.test(r.full))
+      check('the narrator is told to write only the story', !!quiet && /No info panel: write only the story/.test(quiet.last), quiet?.last.slice(-300))
+      check('…and isn’t given the old status box to copy', !!quiet && !/Mood: calm/.test(quiet.full + quiet.last))
+      await tool('update_story', { story: adventure, settings: { info_panel: true } })
+      await until(`return !!document.querySelector('[data-game-box]') && !!document.querySelector('[data-status-box]')`, 'the info panel back', 15_000)
+      check('on again: the box and the status boxes are back', true)
+      // A story with no box: switching the info panel on gives it the starter one.
+      const plain = await tool('create_story', { title: 'E2E no box', description: 'No game here.', opening: 'A quiet room. Rain on the window.', confirm: true })
+      const plainAdv = await tool('start_story', { scenario: plain.id ?? plain.scenario?.id ?? plain.scenario_id, play_as: 'yourself', begin: false, confirm: true })
+      const plainId = plainAdv.id ?? plainAdv.adventure?.id ?? plainAdv.adventure_id
+      check('a story without a box reads as off', (await tool('get_story', { story: plainId })).infoPanel === false)
+      await tool('update_story', { story: plainId, settings: { info_panel: true } })
+      const starter = await run(`return window.__stores.db.get('adventures', ${JSON.stringify(plainId)}).game?.vars?.map((v) => v.name).join(',')`)
+      check('switched on, it gets the starter box', starter === 'Date,Time,Location,Weather,Health,Inventory,Relationships' && (await tool('get_story', { story: plainId })).infoPanel === true, starter)
       if (shots) {
         // The ending card, the side panel's Game section (Now + the editor), the scenario editor's Game tab.
         await run(`document.querySelector('[data-game-box] .font-serif')?.closest('[data-game-box]')?.scrollIntoView({ block: 'center' }); const c = [...document.querySelectorAll('[data-game-box]')].find((b) => /Ending reached/.test(b.innerText)); c?.scrollIntoView({ block: 'start' }); return true`)

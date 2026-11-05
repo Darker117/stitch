@@ -14,7 +14,7 @@
 // and may rewrite it; `fromAidContext` turns their text back into model input.
 import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard, StoryMemory } from '@shared/types'
 import { memoryContext, recallLine, type MemoryBank, type RecallItem } from '@shared/hindsight'
-import { gameContext, type GameMoment } from '@shared/story-game'
+import { gameContext, NO_INFO_PANEL, type GameMoment } from '@shared/story-game'
 import { fillUser } from '@shared/tavern'
 import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
@@ -48,6 +48,8 @@ export interface ContextInput {
   command?: string
   /** The living world's private notes for this passage (`engine/direction.ts directionFor`): last, where the model reads them last. */
   direction?: string
+  /** The story's info panel is off (`AdventureSettings.infoPanel`): the narrator writes only the story, no status box. */
+  noInfoPanel?: boolean
 }
 
 export interface ContextMessage {
@@ -248,7 +250,8 @@ export function buildContext(input: ContextInput): ContextResult {
   // On the player's turn (not a slash command): the length and, by default, to open on their turn played out.
   const turn = story.length > 0 ? story[story.length - 1].a : undefined
   const ask = !input.command?.trim() && turn && isPlayerAction(turn) ? turnCue(plot, settings.responseLength, player.name, turn.text) : null
-  const extras = [ask, authors, front, direction].filter(Boolean).join('\n')
+  const noBox = input.noInfoPanel ? NO_INFO_PANEL : ''
+  const extras = [ask, authors, front, noBox, direction].filter(Boolean).join('\n')
   // A slash command's instruction stands where the continue cue would (and after the player's own line).
   const cue = input.command?.trim() || CONTINUE_CUE
   const tail = lastAi ? `${cue}${extras ? `\n${extras}` : ''}` : input.command?.trim() ? `\n\n${[cue, extras].filter(Boolean).join('\n')}` : extras ? `\n\n${extras}` : ''

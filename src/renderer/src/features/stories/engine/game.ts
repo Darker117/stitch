@@ -12,18 +12,23 @@ import {
   endingsDue,
   epiloguePrompt,
   gameOn,
+  hasStatusBox,
+  infoPreset,
   judgedEndings,
   readSetup,
   readTracker,
   SETUP_SCHEMA,
   SETUP_SYSTEM,
   settleEnding,
+  showsBox,
+  shown,
   stateBefore,
   textSig,
   topNumbers,
   trackerRequest,
   turnAt,
   valuesOf,
+  withoutStatusBoxes,
   type GameMoment,
   type ReachedEnding,
   type StoryAside,
@@ -44,6 +49,57 @@ import { helperEffort } from './thinking'
 /** The adventure's game while it's switched on. */
 export function gameOf(adv: Pick<Adventure, 'game'> | undefined): StoryGame | undefined {
   return gameOn(adv?.game) ? adv!.game : undefined
+}
+
+// ─── The info panel ──────────────────────────────────────────────────────────
+
+/** The info panel isn't switched off for this story (`AdventureSettings.infoPanel`, unset = on). */
+export function infoPanelOn(adv: Pick<Adventure, 'settings'> | undefined): boolean {
+  return adv?.settings.infoPanel !== false
+}
+
+/** The narrator wrote status boxes lately (a story whose own instructions ask for one). */
+function writesBoxes(adv: Pick<Adventure, 'actions'>): boolean {
+  let seen = 0
+  for (let i = adv.actions.length - 1; i >= 0 && seen < 6; i--) {
+    const a = adv.actions[i]
+    if (!isAiAction(a) || !a.text.trim()) continue
+    seen++
+    if (hasStatusBox(a.text)) return true
+  }
+  return false
+}
+
+/** What the switch reads: on while it isn't switched off and there's a panel to show (the game's box, the story's own). */
+export function infoPanelShowing(adv: Pick<Adventure, 'settings' | 'game' | 'actions'>): boolean {
+  return infoPanelOn(adv) && (showsBox(gameOf(adv)) || writesBoxes(adv))
+}
+
+/**
+ * The change that switches the info panel on or off. On for a story with nothing to show: a game whose box was only
+ * switched off comes back on, else the story gets the starter box (`infoPreset`, names it already keeps skipped).
+ */
+export function infoPanelPatch(cur: Adventure, on: boolean): Pick<Adventure, 'settings'> & Partial<Pick<Adventure, 'game'>> {
+  const settings = { ...cur.settings, infoPanel: on }
+  if (!on || showsBox(gameOf(cur)) || writesBoxes(cur)) return { settings }
+  const g = cur.game ?? emptyGame()
+  if (g.vars.some(shown)) return { settings, game: { ...g, enabled: true } }
+  const have = new Set(g.vars.map((v) => v.name.trim().toLowerCase()))
+  const add = infoPreset(() => nanoid(8)).filter((v) => !have.has(v.name.toLowerCase()))
+  return { settings, game: { ...g, enabled: true, vars: [...add, ...g.vars] } }
+}
+
+/** Switch the info panel (the box's own Hide, app tools): written at once; a box just set up reads the latest passage. */
+export async function setInfoPanel(advId: ID, on: boolean): Promise<void> {
+  await db.update('adventures', advId, (cur) => ({ ...cur, ...infoPanelPatch(cur, on) }))
+  const adv = db.get('adventures', advId)
+  if (on && adv) trackLatest(adv)
+}
+
+/** The passages as the narrator reads them: without their status boxes while the info panel is off. */
+export function narratorHistory(adv: Pick<Adventure, 'settings'>, history: StoryAction[]): StoryAction[] {
+  if (infoPanelOn(adv)) return history
+  return history.map((a) => (isAiAction(a) && hasStatusBox(a.text) ? { ...a, text: withoutStatusBoxes(a.text) } : a))
 }
 
 /** What the narrator gets of the game for the passage after `history`. */

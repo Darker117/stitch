@@ -1385,6 +1385,13 @@ export interface AdventureSettings {
    * their own per passage.
    */
   suggestReplies?: boolean
+  /**
+   * The info panel (unset = on): the story game's box under each passage and the status boxes a story's own
+   * instructions ask the narrator for (fenced blocks). Off = neither shows, the narrator is told to write only the story
+   * and older boxes are left out of what it reads; the game itself (state, events, endings) keeps running. Switched on
+   * for a story with nothing to show, it gets a starter box (`@shared/story-game infoPreset`).
+   */
+  infoPanel?: boolean
 }
 
 /** The story's helper calls to the story model, each with its own thinking level. */

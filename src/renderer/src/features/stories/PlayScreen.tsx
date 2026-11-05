@@ -24,7 +24,7 @@ import { settingsForModel } from './engine/defaults'
 import type { StartPlayer } from './engine/player'
 import { addToCast } from './engine/cast'
 import { storyModel } from './engine/llm'
-import { useStoryCommands } from './engine/game'
+import { infoPanelPatch, trackLatest, useStoryCommands } from './engine/game'
 import { repliesFor } from './engine/direction'
 import { buildTimeline } from './engine/media'
 import { useAutosave } from './hooks'
@@ -36,6 +36,7 @@ import { LoadingScreen } from './play/LoadingScreen'
 import { SidePanel } from './play/SidePanel'
 import { StartFlow } from './play/StartFlow'
 import { StoryView } from './play/StoryView'
+import { InfoPanelSwitch } from './play/GameCards'
 import { TopBar } from './play/TopBar'
 import { useBarAutoHide } from './play/useBarAutoHide'
 import { usePlay } from './play/usePlay'
@@ -102,6 +103,19 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
   const { value: adv, change, flush } = useAutosave('adventures', id)
   const scenario = useDoc('scenarios', adv?.scenarioId)
   const ctl = usePlay(id, flush)
+  // The info panel's switch (the box's Hide, Storytelling, the Game tab): through the screen's own pending edits; a box
+  // just set up reads the latest passage once it's written.
+  const setInfoPanel = useCallback(
+    (on: boolean) => {
+      change((cur) => infoPanelPatch(cur, on))
+      if (on && id)
+        void flush().then(() => {
+          const cur = db.get('adventures', id)
+          if (cur) trackLatest(cur)
+        })
+    },
+    [change, flush, id]
+  )
 
   const [minDelay, setMinDelay] = useState(true)
   const [panel, setPanel] = useState(false)
@@ -243,6 +257,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
 
   return (
     <ThemeCtx.Provider value={theme}>
+      <InfoPanelSwitch.Provider value={setInfoPanel}>
       <div className="absolute inset-0 overflow-hidden" style={{ ...vars, color: 'var(--st-text)', background: 'var(--st-bg)' }}>
         <StoryStyles />
         {/* Backdrop */}
@@ -381,6 +396,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
         )}
         <AssetLightbox assetId={lightbox} onClose={() => setLightbox(null)} />
       </div>
+      </InfoPanelSwitch.Provider>
     </ThemeCtx.Provider>
   )
 }

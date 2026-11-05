@@ -185,6 +185,17 @@ const box = G.boxText(game, G.valuesOf(game), 21)
 ok(/^TURN: 21 \| DATE: 05\/07\/2323 \| LOCATION: Apex Tower/.test(box) && /Trust \(Nina\): 40 \/ 100/.test(box), box.split('\n')[0])
 ok(G.gameOn(game) && !G.gameOn({ ...game, enabled: false }) && !G.gameOn(G.emptyGame()), 'a game runs only when on and set up')
 
+console.log('\nthe info panel')
+const info = G.infoPreset(id)
+ok(info.map((v) => v.name).join(',') === 'Date,Time,Location,Weather,Health,Inventory,Relationships', 'the starter box: the world, health, inventory, relationships')
+ok(info.every(G.shown) && G.showsBox({ ...G.emptyGame(), vars: info }), '…all of it in the box (the lists too)')
+ok(/remove the name/.test(info.find((v) => v.name === 'Relationships').hint), 'a relationship that changes is swapped, not doubled')
+const boxed = 'Morning light.\n\n```INFO\nTURN: 3 | DATE: 05/07/2323\nHealth: 100%\n```\n\nNyx heads downstairs.'
+ok(G.hasStatusBox(boxed) && !G.hasStatusBox('No box here.'), 'a status box is seen')
+ok(G.withoutStatusBoxes(boxed) === 'Morning light.\n\nNyx heads downstairs.', 'the passage without it: ' + JSON.stringify(G.withoutStatusBoxes(boxed)))
+ok(G.withoutStatusBoxes('He waits.\n\n```STATUS\nHealth: 9') === 'He waits.', 'one still being written is left out too')
+ok(/write only the story/.test(G.NO_INFO_PANEL) && /even where the instructions above ask for one/.test(G.NO_INFO_PANEL), 'the narrator is told, over the story’s own instructions')
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failed ? `\n${failed} FAILED` : '\nall passed')
 process.exit(failed ? 1 : 0)

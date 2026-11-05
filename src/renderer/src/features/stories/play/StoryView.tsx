@@ -17,7 +17,7 @@ import type { PlayController, Streaming } from './usePlay'
 import { useRecent } from '@/lib/recent'
 import type { StoryAside } from '@shared/story-game'
 import { AsideCard, GameBox, ScenePicture, PassageText } from './GameCards'
-import { useStoryCommands } from '../engine/game'
+import { infoPanelOn, useStoryCommands } from '../engine/game'
 
 function norm(text: string): string {
   return text.replace(/\n{3,}/g, '\n\n')
@@ -122,7 +122,7 @@ function Thinking({ reasoning, ms, live, open, forced }: { reasoning: string; ms
   )
 }
 
-function StreamingText({ s, animate, show }: { s: Streaming; animate: boolean; show: ThinkingChoice['show'] }): React.JSX.Element {
+function StreamingText({ s, animate, show, boxes }: { s: Streaming; animate: boolean; show: ThinkingChoice['show']; boxes: boolean }): React.JSX.Element {
   // Hidden thinking: the waiting dots until the passage starts.
   const thinking = show !== 'hidden' && !!s.reasoning
   if (!s.text && thinking) return <Thinking reasoning={s.reasoning} live open={show === 'open'} />
@@ -139,7 +139,10 @@ function StreamingText({ s, animate, show }: { s: Streaming; animate: boolean; s
     <>
       {thinking && <Thinking reasoning={s.reasoning} ms={s.thinkMs} live={false} open={show === 'open'} />}
       <span className="whitespace-pre-wrap">
-      {animate
+      {s.text.includes('```') ? (
+        // A status box being written: a card as it fills (or left out while the info panel is off).
+        <PassageText text={s.text} boxes={boxes} />
+      ) : animate
         ? s.chunks.map((c, i) => (
             <span key={i} className="st-token">
               {c}
@@ -278,11 +281,11 @@ const Passage = memo(function Passage({
         {thought && !live && show !== 'hidden' && (isLast || keep === 'all') && <Thinking reasoning={thought.text} ms={thought.ms} live={false} forced={thought.forced} />}
         <div className="cursor-text" onClick={() => !live && tap(() => setEditing(true))} style={{ color: 'var(--st-text)' }}>
           {live && streaming ? (
-            <StreamingText s={streaming} animate={animateText} show={show} />
+            <StreamingText s={streaming} animate={animateText} show={show} boxes={infoPanelOn(adv)} />
           ) : editing ? (
             <Editor text={a.text} onDone={done} className="whitespace-pre-wrap" />
           ) : (
-            <PassageText text={norm(a.text)} className={cn('whitespace-pre-wrap', fresh ? 'st-fresh-line' : 'st-stale-line')} />
+            <PassageText text={norm(a.text)} boxes={infoPanelOn(adv)} className={cn('whitespace-pre-wrap', fresh ? 'st-fresh-line' : 'st-stale-line')} />
           )}
         </div>
         {isLast && alts.length > 1 && !live && (
@@ -377,7 +380,7 @@ export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; c
       {newStream && s && (
         <motion.div key={s.targetId} layout="position" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }} className="my-3">
           <div className="-mx-4 rounded-2xl bg-[color-mix(in_oklab,var(--accent)_7%,transparent)] px-4 py-2 max-md:-mx-3 max-md:px-3 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_12%,transparent)]" style={{ color: 'var(--st-text)' }}>
-            <StreamingText s={s} animate={animateText} show={show} />
+            <StreamingText s={s} animate={animateText} show={show} boxes={infoPanelOn(adv)} />
           </div>
         </motion.div>
       )}
