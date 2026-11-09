@@ -18,6 +18,7 @@ import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
 import { isTake, productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
 import { sceneJobChanged, sceneJobDone, settleScenes } from './scene-jobs'
+import { canvasJobChanged, canvasJobDone } from './canvas-jobs'
 import { extendJobDone } from './extend-jobs'
 import { komaFile, layoutPageDone, pageJobChanged, pageJobDone, setPageHooks, setPageResubmit, setPageSubmit } from './page-jobs'
 import type { KomaLayout } from '@shared/manga'
@@ -426,6 +427,8 @@ function publish(job: GenJob, persist: boolean): void {
   if (job.origin?.type === 'production' && prev?.status !== job.status) productionJobChanged(job, job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev) ?? undefined) : undefined)
   // Long scenes: a clip that failed is tried once more, else its scene waits (`scene-jobs.ts`).
   if (job.origin?.type === 'scene' && prev?.status !== job.status) sceneJobChanged(job)
+  // Infinite canvas nodes: a render that failed or was stopped marks its node (`canvas-jobs.ts`).
+  if (job.origin?.type === 'canvas' && prev?.status !== job.status) canvasJobChanged(job, chainRoot(job))
   // A story page's panel: the same, else the page goes on without it (`page-jobs.ts`).
   if (job.origin?.type === 'adventure' && job.origin.sub?.startsWith('page:') && prev?.status !== job.status) pageJobChanged(job)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
@@ -1364,18 +1367,41 @@ export function onOriginDone(type: string, fn: (job: GenJob, assets: Asset[]) =>
   originHooks.set(type, fn)
 }
 
+/** A chain's first job: what its origin keeps (a render that went on in a follow-up finishes as another job). */
+function chainRoot(job: GenJob): string {
+  let cur = job
+  const seen = new Set<string>([cur.id])
+  while (cur.prev && !seen.has(cur.prev)) {
+    const p = jobs.get(cur.prev) ?? db('jobs').get(cur.prev)
+    if (!p) return cur.prev
+    seen.add(p.id)
+    cur = p
+  }
+  return cur.id
+}
+
 function runHooks(job: GenJob, assets: Asset[]): void {
-  // A continuation of a clip (Generate's Extend): the two joined into the longer video, added to the job's results.
+  // A continuation of a clip (Extend): the two joined into the longer video, added to the job's results. On a canvas
+  // node the joined video is what lands (else the continuation, when joining fails).
   if (job.params.extendOf && assets.some((a) => a.kind === 'video')) {
     void extendJobDone(job, assets)
       .then((joined) => {
         const cur = joined && jobs.get(job.id)
         if (cur && joined) update(job.id, { outputs: [...cur.outputs, joined.id] }, true)
+        if (job.origin?.type === 'canvas') canvasJobDone(job, joined ? [joined] : assets, chainRoot(job))
       })
-      .catch((err) => console.warn('[jobs] joining an extended clip', err))
+      .catch((err) => {
+        console.warn('[jobs] joining an extended clip', err)
+        if (job.origin?.type === 'canvas') canvasJobDone(job, assets, chainRoot(job))
+      })
+    if (job.origin?.type === 'canvas') return
   }
   const o = job.origin
   if (!o || !assets.length) return
+  if (o.type === 'canvas') {
+    canvasJobDone(job, assets, chainRoot(job))
+    return
+  }
   const hook = originHooks.get(o.type)
   if (hook) {
     try {

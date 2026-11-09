@@ -688,7 +688,7 @@ function ImageStudio(): React.JSX.Element {
         <Button variant="primary" className="flex-1" icon={<Sparkles className="size-3.5" />} disabled={!prompt.trim()} onClick={go}>
           Generate on phone
         </Button>
-        <Button onClick={() => navigate('/generate/image')}>Full editor</Button>
+        <Button onClick={() => navigate('/canvas')}>Full editor</Button>
       </div>
       {recent.length > 0 && (
         <motion.div layout className="grid grid-cols-3 gap-1.5 pt-1">

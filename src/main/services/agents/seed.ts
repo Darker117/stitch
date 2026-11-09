@@ -5,6 +5,7 @@ import type { AgentDef } from '@shared/agents'
 import { DIRECTOR_INSTRUCTIONS } from '@shared/production'
 import { SYSTEM_DIRECTOR_INSTRUCTIONS } from '@shared/system-director'
 import { WORKFLOW_BUILDER_INSTRUCTIONS } from '@shared/comfy-workflows'
+import { CANVAS_AGENT_INSTRUCTIONS } from '@shared/canvas-agent'
 import { db } from '../../store'
 
 const BUILTIN: AgentDef[] = [
@@ -78,6 +79,22 @@ const BUILTIN: AgentDef[] = [
     builtin: 'workflows',
     maxSteps: 150,
     context: 'screen',
+    createdAt: 0,
+    updatedAt: 0
+  },
+  {
+    id: 'canvas',
+    name: 'Canvas Agent',
+    description: 'Builds your ideas on the Infinite Canvas — scripts, characters, keyframes, clips, music and voices as connected nodes — and renders them.',
+    icon: 'Bot',
+    engine: 'stitch',
+    instructions: CANVAS_AGENT_INSTRUCTIONS,
+    appTools: 'all',
+    focus: ['canvas', 'app', 'images', 'video', 'music', 'voices', 'characters', 'library'],
+    approvals: 'ask',
+    builtin: 'canvas',
+    maxSteps: 150,
+    context: 'canvas',
     createdAt: 0,
     updatedAt: 0
   }

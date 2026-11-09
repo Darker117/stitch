@@ -333,7 +333,7 @@ export interface VoiceEngineStatus {
 /** Something that still shows an asset: deleting it from the library keeps it working there. */
 export interface AssetUse {
   /** `trash` = something waiting in the Trash points at it (a deleted character's portrait): kept so a restore finds it. */
-  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline' | 'trash'
+  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline' | 'canvas' | 'trash'
   /** e.g. "Your profile avatar", "Elara's sheet", "Cover of The Sunken City". */
   label: string
 }
@@ -1280,6 +1280,8 @@ export interface IpcInvoke {
   'editor:lastFrame': [[assetId: ID], string]
   /** One frame of a clip as a PNG path (cached): the frame shown at source time `time` (past the end = the last frame), its exact time and the clip's frame rate. */
   'editor:frameAt': [[assetId: ID, time: number], { path: string; time: number; fps: number }]
+  /** Infinite canvas: the kept range of a clip as a new library item (Edit Video's trim). */
+  'canvas:trimVideo': [[assetId: ID, start: number, end: number, origin?: Asset['origin']], Asset]
   /** Copy of a still / clip with full-frame transparent PNG overlays burned in (each shown start..end s; untimed = always). */
   'editor:burnIn': [[assetId: ID, layers: { png: Uint8Array; start?: number; end?: number }[], meta?: Partial<Asset>], Asset]
 

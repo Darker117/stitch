@@ -13,7 +13,7 @@ export interface Tab {
 export const TABS: Tab[] = [
   { to: '/', label: 'Chat', icon: <MessageSquare />, match: (p) => p === '/' || p.startsWith('/chat') },
   { to: '/stories', label: 'Stories', icon: <BookOpen />, match: (p) => p.startsWith('/stories') },
-  { to: '/generate/image', label: 'Create', icon: <Sparkles />, match: (p) => p.startsWith('/generate') },
+  { to: '/canvas', label: 'Create', icon: <Sparkles />, match: (p) => p.startsWith('/canvas') || p.startsWith('/generate') },
   { to: '/characters', label: 'Cast', icon: <ScanFace />, match: (p) => p.startsWith('/characters') }
 ]
 

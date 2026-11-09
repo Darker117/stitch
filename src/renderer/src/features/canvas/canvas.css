@@ -1,0 +1,88 @@
+/* React Flow in Stitch's look (its base.css gives structure only): handles, the selection box, the pane's cursors,
+   the minimap, and nothing of React Flow's own colours. */
+
+.canvas-surface {
+  background: transparent;
+  --xy-edge-stroke: color-mix(in oklab, var(--fg) 24%, transparent);
+  --xy-connectionline-stroke: var(--accent);
+  --xy-selection-background-color: color-mix(in oklab, var(--accent) 9%, transparent);
+  --xy-selection-border: 1px solid color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
+.canvas-surface .react-flow__connectionline path,
+.canvas-surface .react-flow__connection-path {
+  stroke: var(--accent);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px var(--glow));
+}
+
+.canvas-surface .react-flow__selection,
+.canvas-surface .react-flow__nodesselection-rect {
+  background: color-mix(in oklab, var(--accent) 9%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 55%, transparent);
+  border-radius: 10px;
+}
+
+/* Nodes draw their own frame; React Flow's wrapper adds nothing. */
+.canvas-surface .react-flow__node {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+.canvas-surface .react-flow__node.selectable:focus-visible {
+  outline: none;
+}
+
+/* The + handles either side of a node (positioned by the node). */
+.canvas-surface .react-flow__handle.canvas-handle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 0;
+  min-height: 0;
+  cursor: crosshair;
+}
+
+.canvas-surface .react-flow__handle.connectingto,
+.canvas-surface .react-flow__handle.valid {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 12px var(--glow);
+}
+
+.canvas-hand .react-flow__pane {
+  cursor: grab;
+}
+
+.canvas-hand .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+.canvas-minimap.react-flow__minimap {
+  width: 220px;
+  height: 150px;
+}
+
+.canvas-minimap .react-flow__minimap-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-minimap .react-flow__minimap-mask {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.canvas-surface .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--accent);
+}
+
+.canvas-surface .react-flow__resize-control.handle {
+  border: 0;
+}
+
+/* The toolbars above / panels under nodes stay above edges and other nodes. */
+.react-flow__node-toolbar {
+  z-index: 1000;
+}

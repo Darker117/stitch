@@ -60,6 +60,7 @@ const CharacterDetail = lazyPage(() => import('@/features/characters/CharacterDe
 const ComfyPage = lazyPage(() => import('@/features/comfyui/ComfyPage'), 'ComfyPage')
 const StrataPage = lazyPage(() => import('@/features/strata/StrataPage'), 'StrataPage')
 const GeneratePage = lazyPage(() => import('@/features/generate/GeneratePage'), 'GeneratePage', true)
+const CanvasPage = lazyPage(() => import('@/features/canvas/CanvasPage'), 'CanvasPage', true)
 const StudioHome = lazyPage(() => import('@/features/studio/StudioHome'), 'StudioHome')
 const EditorPage = lazyPage(() => import('@/features/studio/EditorPage'), 'EditorPage')
 const MusicStudio = lazyPage(() => import('@/features/music/MusicStudio'), 'MusicStudio')
@@ -228,6 +229,8 @@ export const shellRoutes: RouteObject[] = [
   { path: '/characters/chub', element: <ChubPage /> },
   { path: '/characters/:id', element: <CharacterDetail /> },
   { path: '/generate/:kind', element: <GeneratePage /> },
+  { path: '/canvas', element: <CanvasPage /> },
+  { path: '/canvas/:id', element: <CanvasPage /> },
   { path: '/studio', element: <StudioHome /> },
   { path: '/studio/music/project/:id', element: <DawPage /> },
   { path: '/studio/music/*', element: <MusicStudio /> },

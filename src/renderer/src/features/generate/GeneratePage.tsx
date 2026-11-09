@@ -5,18 +5,12 @@ import {
   AlertTriangle,
   AudioLines,
   ChevronDown,
-  Clapperboard,
   Copy,
   Download,
-  FastForward,
-  Film,
   FolderOpen,
-  ImageIcon,
   LayoutGrid,
   Mic2,
-  Minus,
   MoreHorizontal,
-  Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -27,7 +21,6 @@ import {
 } from 'lucide-react'
 import type { Asset, Character, GenJob, ParamSpec, RecipeInfo } from '@shared/types'
 import { errorText, invoke, streamLlm } from '@/lib/api'
-import { sceneImageRequest } from '@/lib/characters'
 import { voiceReferences } from '@/lib/voice-refs'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
@@ -42,10 +35,9 @@ import { NsfwJobImg } from '@/components/nsfw'
 import { AssetLightbox, AssetThumb, downloadAssets, REVEAL_LABEL, RevealIcon } from '@/components/media'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
-import { Textarea } from '@/components/ui/input'
 import { Badge, EmptyState, Field, GlowRing, ProgressBar, Spinner } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
-import { db, useCollection, useCollectionLoaded, useDoc } from '@/stores/db'
+import { db, useCollection, useCollectionLoaded } from '@/stores/db'
 import { askToDelete } from '@/features/assets/ask-delete'
 import { isActive, isGenerateJob, jobStatusText, retryJob, useGen } from '@/stores/gen'
 import { regenerate } from '@/lib/regenerate'
@@ -58,9 +50,6 @@ import { CastPicker, ParamControl, StyleTags } from './params'
 import { ParamSections } from './sections'
 import { autoSize, changed, groupOf, keptOnReset, resolved, visible } from './spec'
 import { useGenerateForm } from './form'
-import { extendInGenerate } from './extend'
-import { StyleButton } from '@/components/image-styles'
-import { applyStyleToGenerate, styleNow } from '@/lib/image-styles'
 import { PromptField, refContext, useRefs } from '@/components/ref-tags'
 import { remapRefTags, shiftRefTags } from '@shared/ref-tags'
 import { enhanceSpec } from '@shared/enhance'
@@ -73,17 +62,13 @@ const VoicePanel = voiceModules['./VoicePanel.tsx'] ? lazy(() => voiceModules['.
 const VoiceStudioPane = lazy(() => import('@/features/voicestudio/VoiceStudioPane').then((m) => ({ default: m.VoiceStudioPane })))
 const VoiceStudioMenu = lazy(() => import('@/features/voicestudio/VoiceStudioPane').then((m) => ({ default: m.VoiceStudioMenu })))
 
-type Tab = 'image' | 'video' | 'audio' | 'voice'
+/** Pictures and video are made on the Infinite Canvas (`features/canvas/`); Generate keeps audio and voice. */
+type Tab = 'audio' | 'voice'
 
 /** Form state survives tab switches and navigation (`./form.ts`). */
 const useForm = useGenerateForm
 
-/** Most runs queued by one click of Generate (the job queue takes at most 8). */
-const MAX_COUNT = 8
-
 const TAB_META: Record<Tab, { label: string; icon: React.ReactNode }> = {
-  image: { label: 'Image', icon: <ImageIcon /> },
-  video: { label: 'Video', icon: <Clapperboard /> },
   audio: { label: 'Audio', icon: <AudioLines /> },
   voice: { label: 'Voice', icon: <Mic2 /> }
 }
@@ -162,25 +147,6 @@ function RecipePicker({ kind, recipes, value, onChange }: { kind: Tab; recipes: 
   )
 }
 
-/** The form is carrying a clip on: which one, and that the result is joined onto it — × stops (the settings stay). */
-function ExtendingChip({ clipId, onClear }: { clipId: string; onClear: () => void }): React.JSX.Element {
-  const clip = useDoc('assets', clipId)
-  return (
-    <div className="flex items-center gap-3 rounded-xl border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)] p-2 pr-2.5">
-      {clip ? <AssetThumb asset={clip} className="h-10 w-16 shrink-0 rounded-lg" fit="cover" /> : <div className="h-10 w-16 shrink-0 rounded-lg bg-white/[0.04]" />}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-fg">
-          <FastForward className="size-3.5 text-accent" /> Extending
-        </div>
-        <div className="truncate text-[11.5px] text-fg-3">{clip ? `${clip.name} — joined onto it when it’s done` : 'That clip is gone from the library'}</div>
-      </div>
-      <IconButton label="Stop extending" size="sm" variant="ghost" onClick={onClear}>
-        <X className="size-3.5" />
-      </IconButton>
-    </div>
-  )
-}
-
 /** Phone: the hover actions of a result live in a "⋯" menu that's always visible. */
 /** The same render again with a new seed (it joins the feed like this one). */
 async function again(a: Asset): Promise<void> {
@@ -191,7 +157,7 @@ async function again(a: Asset): Promise<void> {
   }
 }
 
-function JobMenu({ asset, onReuse, onAnimate, onExtend }: { asset: Asset; onReuse: () => void; onAnimate: () => void; onExtend: () => void }): React.JSX.Element {
+function JobMenu({ asset, onReuse }: { asset: Asset; onReuse: () => void }): React.JSX.Element {
   return (
     <div className="absolute top-1.5 right-1.5" onClick={(e) => e.stopPropagation()}>
       <Menu
@@ -202,16 +168,6 @@ function JobMenu({ asset, onReuse, onAnimate, onExtend }: { asset: Asset; onReus
           </motion.button>
         }
       >
-        {asset.kind === 'image' && (
-          <MenuItem icon={<Film />} onSelect={onAnimate}>
-            Animate with H3
-          </MenuItem>
-        )}
-        {asset.kind === 'video' && (
-          <MenuItem icon={<FastForward />} onSelect={onExtend}>
-            Extend
-          </MenuItem>
-        )}
         <MenuItem icon={<RefreshCw />} onSelect={() => void again(asset)}>
           Regenerate
         </MenuItem>
@@ -233,7 +189,7 @@ function JobMenu({ asset, onReuse, onAnimate, onExtend }: { asset: Asset; onReus
   )
 }
 
-function JobCard({ job, onOpen, onReuse, onAnimate, onExtend }: { job: GenJob; onOpen: (id: string) => void; onReuse: (j: GenJob) => void; onAnimate: (assetId: string) => void; onExtend: (a: Asset) => void }): React.JSX.Element {
+function JobCard({ job, onOpen, onReuse }: { job: GenJob; onOpen: (id: string) => void; onReuse: (j: GenJob) => void }): React.JSX.Element {
   const assets = useCollection('assets')
   const assetsIn = useCollectionLoaded('assets')
   const cancel = useGen((s) => s.cancel)
@@ -242,7 +198,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate, onExtend }: { job: GenJob; o
   // Its results were deleted since (not just not loaded yet): a finished card, not one that looks like it's running.
   const deleted = job.status === 'done' && job.outputs.length > 0 && !outs.length && assetsIn
   const pct = job.progress?.max ? job.progress.value / job.progress.max : undefined
-  const aspect = String(job.params.aspect ?? (job.kind === 'video' ? '16:9' : '1:1')).replace(':', ' / ')
+  const aspect = String(job.params.aspect ?? '1:1').replace(':', ' / ')
   // Audio cards are wide strips on desktop; the phone's two-column grid needs them squarer.
   const audioAspect = compact ? '5 / 4' : '16 / 7'
 
@@ -256,23 +212,9 @@ function JobCard({ job, onOpen, onReuse, onAnimate, onExtend }: { job: GenJob; o
               <div className="line-clamp-2 text-[11.5px] text-white/85">{a.prompt}</div>
             </div>
             {compact ? (
-              <JobMenu asset={a} onReuse={() => onReuse(job)} onAnimate={() => onAnimate(a.id)} onExtend={() => onExtend(a)} />
+              <JobMenu asset={a} onReuse={() => onReuse(job)} />
             ) : (
               <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100" onClick={(e) => e.stopPropagation()}>
-                {a.kind === 'image' && (
-                  <Tooltip content="Animate with H3">
-                    <IconButton label="Animate" size="sm" variant="glass" onClick={() => onAnimate(a.id)}>
-                      <Film className="size-3.5" />
-                    </IconButton>
-                  </Tooltip>
-                )}
-                {a.kind === 'video' && (
-                  <Tooltip content="Extend — carry it on from its last frame, the clip as reference">
-                    <IconButton label="Extend" size="sm" variant="glass" onClick={() => onExtend(a)}>
-                      <FastForward className="size-3.5" />
-                    </IconButton>
-                  </Tooltip>
-                )}
                 <Tooltip content="Regenerate (new seed)">
                   <IconButton label="Regenerate" size="sm" variant="glass" onClick={() => void again(a)}>
                     <RefreshCw className="size-3.5" />
@@ -364,7 +306,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate, onExtend }: { job: GenJob; o
   )
 }
 
-function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
+function GeneratorPanel({ kind }: { kind: 'audio' }): React.JSX.Element {
   const navigate = useNavigate()
   const location = useLocation()
   const recipes = useGen((s) => s.recipes)
@@ -418,24 +360,6 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     form.set((s) => ({ params: { ...s.params, [recipe.id]: keep } }))
   }
 
-  // Arrive with a cast from a character page.
-  const incomingCast = (location.state as { cast?: string[] } | null)?.cast
-  useEffect(() => {
-    if (incomingCast?.length) form.set(() => ({ cast: incomingCast }))
-  }, [incomingCast]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Arrive with a first frame from "Animate".
-  const incoming = (location.state as { firstFrame?: string } | null)?.firstFrame
-  const consumed = useRef<string | undefined>(undefined)
-  useEffect(() => {
-    if (kind !== 'video' || !incoming || consumed.current === incoming) return
-    consumed.current = incoming
-    const h3 = kindRecipes.find((r) => r.id === 'h3-fast')
-    if (h3) {
-      form.set((s) => ({ recipe: { ...s.recipe, video: h3.id }, params: { ...s.params, [h3.id]: { ...(s.params[h3.id] ?? {}), firstFrame: incoming } } }))
-    }
-  }, [kind, incoming, kindRecipes, form])
-
   // Only what was started here: stories, chats, characters, the Studio and other background work live in the job tray.
   // One card per render: a chain's earlier steps (the base picture the image editor then puts the cast into) showed as a
   // second result. The step before stays only when the one after it failed — it's what the render left.
@@ -475,10 +399,8 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     try {
       // An automation (lib/flows.ts): the text model goes where it fits next to the model that renders next,
       // so rewriting the prompt doesn't push the image / video model out. Generate itself stays as it is.
-      const next = recipe?.kind === 'image' ? { image: { intent: original, recipeId: recipe.id } } : recipe?.kind === 'video' ? { video: { recipeId: recipe.id } } : {}
-      // as much as the idea needs: every shot it names, its lines word for word, the clip's length (`@shared/enhance`)
-      const spec = enhanceSpec(kind === 'video' || kind === 'audio' ? kind : 'image', original, { seconds: kind === 'video' && typeof values.duration === 'number' ? values.duration : undefined })
-      run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: Math.max(2048, spec.maxTokens + 1536) }, ...next } })
+      const spec = enhanceSpec(kind, original)
+      run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: Math.max(2048, spec.maxTokens + 1536) } } })
       const llm = run.llm ?? defaultLlm()!
       const r = await run.step('text', () =>
         streamLlm({ connectorId: llm.connectorId, model: llm.model, system: spec.system, messages: [{ role: 'user', content: [refContext(promptRefs), original].filter(Boolean).join('\n\n') }], maxTokens: spec.maxTokens, temperature: 0.8, effort: 'low' }, (full) =>
@@ -504,8 +426,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     let run: FlowRun | undefined
     try {
       // Like Enhance: the text model goes where it fits next to the model that renders next.
-      const next = recipe?.kind === 'image' ? { image: { intent: prompt, recipeId: recipe.id } } : recipe?.kind === 'video' ? { video: { recipeId: recipe.id } } : {}
-      run = await startFlow({ kind: 'generate-enhance', label: 'Negative prompt', prompt, needs: { text: { purpose: 'creative', context: 4096 }, ...next } })
+      run = await startFlow({ kind: 'generate-enhance', label: 'Negative prompt', prompt, needs: { text: { purpose: 'creative', context: 4096 } } })
       const llm = run.llm ?? defaultLlm()!
       const r = await run.step('text', () =>
         streamLlm({ connectorId: llm.connectorId, model: llm.model, system: negativeSystem(recipe, kind, !!before.trim()), messages: [{ role: 'user', content: negativeAsk(prompt, before) }], maxTokens: 700, temperature: 0.4, effort: 'off' }, (full) => setParam('negative', cleanNegative(full, prompt))).done
@@ -530,26 +451,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     const origin = { type: 'generate' as const, id: kind }
     try {
       const cast = form.cast.map((id) => db.get('characters', id)).filter((c): c is Character => !!c)
-      if (kind === 'image' && cast.length) {
-        // The model and settings picked here: an edit model renders the cast from their references, a model that
-        // paints from words paints and the image editor then puts them in (the scene's prompt and references win).
-        const { [promptSpec?.key ?? 'prompt']: _p, images: own, initImage: _ii, mask: _m, ...mine } = params
-        const req = sceneImageRequest({ prompt, characters: cast, aspect: String(values.aspect ?? '3:4'), recipeId: recipe.id, extraParams: mine })
-        // The user's own reference pictures go after the cast's.
-        const ownImages = Array.isArray(own) ? (own as string[]) : []
-        if (ownImages.length && req.recipeId === recipe.id && Array.isArray(req.params.images)) {
-          const cap = recipe.params.find((x) => x.key === 'images')?.maxItems ?? 8
-          const images = [...(req.params.images as string[]), ...ownImages.filter((id) => !(req.params.images as string[]).includes(id))].slice(0, cap)
-          // The user's @image tags point at their own pictures: move them to where those pictures ended up (gone = left out).
-          const sent = typeof req.params.prompt === 'string' ? remapRefTags(req.params.prompt, 'image', (n) => (ownImages[n - 1] && images.includes(ownImages[n - 1]) ? images.indexOf(ownImages[n - 1]) + 1 : undefined)) : req.params.prompt
-          const cut = ownImages.filter((id) => !images.includes(id)).length
-          if (cut) toast.info(`${cut} of your pictures didn’t fit`, `${recipe.name} takes ${cap} pictures and the cast’s come first.`)
-          req.params = { ...req.params, images, prompt: sent }
-        }
-        // What you wrote and picked, for Reuse settings (the prompt sent also has the cast's lines).
-        req.params = { ...req.params, userPrompt: prompt, userImages: ownImages }
-        await submit({ ...req, batch: form.count, label: undefined, origin })
-      } else {
+      {
         const p = { ...params }
         if (promptSpec) p[promptSpec.key] = prompt
         // Characters on a reference recipe: prepend their references.
@@ -579,7 +481,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
           }
         }
         // Tagged with the cast only when the cast went into the render (references); else it's not theirs.
-        await submit({ recipeId: recipe.id, params: p, batch: kind === 'image' ? form.count : 1, characterIds: cast.length && hasRefs ? cast.map((c) => c.id) : undefined, origin })
+        await submit({ recipeId: recipe.id, params: p, batch: 1, characterIds: cast.length && hasRefs ? cast.map((c) => c.id) : undefined, origin })
       }
       // Phone: follow the new job to Results so its live preview is on screen.
       if (compact) {
@@ -620,20 +522,6 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
       controlsScroll.current?.scrollTo({ top: 0, behavior: 'smooth' })
     }
   }
-
-  // Extend a clip: the video form set up to carry it on (its last frame, its end as @video1, its cast); the result is
-  // joined onto it by main.
-  const extend = async (a: Asset): Promise<void> => {
-    try {
-      await extendInGenerate(a)
-      if (kind !== 'video') navigate('/generate/video')
-      if (compact) setView('create')
-      controlsScroll.current?.scrollTo({ top: 0, behavior: 'smooth' })
-    } catch (err) {
-      toast.error('Couldn’t set up the extension', errorText(err))
-    }
-  }
-  const extendOf = kind === 'video' && typeof params.extendOf === 'string' ? params.extendOf : undefined
 
   // LoRA activation words go at the end of the prompt, without duplicates.
   const insertWords = (words: string[]): void => {
@@ -679,17 +567,6 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     <RunMissingContext.Provider value={missingPicks}>
     <div className="flex w-[380px] shrink-0 flex-col border-r border-line max-md:h-full max-md:w-full max-md:border-r-0">
       <div ref={controlsScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 max-md:px-4 max-md:pt-4 max-md:pb-6">
-        {extendOf && <ExtendingChip clipId={extendOf} onClear={() => setParam('extendOf', undefined)} />}
-        {kind === 'image' && (
-          <StyleButton
-            value={form.style && styleNow(form.style)?.recipeId === recipe?.id ? form.style : undefined}
-            applyLabel="Use here"
-            onApply={async (style, optional) => {
-              const r = await applyStyleToGenerate(style, optional)
-              if (r.notes[0]) toast.info(style.name, r.notes[0])
-            }}
-          />
-        )}
         <RecipePicker kind={kind} recipes={recipes} value={recipe} onChange={(id) => form.set((s) => ({ recipe: { ...s.recipe, [kind]: id } }))} />
         {recipe?.runs ? <RunWhere key={recipe.id} recipeId={recipe.id} files={picked} label={recipe.name} availability={avail} /> : recipe && !recipe.available && <InstallModelsCard key={recipe.id} recipe={recipe} />}
         {promptSpec && (
@@ -727,7 +604,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
                 value={prompt}
                 minRows={compact ? 4 : 5}
                 maxRows={compact ? 9 : 14}
-                placeholder={kind === 'video' ? 'Describe the shots, motion and the sound…' : kind === 'audio' ? (music ? 'Genre, mood, instruments, vocals, tempo…' : 'Describe the music or sound…') : 'Describe what you want to see…'}
+                placeholder={music ? 'Genre, mood, instruments, vocals, tempo…' : 'Describe the music or sound…'}
                 onChange={(v) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: v } }))}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void generate()
@@ -736,7 +613,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
             {music && <StyleTags value={prompt} onChange={(v) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: v } }))} />}
           </Field>
         )}
-        {(kind === 'image' || hasRefs) && (
+        {hasRefs && (
           <Field label="Cast" help={form.cast.length ? (recipe?.params.some((p) => p.type === 'audios') ? 'Their reference pictures and voices keep these characters on-model and sounding like themselves.' : 'Locked references keep these characters on-model.') : undefined}>
             <CastPicker value={form.cast} onChange={(cast) => form.set(() => ({ cast }))} />
           </Field>
@@ -773,19 +650,6 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
         )}
       </div>
       <div className="flex items-center gap-2 border-t border-line p-4 max-md:px-3 max-md:py-3">
-        {kind === 'image' && (
-          <Tooltip content={`Batch count: ${form.count} run${form.count === 1 ? '' : 's'}${values.seed !== undefined && Number(values.seed) >= 0 ? ', each with the next seed' : ''}`}>
-            <div className="flex h-11 items-center rounded-xl border border-line max-md:h-12 max-md:bg-white/[0.03]">
-              <button onClick={() => form.set((s) => ({ count: Math.max(1, s.count - 1) }))} aria-label="Fewer runs" className="grid h-full w-8 place-items-center text-fg-3 hover:text-fg max-md:w-10 max-md:active:text-fg">
-                <Minus className="size-3.5" />
-              </button>
-              <span className="w-5 text-center text-[13px] font-semibold tabular-nums">{form.count}</span>
-              <button onClick={() => form.set((s) => ({ count: Math.min(MAX_COUNT, s.count + 1) }))} aria-label="More runs" className="grid h-full w-8 place-items-center text-fg-3 hover:text-fg max-md:w-10 max-md:active:text-fg">
-                <Plus className="size-3.5" />
-              </button>
-            </div>
-          </Tooltip>
-        )}
         <Button variant="primary" size="lg" className="flex-1 max-md:h-12" loading={busy} disabled={!recipe || (!recipe.available && !runHere)} icon={<Sparkles className="size-4" />} onClick={() => void generate()}>
           Generate
           {recipe?.estSeconds ? <span className="ml-1 text-[12px] font-medium opacity-75">{formatEta(recipe.estSeconds)}</span> : null}
@@ -819,14 +683,14 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
         <EmptyState
           className="h-[calc(100%-48px)] max-md:h-[calc(100%-44px)] max-md:px-6"
           icon={TAB_META[kind].icon}
-          title={kind === 'video' ? 'Direct your first shot' : kind === 'audio' ? 'Make some noise' : 'Paint your first image'}
-          body={kind === 'video' ? 'MiniMax H3 renders video with synced dialogue, effects and music on your GPU.' : 'Results appear here as they render, with live previews.'}
+          title="Make some noise"
+          body="Results appear here as they render. Pictures and video are made on the Infinite Canvas."
         />
       ) : (
-        <div className={cn('grid gap-3 p-5 max-md:grid-cols-2 max-md:gap-2.5 max-md:p-3', kind === 'video' ? 'grid-cols-2' : kind === 'audio' ? 'grid-cols-3' : 'grid-cols-3 xl:grid-cols-4')}>
+        <div className={cn('grid gap-3 p-5 max-md:grid-cols-2 max-md:gap-2.5 max-md:p-3', 'grid-cols-3')}>
           <AnimatePresence initial={false} mode="popLayout">
             {feed.map((j) => (
-              <JobCard key={j.id} job={j} onOpen={setLightbox} onReuse={reuse} onAnimate={(id) => navigate('/generate/video', { state: { firstFrame: id } })} onExtend={extend} />
+              <JobCard key={j.id} job={j} onOpen={setLightbox} onReuse={reuse} />
             ))}
           </AnimatePresence>
         </div>
@@ -877,9 +741,13 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
 }
 
 export function GeneratePage(): React.JSX.Element {
-  const { kind = 'image' } = useParams()
+  const { kind = 'audio' } = useParams()
   const navigate = useNavigate()
-  const tab = (['image', 'video', 'audio', 'voice'].includes(kind) ? kind : 'image') as Tab
+  // Pictures and video moved to the Infinite Canvas.
+  useEffect(() => {
+    if (kind === 'image' || kind === 'video') navigate('/canvas', { replace: true })
+  }, [kind, navigate])
+  const tab = (['audio', 'voice'].includes(kind) ? kind : 'audio') as Tab
   const voiceView = useVoiceStudio((s) => (isPhone ? 'tts' : s.view))
   const setVoiceView = useVoiceStudio((s) => s.setView)
   useCollection('characters')

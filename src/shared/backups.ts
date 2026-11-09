@@ -50,6 +50,8 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   workspaces: 'agents',
   productions: 'studio',
   longScenes: 'studio',
+  canvases: 'studio',
+  canvasSubjects: 'studio',
   radioStations: 'music',
   imageStyles: 'settings',
   comfyWorkflows: 'skills',
@@ -64,7 +66,7 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
  * Collections whose deletes have side effects elsewhere (a chat's harness turn, a production's renders, a timeline's
  * extensions, a project's versions): a restore never deletes what was made since in them — it only puts things back.
  */
-export const NO_REMOVE: CollectionName[] = ['chats', 'characters', 'flows', 'productions', 'timelines', 'dawProjects', 'assets', 'connectors', 'skills']
+export const NO_REMOVE: CollectionName[] = ['chats', 'characters', 'flows', 'productions', 'timelines', 'canvases', 'dawProjects', 'assets', 'connectors', 'skills']
 
 /**
  * Settings a restore never changes: they move folders, open network access or link PCs (and an older point may name a

@@ -89,7 +89,7 @@ export function useDefaultLlm(): LlmChoice | undefined {
  * stories… start on it (picked, not loaded: it loads when it's used) — while everywhere else follows Stitch's text
  * model (`defaultLlm`, switched in Settings → Model server).
  */
-export type TextArea = 'chat' | 'stories' | 'composer' | 'system'
+export type TextArea = 'chat' | 'stories' | 'composer' | 'system' | 'canvas'
 
 /** The model a place starts on: the one last picked there, else Stitch's text model. */
 export function areaLlm(area: TextArea): LlmChoice | undefined {

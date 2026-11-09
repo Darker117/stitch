@@ -26,7 +26,8 @@ export const GROUP_TOPIC: Record<AppToolGroup, string> = {
   studio: 'studio',
   director: 'director',
   system: 'gpus',
-  workflows: 'comfyui'
+  workflows: 'comfyui',
+  canvas: 'canvas'
 }
 
 /** Where each settings section is changed in the app (Settings tab id). */
@@ -121,7 +122,7 @@ function pagesTopic(): ManualTopic {
     id: 'pages',
     title: 'Every page',
     summary: 'All routes, Settings / Models / Music library tabs',
-    body: `Routes: ${ROUTES.join(', ')}.\nSettings tabs (/settings?tab=…): ${tabs(SETTINGS_TABS)}.\nModels tabs (/models?tab=…): ${tabs(MODELS_TABS)}.\nMusic library tabs (/studio/music/library/<tab>): ${tabs(MUSIC_LIBRARY_TABS)}.\nGenerate tabs: /generate/image, /generate/video, /generate/audio, /generate/voice.`
+    body: `Routes: ${ROUTES.join(', ')}.\nSettings tabs (/settings?tab=…): ${tabs(SETTINGS_TABS)}.\nModels tabs (/models?tab=…): ${tabs(MODELS_TABS)}.\nMusic library tabs (/studio/music/library/<tab>): ${tabs(MUSIC_LIBRARY_TABS)}.\nGenerate tabs: /generate/audio, /generate/voice (pictures and video are made on the Infinite Canvas: /canvas, /canvas/<id>).`
   }
 }
 

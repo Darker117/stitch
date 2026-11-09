@@ -344,7 +344,7 @@ function RegenerateButton({ asset }: { asset: Asset }): React.JSX.Element {
   )
 }
 
-/** Extend a clip in Generate: the video form set up to carry it on (its last frame, its end as the reference clip, its cast), joined onto it when done. */
+/** Extend a clip on the Infinite Canvas: a Video Extend node wired from it (its last frame, its end as the reference clip), joined onto it when done. */
 function ExtendButton({ asset, onDone }: { asset: Asset; onDone: () => void }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   return (
@@ -355,10 +355,9 @@ function ExtendButton({ asset, onDone }: { asset: Asset; onDone: () => void }): 
       onClick={async () => {
         setBusy(true)
         try {
-          const [{ extendInGenerate }, { navigateApp }] = await Promise.all([import('@/features/generate/extend'), import('@/lib/agent/app-nav')])
-          await extendInGenerate(asset)
+          const { extendOnCanvas } = await import('@/features/canvas/entry')
+          await extendOnCanvas(asset)
           onDone()
-          navigateApp('/generate/video')
         } catch (err) {
           toast.error('Couldn’t set up the extension', errorText(err))
         } finally {

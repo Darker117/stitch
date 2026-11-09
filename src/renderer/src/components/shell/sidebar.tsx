@@ -19,6 +19,7 @@ import {
   ScanFace,
   Search,
   Settings,
+  Shapes,
   Sparkles,
   SquarePen,
   Trash2,
@@ -50,7 +51,8 @@ export const NAV: NavDef[] = [
   { to: '/', label: 'New chat', icon: <Plus />, match: (p) => p === '/' },
   { to: '/stories', label: 'Stories', icon: <BookOpen />, match: (p) => p.startsWith('/stories') },
   { to: '/characters', label: 'Characters', icon: <ScanFace />, match: (p) => p.startsWith('/characters') },
-  { to: '/generate/image', label: 'Generate', icon: <Sparkles />, match: (p) => p.startsWith('/generate') },
+  { to: '/canvas', label: 'Canvas', icon: <Shapes />, match: (p) => p.startsWith('/canvas') },
+  { to: '/generate/audio', label: 'Generate', icon: <Sparkles />, match: (p) => p.startsWith('/generate') },
   { to: '/studio', label: 'Studio', icon: <Clapperboard />, match: (p) => p.startsWith('/studio') },
   { to: '/assets', label: 'Assets', icon: <FolderOpen />, match: (p) => p.startsWith('/assets') }
 ]

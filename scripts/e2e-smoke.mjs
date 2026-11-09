@@ -5,7 +5,7 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,plan,story,info,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,canvas,video,scene,chat,plan,story,info,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 //   --real-llm <OpenAI-compatible base URL> --real-llm-model <id> --only info-real  — a story played on a real text model
 //   with the INFO box (the narrator keeping it, then Stitch), every box printed for a person to judge
@@ -351,6 +351,58 @@ async function main() {
       check('…with the same prompt and origin, a new seed, into the library', redone.status === 'done' && redone.outputs?.length === 1 && redone.outputs[0] !== picture && redone.prompt === 'e2e: a lighthouse at dusk' && redone.origin?.type === 'generate' && (redone.seed === undefined || redone.seed === -1), JSON.stringify(redone))
     } catch (err) {
       check('image flow', false, err.message)
+    }
+  }
+
+  if (want('canvas')) {
+    console.log('\nthe Infinite Canvas')
+    try {
+      const made = JSON.parse(await run(`return (await window.__agentTools.run('canvas', { action: 'create', title: 'e2e canvas' }, {})).text`))
+      check('a canvas was made and opened', !!made.canvas, JSON.stringify(made))
+      const cid = made.canvas
+      await until(`return location.hash.includes('/canvas/${cid}') && !!document.querySelector('.react-flow__pane')`, 'the canvas editor', 30_000)
+      const ops = [
+        { op: 'add_node', node_type: 'text', client_id: 'idea', content: 'A lighthouse keeper at dusk' },
+        { op: 'add_node', node_type: 'image', client_id: 'key', prompt: 'e2e canvas: the lamp room', recipe_id: 'qwen21-t2i', params: { aspect: '16:9' } },
+        { op: 'add_node', node_type: 'video', client_id: 'clip', prompt: 'the great lamp turns on', recipe_id: 'h3-fast', mode: 'frames', params: { duration: 3 } },
+        { op: 'add_connection', source: 'idea', target: 'key' },
+        { op: 'add_connection', source: 'key', target: 'clip', role: 'first' }
+      ]
+      const edit = JSON.parse(await run(`return (await window.__agentTools.run('canvas_edit', { canvas: '${cid}', operations: ${JSON.stringify(ops)} }, {})).text`))
+      check('canvas_edit added three nodes and connected them', edit.added?.length === 3 && !edit.problems, JSON.stringify(edit))
+      const ids = edit.ids ?? {}
+      const drawn = await until(`const n = document.querySelectorAll('.react-flow__node').length; const e = document.querySelectorAll('.react-flow__edge').length; return n >= 3 && e >= 2 ? { n, e } : false`, 'the nodes on screen', 20_000).catch((e) => ({ error: e.message }))
+      check('the editor draws them (nodes and connections)', !drawn.error, JSON.stringify(drawn))
+      // the picture: rendered through the queue, landed on its node by main
+      const pic = JSON.parse(await run(`return (await window.__agentTools.run('canvas_run', { canvas: '${cid}', nodes: [${JSON.stringify(ids.key)}], wait: true }, {})).text`, 120_000))
+      check('canvas_run rendered the picture', pic.assets?.length === 1 && !pic.error, JSON.stringify(pic).slice(0, 300))
+      const keyNode = await until(`const S = window.__stores; await S.loadCollection('canvases', true); const n = S.db.get('canvases', '${cid}')?.nodes.find((x) => x.id === ${JSON.stringify(ids.key)}); return n?.data.assetId && n.data.run?.status === 'done' ? { asset: n.data.assetId, takes: n.data.takes?.length } : false`, 'the picture on its node', 30_000).catch((e) => ({ error: e.message }))
+      check('…and it landed on its node (main’s hook)', !keyNode.error && keyNode.takes === 1, JSON.stringify(keyNode))
+      const sent = await run(`const j = Object.values(window.__stores.useGen.getState().jobs).find((x) => x.origin?.type === 'canvas' && x.origin.sub === ${JSON.stringify(ids.key)}); return j ? { prompt: j.params.prompt, origin: j.origin } : null`)
+      check('its prompt carried the connected writing first', typeof sent?.prompt === 'string' && sent.prompt.startsWith('A lighthouse keeper at dusk') && sent.prompt.includes('the lamp room'), JSON.stringify(sent))
+      // the clip: Frames to Video from that picture as its First Frame
+      const clip = JSON.parse(await run(`return (await window.__agentTools.run('canvas_run', { canvas: '${cid}', nodes: [${JSON.stringify(ids.clip)}], wait: true }, {})).text`, 180_000))
+      check('canvas_run rendered the clip', clip.assets?.length >= 1 && !clip.error, JSON.stringify(clip).slice(0, 300))
+      const clipJob = await run(`const j = Object.values(window.__stores.useGen.getState().jobs).find((x) => x.origin?.type === 'canvas' && x.origin.sub === ${JSON.stringify(ids.clip)}); return j ? { firstFrame: j.params.firstFrame, recipe: j.recipeId } : null`)
+      check('…starting on the connected picture (First Frame)', clipJob?.firstFrame === keyNode.asset, JSON.stringify(clipJob))
+      const clipNode = await until(`const S = window.__stores; await S.loadCollection('canvases', true); const n = S.db.get('canvases', '${cid}')?.nodes.find((x) => x.id === ${JSON.stringify(ids.clip)}); return n?.data.assetId ? n.data.assetId : false`, 'the clip on its node', 30_000).catch((e) => ({ error: e.message }))
+      check('…and it landed on its node', typeof clipNode === 'string', JSON.stringify(clipNode))
+      // the panel under a selected node
+      await run(`const el = document.querySelector('.react-flow__node[data-id=${JSON.stringify(ids.key)}]'); const o = { bubbles: true, cancelable: true, view: window, button: 0 }; el?.dispatchEvent(new MouseEvent('mousedown', o)); el?.dispatchEvent(new MouseEvent('mouseup', o)); el?.dispatchEvent(new MouseEvent('click', o)); return true`)
+      const panel = await until(`return document.querySelector('[aria-label="Generate image"]') ? true : false`, 'the picture node’s panel', 10_000).catch((e) => e.message)
+      check('selecting a node shows its generator panel', panel === true, panel)
+      if (shots) await shot('canvas')
+      const looked = JSON.parse(await run(`return (await window.__agentTools.run('canvas', { canvas: '${cid}' }, {})).text`))
+      check('canvas read describes it for agents', /e2e canvas/.test(looked.description ?? '') && /First Frame/.test(looked.description ?? ''), (looked.description ?? '').slice(0, 300))
+      await run(`location.hash = '#/canvas'`)
+      const listed = await until(`return document.body.innerText.includes('e2e canvas') && document.body.innerText.includes('All Projects')`, 'the projects page', 15_000).catch((e) => e.message)
+      check('the projects page lists it', listed === true, listed)
+      if (shots) await shot('canvas-projects')
+      const gone = JSON.parse(await run(`return (await window.__agentTools.run('canvas', { action: 'delete', canvas: '${cid}', confirm: true }, {})).text`))
+      const trashed = await until(`const S = window.__stores; await S.loadCollection('trash', true); return S.db.all('trash').some((t) => t.title === 'e2e canvas')`, 'the canvas in the Trash', 15_000).catch((e) => e.message)
+      check('deleting it puts it in the Trash', !!gone.deleted && trashed === true, `${JSON.stringify(gone)} ${trashed}`)
+    } catch (err) {
+      check('canvas flow', false, err.message)
     }
   }
 
@@ -1340,7 +1392,7 @@ async function main() {
 
   if (want('pages')) {
     console.log('\nevery page')
-    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/generate/image', '/generate/video', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/studio/apps', '/studio/apps/openjutsu', '/assets', '/projects', '/trash', '/mind', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
+    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/canvas', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/studio/apps', '/studio/apps/openjutsu', '/assets', '/projects', '/trash', '/mind', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
     const broken = []
     for (const p of pages) {
       await run(`location.hash = ${JSON.stringify('#' + p)}`)

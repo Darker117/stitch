@@ -14,8 +14,15 @@ export async function savePrompt(p: { kind: GenKind; prompt: string; negative?: 
   return doc
 }
 
-/** Put a saved prompt into Generate's form (its prompt, and its negative on the model chosen there), marking it used. */
+/**
+ * Use a saved prompt: a picture's or clip's goes on a new node of the Infinite Canvas; a sound's into Generate's Audio
+ * form (its prompt, and its negative on the model chosen there). Marks it used.
+ */
 export function fillGenerateWith(p: SavedPrompt): void {
+  if (p.kind === 'image' || p.kind === 'video') {
+    void import('@/features/canvas/entry').then((m) => m.promptOnCanvas(p))
+    return
+  }
   useGenerateForm.getState().set((f) => {
     const recipe = f.recipe[p.kind] ?? p.recipeId
     return {

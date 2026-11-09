@@ -50,6 +50,7 @@
     "@types/three": "0.186.0",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^5.2.0",
+    "@xyflow/react": "^12.12.1",
     "clsx": "^2.1.1",
     "electron": "^44.4.5",
     "electron-builder": "^26.15.3",

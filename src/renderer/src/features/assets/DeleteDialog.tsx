@@ -18,7 +18,7 @@ import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { useToasts } from '@/stores/toast'
 
-const ORDER: AssetUse['kind'][] = ['avatar', 'portrait', 'sheet', 'voice', 'music', 'timeline', 'cover', 'card', 'trash']
+const ORDER: AssetUse['kind'][] = ['avatar', 'portrait', 'sheet', 'voice', 'music', 'timeline', 'canvas', 'cover', 'card', 'trash']
 
 const PHRASE: Record<AssetUse['kind'], string> = {
   avatar: 'as avatars',
@@ -29,6 +29,7 @@ const PHRASE: Record<AssetUse['kind'], string> = {
   card: 'on story cards',
   music: 'in your music',
   timeline: 'in your video timelines',
+  canvas: 'on your canvases',
   trash: 'by things in the Trash'
 }
 

@@ -192,6 +192,15 @@ export function useDbSelect<T>(select: (data: { [N in CollectionName]?: Record<I
   return useDbStore((s) => select(s.data as { [N in CollectionName]?: Record<ID, CollectionMap[N]> }))
 }
 
+/** Follow one document outside React (an editor taking in what main wrote meanwhile). Returns the unsubscribe. */
+export function subscribeDoc<N extends CollectionName>(name: N, id: ID, fn: (doc: CollectionMap[N] | undefined) => void): () => void {
+  void loadCollection(name)
+  return useDbStore.subscribe((s, prev) => {
+    const cur = s.data[name]?.[id]
+    if (cur !== prev.data[name]?.[id]) fn(cur as CollectionMap[N] | undefined)
+  })
+}
+
 function setLocal(name: CollectionName, id: ID, doc: unknown | null): void {
   useDbStore.setState((s) => {
     const cur = { ...(s.data[name] ?? {}) }

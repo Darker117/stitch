@@ -12,6 +12,7 @@ import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
 import { registerScenes } from './services/comfy/scene-jobs'
+import { registerInfiniteCanvas } from './services/canvas'
 import { registerExtend } from './services/comfy/extend-jobs'
 import { registerOcr, shutdownOcr } from './services/ocr'
 import { registerLlm } from './services/llm'
@@ -367,6 +368,7 @@ void app.whenReady().then(() => {
     if (col === 'characters') void cancelWhere({ type: 'character', id })
     if (col === 'flows') void cancelWhere({ type: 'flow', id })
     if (col === 'longScenes') void cancelWhere({ type: 'scene', id })
+    if (col === 'canvases') void cancelWhere({ type: 'canvas', id })
     // Into the Trash when it's something people keep (an adventure takes its memory bank along); else gone.
     if (!trashDoc(col, id, opts ?? {})) db(col).delete(id)
   })
@@ -441,6 +443,7 @@ void app.whenReady().then(() => {
   step('registerScripts', () => registerScripts())
   step('registerEditor', () => registerEditor())
   step('registerScenes', () => registerScenes())
+  step('registerInfiniteCanvas', () => registerInfiniteCanvas())
   step('registerExtend', () => registerExtend())
   step('registerOcr', () => registerOcr())
   step('registerCraft', () => registerCraft())

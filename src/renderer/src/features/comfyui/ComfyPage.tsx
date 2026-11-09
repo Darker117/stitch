@@ -17,7 +17,6 @@ import { Button, IconButton } from '@/components/ui/button'
 import { Badge, EmptyState, StatusDot } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overlay'
 import { usePopouts } from '@/components/shell/popouts'
-import { useGenerateForm } from '@/features/generate/form'
 import { ChatMenu, ChatPane, type PaneIntro } from '@/features/system/SystemWindow'
 import { db, useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -179,12 +178,9 @@ function SavedMenu({ connectorId }: { connectorId?: string }): React.JSX.Element
           <MenuItem
             key={`gen-${w.id}`}
             icon={<ImageIcon />}
-            onSelect={() => {
-              useGenerateForm.getState().set((f) => ({ recipe: { ...f.recipe, [w.kind]: workflowRecipeId(w.id) } }))
-              navigate(`/generate/${w.kind}`)
-            }}
+            onSelect={() => void import('@/features/canvas/entry').then((m) => m.recipeOnCanvas(workflowRecipeId(w.id), w.kind))}
           >
-            Open “{w.name}” in Generate
+            Open “{w.name}” on the canvas
           </MenuItem>
         ))}
         {list.length > 0 && <MenuSeparator />}

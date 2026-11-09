@@ -6,6 +6,7 @@ import { app } from 'electron'
 import { nanoid } from 'nanoid'
 import type { AssetUse, MediaProbe } from '@shared/ipc'
 import type { DawTrack } from '@shared/music'
+import { canvasAssets } from '@shared/canvas'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { handle } from '../ipc'
 import { getSettings } from '../settings'
@@ -253,6 +254,9 @@ export function assetUsage(): Map<ID, AssetUse[]> {
     for (const r of p.refs ?? []) for (const id of Object.values(r.views ?? {})) add(id, { kind: 'sheet', label })
     for (const s of p.shots ?? []) for (const id of [s.keyframeAssetId, s.clipAssetId, s.guideAssetId]) add(id, { kind: 'cover', label })
   }
+  // Infinite canvases: every node's results and uploads, and the Subjects' references.
+  for (const c of db('canvases').list()) for (const id of canvasAssets(c)) add(id, { kind: 'canvas', label: `Canvas “${c.title || 'Untitled'}”` })
+  for (const s of db('canvasSubjects').list()) for (const it of s.items ?? []) add(it.assetId, { kind: 'canvas', label: `Subject “${s.name || 'Untitled'}”` })
   // Saved versions of a project restore their clips too — only while the project is there (a deleted project's
   // leftover versions never keep its audio "in use").
   for (const v of db('dawVersions').list()) {

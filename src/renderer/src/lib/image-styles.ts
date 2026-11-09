@@ -1,13 +1,12 @@
 // Image style presets in the renderer (`@shared/image-styles`): the built-in looks plus the ones people and agents
 // saved (`imageStyles`), what each needs (main's `styles:status`, re-read whenever models change or its downloads
 // move) and applying one — to a story's stills (`storyStylePatch`, through the side panel's own `set`), to kinds of
-// pictures in Settings → Images (`applyStyleToUses`) or to the Generate page's form (`applyStyleToGenerate`).
+// pictures in Settings → Images (`applyStyleToUses`) or to picture nodes on the Infinite Canvas (`applyStyleToCanvas`).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AdventureSettings, DownloadState, ImageUse, LocalModel, LoraRef } from '@shared/types'
 import { BUILTIN_STYLES, builtinStyle, resolveStyle, styleEditLoras, validStyle, type ImageStylePreset, type ResolvedStyle, type StyleStatus } from '@shared/image-styles'
 import { invoke, on } from '@/lib/api'
 import { saveImageChoice } from '@/lib/image-settings'
-import { useGenerateForm } from '@/features/generate/form'
 import { db, useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 
@@ -127,21 +126,16 @@ export async function applyStyleToUses(style: ImageStylePreset, uses: ImageUse[]
   return r
 }
 
-/** Set the Generate page up for a style: its model, settings and words (added to the end of the image prompt). */
-export async function applyStyleToGenerate(style: ImageStylePreset, optional: string[] = []): Promise<ResolvedStyle> {
+/**
+ * A style on the Infinite Canvas: the selected picture nodes take its model, settings and words (added to the end of
+ * their prompts); with none selected a new picture node does, on the open canvas or a new one.
+ */
+export async function applyStyleToCanvas(style: ImageStylePreset, optional: string[] = []): Promise<ResolvedStyle & { nodes: number }> {
   const r = await resolvedStyle(style, 'single', optional)
   const params: Record<string, unknown> = { ...r.params, ...(r.model ? { model: r.model } : {}), loras: r.loras }
-  useGenerateForm.getState().set((f) => {
-    const cur = f.prompt.image ?? ''
-    const have = cur.toLowerCase()
-    const add = (r.trigger ?? '')
-      .split(',')
-      .map((w) => w.trim())
-      .filter((w) => w && !have.includes(w.toLowerCase()))
-    const prompt = [cur.trim(), add.join(', ')].filter(Boolean).join(cur.trim() ? ', ' : '')
-    return { recipe: { ...f.recipe, image: r.recipeId }, params: { ...f.params, [r.recipeId]: { ...(f.params[r.recipeId] ?? {}), ...params } }, prompt: { ...f.prompt, image: prompt }, style: style.id }
-  })
-  return r
+  const { styleOnCanvas } = await import('@/features/canvas/entry')
+  const nodes = await styleOnCanvas(style, { recipeId: r.recipeId, params, trigger: r.trigger })
+  return { ...r, nodes }
 }
 
 /** Bytes as "6.7 GB" / "218 MB". */

@@ -12,7 +12,6 @@ import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Badge, Field, Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
-import { useGenerateForm } from '@/features/generate/form'
 import { useCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
 
@@ -238,8 +237,8 @@ function SavedNext({ doc }: { doc: ComfyWorkflowDoc }): React.JSX.Element {
   const uses = useMemo(() => (doc.kind === 'image' ? (Object.entries(IMAGE_USES) as [ImageUse, (typeof IMAGE_USES)[ImageUse]][]).filter(([, u]) => u.modes.includes(doc.mode)) : []), [doc])
   const [set, setSet] = useState<ImageUse[]>([])
   const openGenerate = (): void => {
-    useGenerateForm.getState().set((f) => ({ recipe: { ...f.recipe, [doc.kind]: recipeId } }))
-    navigate(`/generate/${doc.kind}`)
+    if (doc.kind === 'audio') return void navigate('/generate/audio')
+    void import('@/features/canvas/entry').then((m) => m.recipeOnCanvas(recipeId, doc.kind))
   }
   return (
     <div className="flex flex-col gap-4 px-5 py-4">
@@ -249,7 +248,7 @@ function SavedNext({ doc }: { doc: ComfyWorkflowDoc }): React.JSX.Element {
         ))}
       </ul>
       <Button variant="secondary" icon={<ImageIcon className="size-3.5" />} onClick={openGenerate} className="self-start">
-        Open it in Generate
+        {doc.kind === 'audio' ? 'Open it in Generate' : 'Open it on the canvas'}
       </Button>
       {uses.length > 0 && (
         <div>

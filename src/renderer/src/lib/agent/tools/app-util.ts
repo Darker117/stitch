@@ -23,6 +23,8 @@ export const ROUTES = [
   '/characters/chub',
   '/characters/:id',
   '/generate/:kind',
+  '/canvas',
+  '/canvas/:id',
   '/studio',
   '/studio/music/project/:id',
   '/studio/music/*',
@@ -65,7 +67,7 @@ export const MUSIC_LIBRARY_TABS: Record<string, string> = {
   trash: 'Trash'
 }
 
-const GENERATE_TABS: Record<string, string> = { image: 'images', video: 'video', audio: 'audio', voice: 'Voice studio' }
+const GENERATE_TABS: Record<string, string> = { audio: 'audio', voice: 'Voice studio' }
 
 // ─── things that open ────────────────────────────────────────────────────────
 
@@ -87,7 +89,8 @@ export const OPEN_KINDS: Record<string, OpenKind> = {
   daw_project: { col: 'dawProjects', label: 'Music project (DAW)', path: (id) => `/studio/music/project/${id}` },
   timeline: { col: 'timelines', label: 'Video timeline', path: (id) => `/studio/${id}` },
   project: { col: 'projects', label: 'Project', path: (id) => `/projects/${id}` },
-  agent_workspace: { col: 'workspaces', label: 'Agent workspace', path: (id) => `/agents/workspace/${id}` }
+  agent_workspace: { col: 'workspaces', label: 'Agent workspace', path: (id) => `/agents/workspace/${id}` },
+  canvas: { col: 'canvases', label: 'Infinite Canvas', path: (id) => `/canvas/${id}` }
 }
 
 /** Kind aliases models use. */
@@ -158,7 +161,9 @@ export async function describePage(path: string, search = ''): Promise<PageInfo>
       if (b === 'chub') return { page: 'Chub.ai browser (characters)' }
       return itemPage('character', b)
     case 'generate':
-      return { page: `Generate → ${GENERATE_TABS[b ?? 'image'] ?? b}` }
+      return { page: `Generate → ${GENERATE_TABS[b ?? 'audio'] ?? b}` }
+    case 'canvas':
+      return b ? itemPage('canvas', b, 'Infinite Canvas') : { page: 'Infinite Canvas (projects)' }
     case 'studio':
       if (!b) return { page: 'Studio (video editor home)' }
       if (b === 'music') {

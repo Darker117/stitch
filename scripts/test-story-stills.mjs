@@ -35,7 +35,9 @@ const STUBS = {
     export async function reloadLoaded() {}
     export function useCollection() { return [] }
     export function useCollectionLoaded() { return true }
-    export function useDoc() { return undefined }`,
+    export function useDoc() { return undefined }
+    export function useDocs(n, ids) { return ids.map(() => undefined) }
+    export function subscribeDoc() { return () => {} }`,
   '@/stores/toast': `
     const push = (level) => (title, detail) => (globalThis.__toasts ??= []).push({ level, title, detail })
     export const toast = { success: push('success'), error: push('error'), info: push('info') }

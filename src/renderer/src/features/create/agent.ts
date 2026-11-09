@@ -167,6 +167,16 @@ async function whereNow(chatId: ID): Promise<string | undefined> {
   }
 }
 
+/** The Canvas Agent's canvas this moment: its nodes, connections and what's selected (`@shared/canvas describeCanvas`). */
+async function canvasNow(chatId: ID): Promise<string | undefined> {
+  try {
+    const { canvasNote } = await import('@/features/canvas/agent/context')
+    return await canvasNote(chatId)
+  } catch {
+    return undefined
+  }
+}
+
 /** The page the user is on, in words (`app_state`'s description), for the system prompt. */
 async function currentPage(): Promise<string> {
   const { path, search } = useAppLocation.getState()
@@ -567,7 +577,8 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       const history = chat.messages.filter((m) => m.id !== msgId && !(m.role === 'assistant' && !m.toolCalls?.length && !m.compaction && (!m.content || m.content.startsWith('⚠'))))
       // An agent that works on what's on screen (the System Director) is told where the user is right now — as a note
       // at the end, so the system prompt (and the model's cache of the conversation) stays as it was.
-      const now = chatAgent(chat)?.context === 'screen' ? await whereNow(chat.id) : undefined
+      const ctxKind = chatAgent(chat)?.context
+      const now = ctxKind === 'screen' ? await whereNow(chat.id) : ctxKind === 'canvas' ? await canvasNow(chat.id) : undefined
       // The mind's felt sense for this step (their words perceived on the first), never saved to the chat.
       const mind = selfMind ? await invoke('mind:felt', { chatId, channel, text: asked || undefined, heard: step === 0 && !opts.urge, tags: !!(opts.voice && opts.voiceTags) }).catch(() => null) : null
       // A groggy or just-born mind is slow to answer.

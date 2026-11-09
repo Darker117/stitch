@@ -9,7 +9,7 @@ import type { ImageStyle } from '@shared/flows'
 import { baseFits, BUILTIN_STYLES, type ImageStylePreset, type StyleFile } from '@shared/image-styles'
 import { safeTriggers } from '@shared/civitai'
 import { invoke } from '@/lib/api'
-import { allStylesNow, applyStyleToGenerate, applyStyleToUses, findStyle, installStyle, STYLE_USES, styleSize, styleStatus, storyStylePatch } from '@/lib/image-styles'
+import { allStylesNow, applyStyleToCanvas, applyStyleToUses, findStyle, installStyle, STYLE_USES, styleSize, styleStatus, storyStylePatch } from '@/lib/image-styles'
 import { db } from '@/stores/db'
 import { useAppLocation } from '../app-nav'
 import { confirmed, fail, failed, list, ok, str } from '../helpers'
@@ -138,13 +138,13 @@ const imageStyle: AppTool = {
     name: 'image_style',
     group: 'images',
     description:
-      'Image style presets: a look with its exact base model, LoRAs (Civitai files pinned to exact versions), sampler settings and prompt words. Built in: anime (Plant Milk Walnut + Fine Anime Screencap), manga (the same checkpoint + Stylish Monochrome, optional hatching), cinematic (Krea 2 Turbo + Cinematic Movie Still), painterly (Krea 2 Turbo + Velvet’s Mythic Fantasy + Modern Fantasy Paint Art). list = every style and what it needs · status = one style’s files · install = download its missing files (ALWAYS the user’s yes first: the first call says what and how big; call again with confirm: true only after they agree) · apply = use it: to "story" (a story’s stills — named, or the one being played), "settings" (every kind of picture in Settings → Images except sheets and edits) or "generate" (the Generate page); its files must be installed · save = a new style from installed files you found (search_civitai → download_model → find_models): name, image_model, checkpoint, loras [{ name, strength }], trigger, settings · remove = delete a saved style.',
+      'Image style presets: a look with its exact base model, LoRAs (Civitai files pinned to exact versions), sampler settings and prompt words. Built in: anime (Plant Milk Walnut + Fine Anime Screencap), manga (the same checkpoint + Stylish Monochrome, optional hatching), cinematic (Krea 2 Turbo + Cinematic Movie Still), painterly (Krea 2 Turbo + Velvet’s Mythic Fantasy + Modern Fantasy Paint Art). list = every style and what it needs · status = one style’s files · install = download its missing files (ALWAYS the user’s yes first: the first call says what and how big; call again with confirm: true only after they agree) · apply = use it: to "story" (a story’s stills — named, or the one being played), "settings" (every kind of picture in Settings → Images except sheets and edits) or "canvas" (the selected picture nodes on the Infinite Canvas, else a new one); its files must be installed · save = a new style from installed files you found (search_civitai → download_model → find_models): name, image_model, checkpoint, loras [{ name, strength }], trigger, settings · remove = delete a saved style.',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'status', 'install', 'apply', 'save', 'remove'], description: 'Default list.' },
         style: { type: 'string', description: 'A style id or name.' },
-        to: { type: 'string', enum: ['story', 'settings', 'generate'], description: 'apply: where.' },
+        to: { type: 'string', enum: ['story', 'settings', 'canvas'], description: 'apply: where.' },
         story: { type: 'string', description: 'apply to a story: its id or title (default: the story being played now).' },
         extras: { type: 'array', items: { type: 'string' }, description: 'Optional files to switch on, by key from status (e.g. "lora:hatching", "lora:consistency").' },
         name: { type: 'string', description: 'save: the style’s name.' },
@@ -177,7 +177,7 @@ const imageStyle: AppTool = {
         const made = await styleFromArgs(args)
         if (typeof made === 'string') return fail(made)
         await db.put('imageStyles', made)
-        return ok({ saved: made.name, id: made.id, style: styleLine(made), next: `image_style { action: "apply", style: "${made.id}", to: "story" | "settings" | "generate" }` })
+        return ok({ saved: made.name, id: made.id, style: styleLine(made), next: `image_style { action: "apply", style: "${made.id}", to: "story" | "settings" | "canvas" }` })
       }
       const style = findStyle(str(args.style))
       if (!style) return fail(`No style called “${str(args.style)}” — list shows them (${allStylesNow().map((s) => s.id).join(', ')}).`)
@@ -224,11 +224,11 @@ const imageStyle: AppTool = {
           const r = await applyStyleToUses(style, STYLE_USES, extras)
           return ok({ applied: style.name, to: STYLE_USES, ...(r.notes.length ? { notes: r.notes } : {}) })
         }
-        if (to === 'generate') {
-          const r = await applyStyleToGenerate(style, extras)
-          return ok({ applied: style.name, to: 'the Generate page (Image)', image_model: r.recipeId, next: 'navigate to /generate/image, or generate_with_recipe with these settings.' })
+        if (to === 'canvas' || to === 'generate') {
+          const r = await applyStyleToCanvas(style, extras)
+          return ok({ applied: style.name, to: `${r.nodes} picture node${r.nodes === 1 ? '' : 's'} on the Infinite Canvas`, image_model: r.recipeId, next: 'run them with canvas_run, or generate_with_recipe with these settings.' })
         }
-        return fail('to: story, settings or generate.')
+        return fail('to: story, settings or canvas.')
       }
       return fail('action: list, status, install, apply, save or remove.')
     } catch (err) {

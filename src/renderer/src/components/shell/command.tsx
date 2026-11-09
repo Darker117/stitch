@@ -49,8 +49,18 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const all = useMemo<Cmd[]>(() => {
     const nav: (Cmd | false)[] = [
       { id: 'new', label: 'New chat', icon: <Plus />, group: 'Go to', run: go('/') },
-      { id: 'img', label: 'Generate image', icon: <Image />, group: 'Go to', run: go('/generate/image') },
-      { id: 'vid', label: 'Generate video', icon: <Video />, group: 'Go to', run: go('/generate/video') },
+      { id: 'img', label: 'Infinite Canvas — pictures and video', icon: <Image />, group: 'Go to', run: go('/canvas') },
+      {
+        id: 'vid',
+        label: 'New canvas',
+        icon: <Video />,
+        group: 'Go to',
+        run: async () => {
+          const { createCanvas } = await import('@/features/canvas/store')
+          navigate(`/canvas/${await createCanvas()}`)
+          onClose()
+        }
+      },
       { id: 'aud', label: 'Generate audio', icon: <Music />, group: 'Go to', run: go('/generate/audio') },
       { id: 'voi', label: 'Voices', icon: <Sparkles />, group: 'Go to', run: go('/generate/voice') },
       { id: 'sto', label: 'Stories', icon: <BookOpen />, group: 'Go to', run: go('/stories') },

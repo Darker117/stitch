@@ -271,10 +271,10 @@ export function CharacterDetail(): React.JSX.Element {
             </IconButton>
           }
         >
-          <MenuItem icon={<Sparkles />} onSelect={() => navigate('/generate/image', { state: { cast: [c.id] } })}>
+          <MenuItem icon={<Sparkles />} onSelect={() => void import('@/features/canvas/entry').then((m) => m.characterOnCanvas(c, 'image'))}>
             Generate a scene
           </MenuItem>
-          <MenuItem icon={<Clapperboard />} onSelect={() => navigate('/generate/video', { state: { cast: [c.id] } })}>
+          <MenuItem icon={<Clapperboard />} onSelect={() => void import('@/features/canvas/entry').then((m) => m.characterOnCanvas(c, 'video'))}>
             Make a video
           </MenuItem>
           <MenuItem icon={<BookOpen />} onSelect={() => navigate('/stories/new')}>

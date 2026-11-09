@@ -125,7 +125,7 @@ export interface AppSettings {
    * composer, the System Director): new things there start on it, and the place's things without a model of their own
    * follow it. null / unset = follow `defaultLlm` (Settings → Model server, the main one).
    */
-  areaLlm?: Partial<Record<'chat' | 'stories' | 'composer' | 'system', { connectorId: ID; model: string } | null>>
+  areaLlm?: Partial<Record<'chat' | 'stories' | 'composer' | 'system' | 'canvas', { connectorId: ID; model: string } | null>>
   defaultVoice?: { connectorId: ID }
   /**
    * Voice chat: `voice` = the voice it speaks with (picked in the voice chat window; unset = the default voice);
@@ -491,7 +491,7 @@ export interface Asset {
    * `three` = the 3D studio (id = 'studio'; `sub`: 'picture' = a picture to make a model from, 'model' = a 3D model,
    * 'motion' = an animation, 'export' = a model exported with its rig / animations).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene' | 'mind' | 'apps' | 'studioapp'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene' | 'mind' | 'apps' | 'studioapp' | 'canvas'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -2176,6 +2176,8 @@ export type CollectionName =
   | 'workspaces'
   | 'productions'
   | 'longScenes'
+  | 'canvases'
+  | 'canvasSubjects'
   | 'radioStations'
   | 'imageStyles'
   | 'comfyWorkflows'
@@ -2215,6 +2217,10 @@ export interface CollectionMap {
   productions: import('./production').Production
   /** Long scenes: up to 3 minutes of video as consecutive H3 clips, joined (`@shared/long-scene`). */
   longScenes: import('./long-scene').LongScene
+  /** Infinite canvases: nodes that make pictures, clips, sound and text, connected (`@shared/canvas`). */
+  canvases: import('./canvas').CanvasDoc
+  /** The canvas's Subjects: named sets of references that travel together. */
+  canvasSubjects: import('./canvas').CanvasSubject
   /** Live radio stations the user saved (music studio → Radio, `@shared/webradio`). */
   radioStations: import('./webradio').SavedStation
   /** Image style presets people and agents saved (`@shared/image-styles`; the built-in ones live in code). */
