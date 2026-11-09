@@ -4,12 +4,13 @@
 // Composition Prompt (each shot's picture and motion prompts) — then Batch Generate Storyboards / Videos lays out a
 // group of picture nodes (references wired in) and one of clip nodes (each starting on its storyboard frame).
 import { AnimatePresence, motion } from 'motion/react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Check, FileText, ImagePlus, MoreHorizontal, Plus, Sparkles, Trash2, Upload, UserRound, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { nanoid } from 'nanoid'
 import {
   inputsOf,
+  nodeSize,
   SHOT_DISTANCES,
   type CanvasNodeData,
   type ScriptAsset,
@@ -23,14 +24,14 @@ import { AssetThumb, pickAndImport } from '@/components/media'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
-import { Menu, MenuItem } from '@/components/ui/overlay'
+import { Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { errorText, parseJsonLoose, streamLlm } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { areaLlm } from '@/lib/llm'
 import { db, useCollection, useDoc } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { runNode } from './run'
-import { addNode, connect, docNow, groupSelection, nodeData, selectOnly, updateNode, useCanvas } from './store'
+import { addNode, connect, docNow, freeSpot, groupSelection, nodeData, selectOnly, updateNode, useCanvas } from './store'
 
 const EMPTY: ScriptState = { phase: 'initial', step: 1, language: 'English', style: '', assets: [], shots: [] }
 const stateOf = (d: CanvasNodeData | undefined): ScriptState => ({ ...EMPTY, ...(d?.script ?? {}) })
@@ -226,9 +227,20 @@ function generateAsset(id: ID, asset: ScriptAsset): void {
   if (!me) return
   const k = s.assets.findIndex((a) => a.id === asset.id)
   const prompt = `${asset.type === 'character' ? 'Character reference, full body, plain background' : asset.type === 'scene' ? 'Establishing view of the location, nobody in it' : 'Product shot of the prop, plain background'}: ${asset.name}. ${asset.description}${s.style ? `\nStyle: ${s.style}` : ''}`
-  const nid = addNode('image', { x: me.position.x - 420 - (k % 3) * 360, y: me.position.y + 420 + Math.floor(k / 3) * 460 }, { label: asset.name.slice(0, 60), gen: { prompt, params: { aspect: asset.type === 'scene' ? '16:9' : '3:4' }, count: 1 } }, { select: false })
+  const data = { label: asset.name.slice(0, 60), gen: { prompt, params: { aspect: asset.type === 'scene' ? '16:9' : '3:4' }, count: 1 } }
+  const at = freeSpot({ x: me.position.x - 420 - (k % 3) * 360, y: me.position.y + 420 + Math.floor(k / 3) * 460 }, nodeSize({ type: 'image', data: { createdAt: 0, updatedAt: 0, ...data } as CanvasNodeData }))
+  const nid = addNode('image', at, data, { select: false })
   setScript(id, (cur) => ({ assets: cur.assets.map((a) => (a.id === asset.id ? { ...a, nodeId: nid } : a)) }))
   void runNode(nid)
+}
+
+/** Where a batch of `n` nodes in rows of four (`w` × `h` a cell) fits as a block — its group's frame included — on nobody. */
+function blockSpot(at: { x: number; y: number }, n: number, w: number, h: number): { x: number; y: number } {
+  const cols = Math.min(4, Math.max(1, n))
+  const rows = Math.ceil(n / 4)
+  const pad = 60
+  const p = freeSpot({ x: at.x - pad, y: at.y - pad }, { width: cols * w + pad * 2, height: rows * h + pad * 2 })
+  return { x: p.x + pad, y: p.y + pad }
 }
 
 /** Batch Generate Storyboards: a group of picture nodes, one per shot, each with its assets' pictures wired in. */
@@ -237,8 +249,9 @@ export function batchStoryboards(id: ID): void {
   const me = docNow().nodes.find((n) => n.id === id)
   if (!me || !s.shots.length) return
   const made: ID[] = []
+  const o = blockSpot({ x: me.position.x + 420, y: me.position.y }, s.shots.length, 600, 420)
   s.shots.forEach((shot, k) => {
-    const nid = addNode('image', { x: me.position.x + 420 + (k % 4) * 600, y: me.position.y + Math.floor(k / 4) * 420 }, { label: `Storyboard Shot ${shot.number}`, gen: { prompt: shot.imagePrompt || shot.description, params: { aspect: '16:9' }, count: 1 } }, { select: false })
+    const nid = addNode('image', { x: o.x + (k % 4) * 600, y: o.y + Math.floor(k / 4) * 420 }, { label: `Storyboard Shot ${shot.number}`, gen: { prompt: shot.imagePrompt || shot.description, params: { aspect: '16:9' }, count: 1 } }, { select: false })
     for (const a of shot.assetIds) {
       const asset = s.assets.find((x) => x.id === a)
       const src = asset?.nodeId && docNow().nodes.find((n) => n.id === asset.nodeId)
@@ -258,8 +271,9 @@ export function batchVideos(id: ID): void {
   const me = docNow().nodes.find((n) => n.id === id)
   if (!me || !s.shots.length) return
   const made: ID[] = []
+  const o = blockSpot({ x: me.position.x + 420, y: me.position.y + 1100 }, s.shots.length, 640, 420)
   s.shots.forEach((shot, k) => {
-    const nid = addNode('video', { x: me.position.x + 420 + (k % 4) * 640, y: me.position.y + 1100 + Math.floor(k / 4) * 420 }, { label: `Video Shot ${shot.number}`, gen: { prompt: shot.videoPrompt || shot.description, params: { duration: shot.duration, aspect: '16:9' }, mode: 'frames' } }, { select: false })
+    const nid = addNode('video', { x: o.x + (k % 4) * 640, y: o.y + Math.floor(k / 4) * 420 }, { label: `Video Shot ${shot.number}`, gen: { prompt: shot.videoPrompt || shot.description, params: { duration: shot.duration, aspect: '16:9' }, mode: 'frames' } }, { select: false })
     if (shot.imageNodeId && docNow().nodes.some((n) => n.id === shot.imageNodeId)) connect(shot.imageNodeId, nid)
     made.push(nid)
     setScript(id, (cur) => ({ shots: cur.shots.map((x) => (x.id === shot.id ? { ...x, videoNodeId: nid } : x)) }))
@@ -281,6 +295,16 @@ export function StoryboardEditor(): React.JSX.Element | null {
 function Editor({ id, s }: { id: ID; s: ScriptState }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const close = (): void => useCanvas.setState({ scriptOpen: null })
+  // Escape closes it like any overlay (a menu or dialog open inside it closes first)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (document.querySelector('[role=menu], [data-radix-popper-content-wrapper], [role=dialog]:not([data-storyboard])')) return
+      close()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   const ready = s.assets.filter((a) => a.assetId).length
   const composed = s.shots.filter((x) => x.imagePrompt && !x.dirty).length
   const steps = [
@@ -289,7 +313,7 @@ function Editor({ id, s }: { id: ID; s: ScriptState }): React.JSX.Element {
     { n: 3 as const, title: 'Composition Prompt', sub: `${composed}/${s.shots.length} Composited` }
   ]
   return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex flex-col bg-[color-mix(in_oklab,var(--bg)_88%,transparent)] backdrop-blur-xl" onKeyDown={(e) => e.stopPropagation()}>
+    <motion.div role="dialog" aria-modal="true" aria-label="Storyboard" data-storyboard initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex flex-col bg-[color-mix(in_oklab,var(--bg)_88%,transparent)] backdrop-blur-xl" onKeyDown={(e) => e.stopPropagation()}>
       <div className="flex shrink-0 items-center justify-center gap-6 px-6 pt-5 pb-4 max-md:gap-2 max-md:px-3">
         {steps.map((st, k) => (
           <div key={st.n} className="flex items-center gap-6 max-md:gap-2">
@@ -383,18 +407,17 @@ function ShotTable({ id, s, prompts }: { id: ID; s: ScriptState; prompts: boolea
         {s.shots.map((shot) => (
           <tr key={shot.id}>
             <td className={cn(cell, 'min-w-0 font-semibold text-fg')}>{shot.number}</td>
-            <td className={cn(cell, 'min-w-[80px]')}>
-              <input type="number" min={4} max={15} value={shot.duration} onChange={(e) => patch(shot.id, { duration: Math.min(15, Math.max(4, Number(e.target.value) || 5)) })} className="milled-field h-7 w-14 rounded-md px-1.5 text-[12px]" title="Range: 4–15s" />s
+            <td className={cn(cell, 'min-w-[88px]')}>
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <input type="number" min={4} max={15} value={shot.duration} onChange={(e) => patch(shot.id, { duration: Math.min(15, Math.max(4, Number(e.target.value) || 5)) })} className="milled-field h-7 w-14 rounded-md px-1.5 text-[12px]" title="Range: 4–15s" aria-label={`Shot ${shot.number} length in seconds`} />
+                <span className="text-fg-3">s</span>
+              </span>
             </td>
             <td className={cn(cell, 'min-w-[260px]')}>
               <EditCell value={shot.description} onChange={(v) => patch(shot.id, { description: v })} wide />
             </td>
             <td className={cell}>
-              <select value={shot.shotDesign} onChange={(e) => patch(shot.id, { shotDesign: e.target.value })} className="milled-field h-7 rounded-md px-1.5 text-[12px]">
-                {SHOT_DISTANCES.map((d) => (
-                  <option key={d}>{d}</option>
-                ))}
-              </select>
+              <Select size="sm" value={shot.shotDesign} onChange={(v) => patch(shot.id, { shotDesign: v })} options={SHOT_DISTANCES.map((d) => ({ value: d, label: d }))} className="w-[150px]" />
             </td>
             <td className={cell}>
               <EditCell value={shot.lighting} onChange={(v) => patch(shot.id, { lighting: v })} />

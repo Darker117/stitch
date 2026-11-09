@@ -73,12 +73,14 @@ import {
   copySelection,
   deleteCanvas,
   duplicateSelection,
+  freeSpot,
   groupSelection,
   onEdgesChange,
   onNodesChange,
   openCanvas,
   pasteNodes,
   redo,
+  removeEdge,
   removeNodes,
   selectedIds,
   selectOnly,
@@ -154,15 +156,31 @@ function Editor(): React.JSX.Element {
   }, [])
 
   const toFlow = useCallback((x: number, y: number) => flow.screenToFlowPosition({ x, y }), [flow])
+  // (the flow's own box already ends where the Agent panel starts)
   const centerOfView = (): { x: number; y: number } => {
     const r = wrap.current?.getBoundingClientRect()
-    return toFlow((r?.left ?? 0) + (r?.width ?? 800) / 2 - (panels.agent ? AGENT_W / 2 : 0), (r?.top ?? 0) + (r?.height ?? 600) / 2)
+    return toFlow((r?.left ?? 0) + (r?.width ?? 800) / 2, (r?.top ?? 0) + (r?.height ?? 600) / 2)
+  }
+  /** The canvas on screen in flow coordinates, less the header and the bottom bar. */
+  const viewBox = (): { x: number; y: number; width: number; height: number } | undefined => {
+    const r = wrap.current?.getBoundingClientRect()
+    if (!r) return undefined
+    const a = toFlow(r.left + 24, r.top + 96)
+    const b = toFlow(r.right - 24, r.bottom - 84)
+    return { x: a.x, y: a.y, width: Math.max(0, b.x - a.x), height: Math.max(0, b.y - a.y) }
   }
 
   /** A new node of a type: at the menu's point, else the middle of the view; from a dropped connection, connected. */
   const create = (type: CanvasNodeType, at?: MenuAt): ID => {
     const p = at?.flow ?? centerOfView()
-    const id = addNode(type, p, undefined, { centered: !at?.from, select: true })
+    // Not on top of what's there: the nearest free spot on screen (a menu's point stays).
+    const size0 = nodeSize({ type, data: { label: '', createdAt: 0, updatedAt: 0 } as CanvasNodeData })
+    const view = at ? undefined : viewBox()
+    const spot = at ? p : freeSpot({ x: p.x - size0.width / 2, y: p.y - size0.height / 2 }, size0, view)
+    const id = addNode(type, at ? p : spot, undefined, { centered: !!at && !at.from, select: true })
+    // no room left on screen: the view goes to where it landed
+    if (view && (spot.x < view.x || spot.y < view.y || spot.x + size0.width > view.x + view.width || spot.y + size0.height > view.y + view.height))
+      void flow.setCenter(spot.x + size0.width / 2, spot.y + size0.height / 2, { duration: 300, zoom: flow.getZoom() })
     if (at?.from) {
       // the dropped end is where the new node's handle goes
       const size = nodeSize({ type, data: (useCanvas.getState().nodes.find((n) => n.id === id)?.data ?? {}) as CanvasNodeData })
@@ -179,20 +197,25 @@ function Editor(): React.JSX.Element {
   }
 
   /** Media into nodes (upload, drop, paste): pictures, clips and sounds, side by side from a point. */
-  const placeMedia = (assets: Asset[], at: { x: number; y: number }): void => {
+  // `free`: no point was chosen (the middle of the view) — each goes to the nearest free spot on screen
+  const placeMedia = (assets: Asset[], at: { x: number; y: number }, free = false): void => {
     let x = at.x
+    const view = free ? viewBox() : undefined
     for (const a of assets) {
       const type = a.kind === 'video' ? 'video' : a.kind === 'audio' ? 'audio' : a.kind === 'image' ? 'image' : null
       if (!type) continue
-      const id = addNode(type, { x, y: at.y }, { assetId: a.id, takes: [a.id], source: 'upload', label: a.name.slice(0, 60), naturalWidth: a.width, naturalHeight: a.height, duration: a.duration }, { select: false })
-      x += nodeSize({ type, data: (useCanvas.getState().nodes.find((n) => n.id === id)?.data ?? {}) as CanvasNodeData }).width + 60
+      const data = { assetId: a.id, takes: [a.id], source: 'upload' as const, label: a.name.slice(0, 60), naturalWidth: a.width, naturalHeight: a.height, duration: a.duration }
+      const size = nodeSize({ type, data: { createdAt: 0, updatedAt: 0, ...data } as CanvasNodeData })
+      const pos = free ? freeSpot({ x, y: at.y - size.height / 2 }, size, view) : { x, y: at.y }
+      addNode(type, pos, data, { select: false })
+      x = pos.x + size.width + 60
     }
     if (assets.length) toast.success(`${assets.length} file${assets.length === 1 ? '' : 's'} added to canvas`)
   }
   const upload = async (at?: { x: number; y: number }): Promise<void> => {
     const paths = await invoke('sys:pickFiles', { multi: true, filters: [{ name: 'Pictures, video and audio', extensions: [...ACCEPT.image, ...ACCEPT.video, ...ACCEPT.audio] }] })
     if (!paths.length) return
-    placeMedia(await importFiles(paths), at ?? centerOfView())
+    placeMedia(await importFiles(paths), at ?? centerOfView(), !at)
   }
 
   // ——— keyboard (Loova's shortcuts) ———
@@ -200,6 +223,8 @@ function Editor(): React.JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       const t = e.target as HTMLElement | null
       if (t && (t.closest('input, textarea, [contenteditable=true], [role=dialog]') || t.isContentEditable)) return
+      // A modal on top (a dialog, a menu, the picture lightbox): the canvas under it isn't being worked on.
+      if (document.body.style.pointerEvents === 'none' || document.querySelector('[aria-modal="true"]')) return
       const mod = e.ctrlKey || e.metaKey
       const k = e.key.toLowerCase()
       if (e.key === ' ' && !e.repeat) setSpace(true)
@@ -216,6 +241,18 @@ function Editor(): React.JSX.Element {
       if (e.shiftKey && k === 'g') {
         const g = useCanvas.getState().nodes.find((n) => n.selected && n.type === 'group')
         if (g) ungroupNode(g.id)
+        return
+      }
+      // Delete / Backspace: the selected nodes and connections (handled here with the other shortcuts, so a quick tap
+      // counts like a held key)
+      if (k === 'delete' || k === 'backspace') {
+        const s = useCanvas.getState()
+        const ns = s.nodes.filter((n) => n.selected).map((n) => n.id)
+        const es = s.edges.filter((x) => x.selected).map((x) => x.id)
+        if (!ns.length && !es.length) return
+        e.preventDefault()
+        if (ns.length) removeNodes(ns)
+        for (const x of es) removeEdge(x)
         return
       }
       if (mod) return
@@ -242,7 +279,7 @@ function Editor(): React.JSX.Element {
       const files = [...(e.clipboardData?.files ?? [])].map((f) => window.stitch.pathForFile(f)).filter(Boolean)
       if (!files.length) return
       e.preventDefault()
-      placeMedia(await importFiles(files), centerOfView())
+      placeMedia(await importFiles(files), centerOfView(), true)
     }
     window.addEventListener('keydown', onKey)
     window.addEventListener('keyup', onUp)
@@ -259,6 +296,13 @@ function Editor(): React.JSX.Element {
       connecting.current = false
       if (state.isValid || !state.fromNode) return
       const p = 'changedTouches' in event ? event.changedTouches[0] : event
+      // Dropped on another node (not just its handle): connect to it, like Loova.
+      const over = (document.elementFromPoint(p.clientX, p.clientY) as HTMLElement | null)?.closest('.react-flow__node')?.getAttribute('data-id')
+      if (over && over !== state.fromNode.id) {
+        const r = state.fromHandle?.type === 'target' ? connect(over, state.fromNode.id) : connect(state.fromNode.id, over)
+        if (!r.ok) toast.info(r.why)
+        return
+      }
       setMenu({ x: p.clientX, y: p.clientY, flow: toFlow(p.clientX, p.clientY), from: { nodeId: state.fromNode.id, handle: state.fromHandle?.type === 'target' ? 'target' : 'source' } })
     },
     [toFlow]
@@ -307,7 +351,13 @@ function Editor(): React.JSX.Element {
           onConnectStart={() => (connecting.current = true)}
           onConnectEnd={onConnectEnd}
           isValidConnection={(c) => c.source !== c.target}
-          onPaneClick={() => setMenu(null)}
+          onPaneClick={() => {
+            setMenu(null)
+            // The pane swallows the mousedown (it pans), so a text box would keep the focus and take the canvas's
+            // shortcuts (Ctrl+Z, Delete) as typing: clicking the empty canvas lets go of it, like clicking anywhere else.
+            const a = document.activeElement as HTMLElement | null
+            if (a && a !== document.body && a.closest('input, textarea, select, [contenteditable=true]')) a.blur()
+          }}
           onDoubleClick={(e) => {
             const t = e.target as HTMLElement
             if (!t.classList.contains('react-flow__pane')) return
@@ -339,7 +389,7 @@ function Editor(): React.JSX.Element {
           panOnScroll={false}
           zoomOnScroll
           multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
-          deleteKeyCode={['Delete', 'Backspace']}
+          deleteKeyCode={null}
           snapToGrid={snap}
           snapGrid={[20, 20]}
           elevateNodesOnSelect
@@ -383,7 +433,7 @@ function Editor(): React.JSX.Element {
           </motion.aside>
         )}
       </AnimatePresence>
-      <AnimatePresence>{panels.assets && <AssetPanel onApply={(assets) => placeMedia(assets, centerOfView())} />}</AnimatePresence>
+      <AnimatePresence>{panels.assets && <AssetPanel onApply={(assets) => placeMedia(assets, centerOfView(), true)} />}</AnimatePresence>
       <PointMenu at={menu ? { x: menu.x, y: menu.y } : null} onClose={() => setMenu(null)}>
         {menu?.from ? <MenuLabel>Generate from This Node</MenuLabel> : <MenuLabel>Add Node</MenuLabel>}
         <AddItems onPick={(t) => create(t, menu)} order={menu?.from ? ['image', 'video', 'audio', 'text', 'script'] : ['text', 'image', 'audio', 'video', 'script']} prefix={menu?.from ? '' : 'New '} />
@@ -416,7 +466,7 @@ function Editor(): React.JSX.Element {
           Delete
         </MenuItem>
       </PointMenu>
-      <HistoryDialog onUse={(a) => placeMedia([a], centerOfView())} />
+      <HistoryDialog onUse={(a) => placeMedia([a], centerOfView(), true)} />
       <ShortcutsDialog />
       <VideoTrimDialog />
       <SubjectDialog />
@@ -484,7 +534,7 @@ function Header(): React.JSX.Element {
           >
             Create New Project
           </MenuItem>
-          <MenuItem danger icon={<Trash2 />} onSelect={() => setConfirm(true)}>
+          <MenuItem danger icon={<Trash2 />} onSelect={() => setTimeout(() => setConfirm(true), 0)}>
             Delete project
           </MenuItem>
         </Menu>

@@ -140,6 +140,7 @@ export function StrataLoadingFloat({ phone }: { phone?: boolean }): React.JSX.El
   ]
   return (
     <motion.div
+      data-popout="strata"
       className={cn('fixed z-40', phone ? 'inset-x-3' : 'right-[calc(var(--sar,0px)+16px)] w-[300px]')}
       style={phone ? { bottom: `calc(var(--tabbar, 64px) + var(--sab, 0px) + 10px)` } : { bottom: 'calc(var(--sab, 0px) + 16px)' }}
       initial={{ opacity: 0, y: 24, scale: 0.96 }}
@@ -219,6 +220,7 @@ function ReadingCard({ reading, now, phone, tray, dock, right, lift, onHide }: {
   ]
   return (
     <motion.div
+      data-popout="strata"
       className={cn('fixed z-40', phone ? 'inset-x-3' : 'right-[calc(var(--sar,0px)+16px)] w-[300px]')}
       style={phone ? { bottom: `calc(var(--tabbar, 64px) + var(--sab, 0px) + 10px)` } : { bottom: 'calc(var(--sab, 0px) + 16px)' }}
       initial={{ opacity: 0, y: 24, scale: 0.96 }}

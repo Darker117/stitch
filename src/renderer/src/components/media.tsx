@@ -1,5 +1,5 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
-import { lazy, Suspense, useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Box, Check, Download, FastForward, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, RefreshCw, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
 import { canRegenerate, regenerate } from '@/lib/regenerate'
@@ -231,10 +231,26 @@ function LightboxMedia({ asset }: { asset: Asset }): React.JSX.Element {
 /** Full-screen viewer with metadata and actions. */
 export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | null; onClose: () => void; actions?: (a: Asset) => ReactNode }): React.JSX.Element {
   const asset = useDoc('assets', assetId)
+  const shown = !!(assetId && asset)
+  // Escape closes it, like every other overlay
+  useEffect(() => {
+    if (!shown) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // a menu or dialog opened from the lightbox closes first
+      if (document.querySelector('[role=menu], [data-radix-popper-content-wrapper]')) return
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [shown, onClose])
   return (
     <AnimatePresence>
       {assetId && asset && (
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label={asset.name || 'Picture'}
           className="fixed inset-0 z-50 flex bg-black/80 backdrop-blur-md max-md:flex-col"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}

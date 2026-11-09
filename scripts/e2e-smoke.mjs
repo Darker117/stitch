@@ -5,7 +5,7 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,canvas,video,scene,chat,plan,story,info,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,canvas,canvas-ui,video,scene,chat,plan,story,info,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 //   --real-llm <OpenAI-compatible base URL> --real-llm-model <id> --only info-real  — a story played on a real text model
 //   with the INFO box (the narrator keeping it, then Stitch), every box printed for a person to judge
@@ -71,6 +71,17 @@ let passageNo = 0
 function reply(body) {
   const system = String(body.messages?.find((m) => m.role === 'system')?.content ?? '')
   const lastText = String(body.messages?.at(-1)?.content ?? '')
+  // The Infinite Canvas: the Script & Storyboard node's writer and its prompt composer.
+  if (/You are a storyboard artist and cinematographer/.test(system))
+    return JSON.stringify({
+      style: 'Moody teal and amber, painterly',
+      assets: [{ type: 'character', name: 'Keeper', description: 'an old lighthouse keeper in a yellow coat' }, { type: 'scene', name: 'Lamp room', description: 'a glass lamp room at the top of the tower' }],
+      shots: [
+        { duration: 5, description: 'The keeper climbs the last steps.', shot_design: 'Wide Shot', lighting: 'dusk', dialogue: [], sound: 'wind', camera: 'slow push-in', assets: ['Keeper'] },
+        { duration: 6, description: 'He lights the great lamp.', shot_design: 'Close-Up', lighting: 'warm glow', dialogue: [{ kind: 'dialogue', speaker: 'Keeper', text: 'There you are.' }], sound: 'a click, a hum', camera: 'static', assets: ['Keeper', 'Lamp room'] }
+      ]
+    })
+  if (/You write prompts for image and video models from storyboard shots/.test(system)) return JSON.stringify({ image_prompt: 'composed picture prompt', video_prompt: 'composed motion prompt' })
   // The living world's director: what the others want and will do next.
   if (/You are the director behind an interactive story/.test(system))
     return JSON.stringify({
@@ -138,6 +149,13 @@ function reply(body) {
   }
   return 'Hello from the mock model — everything is working.'
 }
+/** The Canvas Agent builds once (a canvas_edit call), then answers in words. */
+function agentCall(body) {
+  const system = String(body.messages?.find((m) => m.role === 'system')?.content ?? '')
+  if (!/You are the Canvas Agent/.test(system) || !body.tools?.some((t) => t.function?.name === 'canvas_edit')) return null
+  if ((body.messages ?? []).some((m) => m.role === 'tool')) return null
+  return { name: 'canvas_edit', arguments: JSON.stringify({ operations: [{ op: 'add_node', node_type: 'text', client_id: 'brief', content: 'Agent brief: a lighthouse at dusk' }, { op: 'add_node', node_type: 'image', client_id: 'pic', label: 'Agent picture', prompt: 'a lighthouse at dusk' }, { op: 'add_connection', source: 'brief', target: 'pic' }] }) }
+}
 const llm = createServer((req, res) => {
   let raw = ''
   req.on('data', (c) => (raw += c))
@@ -150,6 +168,14 @@ const llm = createServer((req, res) => {
     try {
       body = JSON.parse(raw || '{}')
     } catch {}
+    const tool = agentCall(body)
+    if (tool && body.stream) {
+      llmRequests.push({ all: '', full: '', last: '', system: 'canvas agent', reply: `tool ${tool.name}` })
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_canvas', type: 'function', function: { name: tool.name, arguments: tool.arguments } }] } }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 } })}\n\n`)
+      return res.end('data: [DONE]\n\n')
+    }
     const text = reply(body)
     llmRequests.push({ all: (body.messages ?? []).map((m) => String(m.content ?? '')).join('\n\n'), full: String(body.messages?.[0]?.content ?? ''), last: String(body.messages?.at(-1)?.content ?? ''), system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /what you remember of them lately|your other conversations lately/.test(String(m.content ?? ''))), remembered: /## What you remember about[\s\S]*sister is called Mia/.test(String(body.messages?.[0]?.content ?? '')), pastChats: /## Your other conversations lately/.test(String(body.messages?.[0]?.content ?? '')), temperature: body.temperature })
     if (body.stream) {
@@ -404,6 +430,564 @@ async function main() {
     } catch (err) {
       check('canvas flow', false, err.message)
     }
+  }
+
+  if (want('canvas-ui')) {
+    console.log('\nthe Infinite Canvas, button by button (real mouse and keyboard)')
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+    const visible = `(e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden' }`
+    const byLabel = (label) => `[...document.querySelectorAll('[aria-label]')].filter(${visible}).find((e) => e.getAttribute('aria-label') === ${JSON.stringify(label)})`
+    const byText = (text, sel = 'button, [role=menuitem], [role=tab], [role=option], a, label, span, div') => `[...document.querySelectorAll(${JSON.stringify(sel)})].filter(${visible}).find((e) => e.textContent.trim() === ${JSON.stringify(text)})`
+    const byTextIn = (scope, text, sel = 'button, [role=menuitem]') => `[...document.querySelectorAll(${JSON.stringify(scope)})].flatMap((x) => [...x.querySelectorAll(${JSON.stringify(sel)})]).filter(${visible}).find((e) => e.textContent.trim().includes(${JSON.stringify(text)}))`
+    const nodeEl = (id) => `document.querySelector('.react-flow__node[data-id=${JSON.stringify(id)}]')`
+    const rectOf = (expr) => run(`const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, l: r.left, t: r.top, w: r.width, h: r.height }`)
+    const mouse = (type, x, y, o = {}) => call('Input.dispatchMouseEvent', { type, x, y, button: o.button ?? 'left', buttons: type === 'mouseReleased' ? 0 : o.button === 'right' ? 2 : 1, clickCount: o.clickCount ?? 1, modifiers: o.modifiers ?? 0 })
+    const clickAt = async (x, y, o = {}) => {
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: o.modifiers ?? 0 })
+      await mouse('mousePressed', x, y, o)
+      await mouse('mouseReleased', x, y, o)
+      await sleep(o.wait ?? 350)
+    }
+    const click = async (expr, o = {}) => {
+      const r = await rectOf(expr)
+      if (!r) throw new Error(`nothing to click: ${o.what ?? expr.slice(0, 120)}`)
+      const x = o.at ? r.l + o.at.x : r.x
+      const y = o.at ? r.t + o.at.y : r.y
+      // a person can only click what they can see: something staying on top of it (a pop-out, an overlay) fails the
+      // step; a toast fading or a dialog closing is waited out
+      const coverOf = () => run(`const el = ${expr}; const h = document.elementFromPoint(${x}, ${y}); if (!el || !h || el === h || el.contains(h)) return null; return (h.getAttribute('aria-label') || h.textContent || '').trim().slice(0, 60) + ' <' + h.tagName.toLowerCase() + '.' + String(h.className?.baseVal ?? h.className ?? '').split(' ').slice(0, 3).join('.') + '>'`)
+      let cover = await coverOf()
+      for (let k = 0; cover && k < 16; k++) {
+        await sleep(400)
+        cover = await coverOf()
+      }
+      if (cover) throw new Error(`${o.what ?? expr.slice(0, 80)} is covered by ${cover}`)
+      await clickAt(x, y, o)
+      return r
+    }
+    const clickNode = async (nid, o = {}) => {
+      // retried for a few seconds: a dialog fading out, the canvas sliding into place
+      let pt = null
+      for (let k = 0; !pt && k < 16; k++) {
+        if (k) await sleep(400)
+        pt = await run(`const el = document.querySelector('.react-flow__node[data-id=' + JSON.stringify(${JSON.stringify(nid ?? '')}) + ']'); if (!el) return null; const r = el.getBoundingClientRect()
+        for (let y = r.top + 24; y < r.bottom - 8; y += 18) for (let x = r.left + 24; x < r.right - 8; x += 18) { const h = document.elementFromPoint(x, y); if (h && h.closest('.react-flow__node') === el && !h.closest('button, input, textarea, .react-flow__handle')) return { x, y } }
+        return null`)
+      }
+      if (!pt) throw new Error(`node ${nid} isn't on screen where it can be clicked`)
+      await clickAt(pt.x, pt.y, o)
+    }
+    const fitAll = async () => {
+      await key('Escape')
+      const p = await paneSpot().catch(() => null)
+      if (p) await clickAt(p.x, p.y)
+      await key('0')
+      await sleep(500)
+    }
+    const noDialog = () => until(`return ![...document.querySelectorAll('[role=dialog], [role=alertdialog]')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 }) && document.body.style.pointerEvents !== 'none'`, 'the dialog closing', 6000)
+    const dblAt = async (x, y) => {
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      await mouse('mousePressed', x, y, { clickCount: 1 })
+      await mouse('mouseReleased', x, y, { clickCount: 1 })
+      await mouse('mousePressed', x, y, { clickCount: 2 })
+      await mouse('mouseReleased', x, y, { clickCount: 2 })
+      await sleep(400)
+    }
+    const drag = async (from, to, steps = 12) => {
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y })
+      await mouse('mousePressed', from.x, from.y)
+      for (let k = 1; k <= steps; k++) await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + ((to.x - from.x) * k) / steps, y: from.y + ((to.y - from.y) * k) / steps, buttons: 1 })
+      await mouse('mouseReleased', to.x, to.y)
+      await sleep(450)
+    }
+    const VK = { Enter: 13, Escape: 27, Delete: 46, Backspace: 8, Tab: 9, '0': 48, '=': 187, '-': 189, a: 65, c: 67, d: 68, g: 71, h: 72, v: 86, z: 90 }
+    const key = async (k, modifiers = 0) => {
+      const code = k.length === 1 ? (/[a-z]/.test(k) ? `Key${k.toUpperCase()}` : k === '0' ? 'Digit0' : k === '=' ? 'Equal' : 'Minus') : k
+      await call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code, windowsVirtualKeyCode: VK[k] ?? 0, modifiers })
+      await call('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: VK[k] ?? 0, modifiers })
+      await sleep(350)
+    }
+    const type = async (text) => {
+      await call('Input.insertText', { text })
+      await sleep(250)
+    }
+    const CTRL = 2
+    const SHIFT = 8
+    const doc = () => run(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]?.split(/[?#]/)[0]; return id ? S.db.get('canvases', id) ?? null : null`)
+    const nodesNow = async () => (await run(`return [...document.querySelectorAll('.react-flow__node')].map((e) => ({ id: e.getAttribute('data-id'), type: [...e.classList].find((c) => c.startsWith('react-flow__node-'))?.slice(17), sel: e.classList.contains('selected') }))`)) ?? []
+    const paneSpot = async () => {
+      // an empty spot of the canvas with room around it (a node made there fits): nothing but the canvas under
+      // the point and 70 px either way — never a node, the bottom bar, the header or a pop-out
+      const p = await run(`const pane = document.querySelector('.react-flow__pane'); const r = pane.getBoundingClientRect()
+        const bare = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === pane || h.classList.contains('react-flow__background') || !!h.closest('.react-flow__background')) && !h.closest('.react-flow__node, .react-flow__edge') }
+        for (let y = r.top + r.height - 150; y > r.top + 110; y -= 30) for (let x = r.left + 110; x < r.left + r.width - 110; x += 30)
+          if ([[0, 0], [-70, -70], [70, -70], [-70, 70], [70, 70], [140, 0]].every(([dx, dy]) => bare(x + dx, y + dy))) return { x, y }
+        return null`)
+      if (!p) throw new Error('no empty spot on the canvas')
+      return p
+    }
+    let stepNo = 0
+    let canvasHash = null
+    const step = async (name, fn) => {
+      stepNo++
+      try {
+        const res = await fn()
+        check(name, res !== false, typeof res === 'string' ? res : '')
+        if (res === false && shots) await shot(`fail-${String(stepNo).padStart(2, '0')}`)
+      } catch (err) {
+        check(name, false, err.message)
+        if (shots) await shot(`fail-${String(stepNo).padStart(2, '0')}`)
+        // whatever was left open (a menu, a dialog) goes, so the next step starts clean
+        await key('Escape')
+        await key('Escape')
+        if (canvasHash) await run(`if (location.hash !== ${JSON.stringify(canvasHash)}) location.hash = ${JSON.stringify(canvasHash)}; return true`).catch(() => null)
+      }
+    }
+    await run(`localStorage.setItem('stitch.jobs.tray', 'min'); location.reload(); return true`).catch(() => null)
+    await sleep(1500)
+    await until(`return !!window.__stores && !!window.__agentTools`, 'the window after a reload', 30_000)
+    await run(`const g = window.__stores.useGen.getState(); await g.refreshRecipes?.(); return true`)
+
+    // ——— the projects page
+    await run(`location.hash = '#/canvas'`)
+    await until(`return document.body.innerText.includes('All Projects')`, 'the projects page', 15_000)
+    await step('Create New Project opens an empty canvas', async () => {
+      await click(byText('Create New Project', 'button'))
+      await until(`return /#\\/canvas\\/[^/]+$/.test(location.hash) && document.body.innerText.includes('Double-click the canvas to freely create nodes')`, 'the empty canvas', 15_000)
+      if (shots) await shot('ui-empty')
+      canvasHash = await run(`return location.hash`)
+    })
+    await step('the empty state’s Text to Image makes a picture node with its panel', async () => {
+      await click(byText('Text to Image', 'button'))
+      await until(`return document.querySelectorAll('.react-flow__node-image').length === 1 && !!(${byLabel('Generate image')})`, 'the picture node and its panel', 10_000)
+    })
+    const imageId = (await nodesNow()).find((n) => n.type === 'image')?.id
+    await step('+ → Add Node → Text adds a text node', async () => {
+      await click(byLabel('Add Node'))
+      await click(byTextIn('[role=menu]', 'Text', '[role=menuitem]'))
+      await until(`return document.querySelectorAll('.react-flow__node-text').length === 1`, 'the text node', 5000)
+    })
+    await step('right-click the canvas → New Video', async () => {
+      const p = await paneSpot()
+      await clickAt(p.x, p.y, { button: 'right' })
+      await click(byTextIn('[role=menu]', 'New Video', '[role=menuitem]'))
+      await until(`return document.querySelectorAll('.react-flow__node-video').length === 1`, 'the video node', 5000)
+    })
+    await step('double-click the canvas → New Audio', async () => {
+      await key('Escape')
+      const p = await paneSpot()
+      await dblAt(p.x + 60, p.y - 40)
+      await click(byTextIn('[role=menu]', 'New Audio', '[role=menuitem]'))
+      await until(`return document.querySelectorAll('.react-flow__node-audio').length === 1`, 'the audio node', 5000)
+    })
+    await step('Ctrl+Z takes the audio node back, Ctrl+Shift+Z puts it back', async () => {
+      await sleep(400)
+      await key('Escape')
+      await clickAt((await paneSpot()).x, (await paneSpot()).y)
+      await key('z', CTRL)
+      await until(`return document.querySelectorAll('.react-flow__node-audio').length === 0`, 'undo', 5000)
+      await key('z', CTRL | SHIFT)
+      await until(`return document.querySelectorAll('.react-flow__node-audio').length === 1`, 'redo', 5000)
+    })
+    const ids = Object.fromEntries((await nodesNow()).map((n) => [n.type, n.id]))
+    await run(`window.__fit = true; return true`)
+    await key('0')
+
+    // ——— the picture node's panel
+    await step('the model pill lists models; picking Qwen Image 2.1 sets it', async () => {
+      await clickNode(ids.image)
+      await click(`${byLabel('Generate image')}?.closest('.glass-strong')?.querySelector('button.clay-btn[class*="max-w-[220px]"]')`, { what: 'the model pill' })
+      await until(`return document.body.textContent.includes('Ready on this PC')`, 'the model list', 5000)
+      await click(`[...document.querySelectorAll('[data-radix-popper-content-wrapper] button')].find((b) => b.innerText.split('\\n')[0].trim() === 'Qwen Image 2.1')`, { what: 'Qwen Image 2.1 in the list' })
+      const d = await doc()
+      const g = d?.nodes.find((n) => n.id === ids.image)?.data.gen
+      return g?.recipeId === 'qwen21-t2i' || JSON.stringify(g)
+    })
+    await step('the size pill: 16:9', async () => {
+      await click(`${byLabel('Generate image')}?.closest('.glass-strong')?.querySelectorAll('button.clay-btn')[1]`, { what: 'the size pill' })
+      await until(`return document.body.textContent.includes('Aspect ratio')`, 'the size popover', 5000)
+      await click(`[...document.querySelectorAll('[data-radix-popper-content-wrapper] button')].find((b) => b.textContent.trim() === '16:9')`)
+      await key('Escape')
+      const d = await doc()
+      return d?.nodes.find((n) => n.id === ids.image)?.data.gen?.params?.aspect === '16:9' || 'aspect not set'
+    })
+    await step('the count stepper: 2 pictures', async () => {
+      await clickNode(ids.image)
+      await click(byLabel('Increase image count'))
+      const d = await doc()
+      return d?.nodes.find((n) => n.id === ids.image)?.data.gen?.count === 2 || 'count not 2'
+    })
+    await step('typing the prompt', async () => {
+      await click(`${byLabel('Generate image')}?.closest('.glass-strong')?.querySelector('textarea')`)
+      await type('a red door in the fog')
+      await sleep(700)
+      const d = await doc()
+      return d?.nodes.find((n) => n.id === ids.image)?.data.gen?.prompt === 'a red door in the fog' || 'prompt not saved'
+    })
+    await step('More settings opens the model’s settings and Done closes it', async () => {
+      await click(byLabel('More settings'))
+      await until(`return document.body.innerText.includes('Qwen Image 2.1 settings')`, 'the settings dialog', 5000)
+      await click(byText('Done', 'button'))
+      await until(`return !document.body.innerText.includes('Qwen Image 2.1 settings')`, 'the dialog closing', 5000)
+    })
+    await step('Generate image renders two pictures onto the node', async () => {
+      await clickNode(ids.image)
+      await click(byLabel('Generate image'))
+      const r = await until(`const S = window.__stores; await S.loadCollection('canvases', true); const id = location.hash.split('/canvas/')[1]; const n = S.db.get('canvases', id)?.nodes.find((x) => x.id === ${JSON.stringify(ids.image)}); return n?.data.run?.status === 'done' && (n.data.takes?.length ?? 0) >= 2 ? n.data.takes.length : false`, 'the pictures on the node', 60_000)
+      return r >= 2
+    })
+    await step('the stack badge opens the takes, Set as main and Collapse work', async () => {
+      await sleep(600)
+      await click(`${nodeEl(ids.image)}?.querySelector('button.clay-btn')`, { what: 'the stack badge' })
+      await until(`return !!${byText('Collapse', 'button')}`, 'the stack', 5000)
+      const before = (await doc())?.nodes.find((n) => n.id === ids.image)?.data.assetId
+      await click(byText('Set as main', 'button'))
+      const after = (await doc())?.nodes.find((n) => n.id === ids.image)?.data.assetId
+      await click(byText('Collapse', 'button'))
+      return (after && after !== before) || 'main didn’t change'
+    })
+    if (shots) await shot('ui-picture')
+    await step('Save as Asset marks it a favourite', async () => {
+      await clickNode(ids.image)
+      await click(byLabel('Save as Asset'))
+      const a = await run(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]; const n = S.db.get('canvases', id)?.nodes.find((x) => x.id === ${JSON.stringify(ids.image)}); return S.db.get('assets', n?.data.assetId)?.favorite === true`)
+      return a || 'not a favourite'
+    })
+    await step('Save as Subject saves a named Subject', async () => {
+      await click(byLabel('Save as Subject'))
+      await until(`return document.body.innerText.includes('Enter a subject name') || !!document.querySelector('input[placeholder="Enter a subject name"]')`, 'the subject dialog', 5000)
+      await click(`document.querySelector('input[placeholder="Enter a subject name"]')`)
+      await type('Red door')
+      await click(byText('Save', 'button'))
+      const saved = await until(`const S = window.__stores; await S.loadCollection('canvasSubjects', true); return S.db.all('canvasSubjects').some((s) => s.name === 'Red door')`, 'the subject', 5000)
+      await noDialog()
+      return saved
+    })
+    await step('Duplicate (toolbar) and Delete (toolbar)', async () => {
+      const n0 = (await nodesNow()).length
+      await clickNode(ids.image)
+      await click(byLabel('Duplicate'))
+      await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 1}`, 'the copy', 5000)
+      await click(byLabel('Delete'))
+      await until(`return document.querySelectorAll('.react-flow__node').length === ${n0}`, 'the delete', 5000)
+    })
+
+    // ——— connections
+    await step('dragging from a picture’s + onto a video connects them', async () => {
+      await clickNode(ids.image)
+      const from = await rectOf(`${nodeEl(ids.image)}?.querySelector('.react-flow__handle-right')`)
+      const to = await rectOf(nodeEl(ids.video))
+      await drag(from, to)
+      return await until(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]; return S.db.get('canvases', id)?.edges.some((e) => e.source === ${JSON.stringify(ids.image)} && e.target === ${JSON.stringify(ids.video)}) || document.querySelectorAll('.react-flow__edge').length > 0`, 'the connection', 5000)
+    })
+    await step('its label → First Frame', async () => {
+      await sleep(600)
+      // nothing selected, so no node's panel lies over the connection
+      const p = await paneSpot()
+      await clickAt(p.x, p.y)
+      await click(byText('Reference', 'button'))
+      await click(byTextIn('[role=menu]', 'First Frame', '[role=menuitem]'))
+      await sleep(600)
+      const d = await doc()
+      return d?.edges.find((e) => e.source === ids.image && e.target === ids.video)?.role === 'first' || JSON.stringify(d?.edges)
+    })
+    await step('the video node: mode → Frames to Video, then Generate video', async () => {
+      await clickNode(ids.video)
+      await until(`return !!${byLabel('Generate video')}`, 'the video panel', 5000)
+      await click(`${byLabel('Generate video')}?.closest('.glass-strong')?.querySelector('textarea')`)
+      await type('the door creaks open')
+      const pills = await run(`return [...(${byLabel('Generate video')}?.closest('.glass-strong')?.querySelectorAll('button.clay-btn') ?? [])].map((b) => b.textContent.trim())`)
+      const k = pills.findIndex((t) => /^(Text|Frames|Reference|Ref\\. video|Extend)$/.test(t))
+      if (k >= 0) {
+        await click(`${byLabel('Generate video')}?.closest('.glass-strong')?.querySelectorAll('button.clay-btn')[${k}]`)
+        await click(`[...document.querySelectorAll('[data-radix-popper-content-wrapper] button')].find((b) => b.textContent.includes('Frames to Video'))`)
+      }
+      await click(byLabel('Generate video'))
+      const r = await until(`const S = window.__stores; await S.loadCollection('canvases', true); const id = location.hash.split('/canvas/')[1]; const n = S.db.get('canvases', id)?.nodes.find((x) => x.id === ${JSON.stringify(ids.video)}); return n?.data.run?.status === 'done' && n.data.assetId ? { mode: n.data.gen.mode } : n?.data.run?.status === 'error' ? { error: n.data.run.error } : false`, 'the clip on the node', 90_000)
+      const job = await run(`const j = Object.values(window.__stores.useGen.getState().jobs).filter((x) => x.origin?.sub === ${JSON.stringify(ids.video)}).pop(); return j ? { firstFrame: j.params.firstFrame } : null`)
+      const main = (await doc())?.nodes.find((n) => n.id === ids.image)?.data.assetId
+      return (r.mode === 'frames' && job?.firstFrame === main) || JSON.stringify({ r, job, main })
+    })
+    if (shots) await shot('ui-video')
+    await step('Edit Video → Confirm trim makes a connected trimmed clip', async () => {
+      await clickNode(ids.video)
+      await click(byLabel('Edit Video'))
+      await until(`return !!${byText('Confirm trim', 'button')}`, 'the trim dialog', 8000)
+      await sleep(800)
+      await click(byText('Confirm trim', 'button'))
+      const made = await until(`return [...document.querySelectorAll('.react-flow__node-video')].some((e) => e.innerText.includes('Trimmed'))`, 'the trimmed clip node', 30_000)
+      await noDialog()
+      return made
+    })
+    await step('Frame Capture → Capture Last Frame makes a connected picture', async () => {
+      const before = await run(`return document.querySelectorAll('.react-flow__node-image').length`)
+      await clickNode(ids.video)
+      await click(byLabel('Frame Capture'))
+      await click(byTextIn('[role=menu]', 'Capture Last Frame', '[role=menuitem]'))
+      return await until(`return document.querySelectorAll('.react-flow__node-image').length === ${before + 1}`, 'the frame node', 20_000)
+    })
+    await step('a connection dropped on empty canvas → Generate from This Node → Text', async () => {
+      await key('Escape')
+      await clickNode(ids.video)
+      const from = await rectOf(`${nodeEl(ids.video)}?.querySelector('.react-flow__handle-right')`)
+      const p = await paneSpot()
+      await drag(from, p)
+      await until(`return document.body.textContent.includes('Generate from This Node')`, 'the menu', 5000)
+      const before = await run(`return document.querySelectorAll('.react-flow__node-text').length`)
+      await click(byTextIn('[role=menu]', 'Text', '[role=menuitem]'))
+      return await until(`return document.querySelectorAll('.react-flow__node-text').length === ${before + 1}`, 'the connected text node', 5000)
+    })
+    await step('a text node writes with the language model (its suggestion from the connected clip)', async () => {
+      const tid = await until(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]; const d = S.db.get('canvases', id); const e = d.edges.find((x) => x.source === ${JSON.stringify(ids.video)} && d.nodes.find((n) => n.id === x.target)?.type === 'text'); return e?.target ?? false`, 'the connected text node saved', 5000)
+      await fitAll()
+      await clickNode(tid)
+      await click(`[...document.querySelectorAll('.react-flow__node-toolbar [aria-label="Generate"]')].find(${visible})`, { what: 'the text panel’s Generate' })
+      return await until(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]; const n = S.db.get('canvases', id)?.nodes.find((x) => x.id === ${JSON.stringify(tid)}); return n?.data.run?.status === 'done' && (n.data.content ?? '').trim().length > 20 ? true : n?.data.run?.status === 'error' ? n.data.run.error : false`, 'the written text', 30_000)
+    })
+    await step('the audio node switches Music → Sound → Voice', async () => {
+      await key('Escape')
+      await clickNode(ids.audio)
+      await click(`[...document.querySelectorAll('[role=tab]')].filter(${visible}).find((b) => b.textContent.trim() === 'Sound')`)
+      const sound = (await doc())?.nodes.find((n) => n.id === ids.audio)?.data.gen?.audioMode
+      await click(`[...document.querySelectorAll('[role=tab]')].filter(${visible}).find((b) => b.textContent.trim() === 'Voice')`)
+      const voice = await run(`return document.body.innerText.includes('Choose a voice')`)
+      return (sound === 'sound' && voice) || JSON.stringify({ sound, voice })
+    })
+    await step('hovering a connection, × asks first, then deletes it', async () => {
+      await fitAll()
+      const n0 = await run(`return document.querySelectorAll('.react-flow__edge').length`)
+      const r = await rectOf(byText('First Frame', 'button'))
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r.x, y: r.y })
+      await sleep(300)
+      await click(byLabel('Delete connection'))
+      await click(byLabel('Confirm delete'))
+      return await until(`return document.querySelectorAll('.react-flow__edge').length === ${n0 - 1}`, 'the connection gone', 5000)
+    })
+
+    // ——— selection, groups, keyboard
+    await step('Shift-click two nodes → the selection bar → Group', async () => {
+      await fitAll()
+      const shiftPick = async (a, b) => {
+        await clickNode(a)
+        await call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, modifiers: SHIFT })
+        try {
+          await clickNode(b, { modifiers: SHIFT })
+        } finally {
+          await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 })
+        }
+      }
+      try {
+        await shiftPick(ids.text, ids.audio)
+      } catch {
+        await fitAll()
+        await shiftPick(ids.audio, ids.text)
+      }
+      await until(`return document.body.innerText.includes('2 nodes selected')`, 'the selection bar', 5000)
+      await click(byText('Group', 'button'))
+      return await until(`return document.querySelectorAll('.react-flow__node-group').length === 1`, 'the group', 5000)
+    })
+    await step('the group’s colour and Ungroup', async () => {
+      const gid = (await nodesNow()).find((n) => n.type === 'group')?.id
+      await click(`${nodeEl(gid)}?.querySelector('.canvas-group-handle')`)
+      await click(byLabel('Colour success'))
+      const color = (await doc())?.nodes.find((n) => n.id === gid)?.data.color
+      await click(byLabel('Ungroup'))
+      await until(`return document.querySelectorAll('.react-flow__node-group').length === 0`, 'ungrouped', 5000)
+      return color === 'success' || `colour ${color}`
+    })
+    await step('Ctrl+A, Ctrl+C, Ctrl+V pastes copies; D duplicates; Delete removes', async () => {
+      await fitAll()
+      await clickNode(ids.text)
+      const n0 = await run(`return document.querySelectorAll('.react-flow__node').length`)
+      await key('c', CTRL)
+      await key('v', CTRL)
+      await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 1}`, 'the paste', 5000)
+      await key('d')
+      await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 2}`, 'the duplicate', 5000)
+      await key('Delete')
+      await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 1}`, 'the delete', 5000)
+      await key('a', CTRL)
+      const all = await run(`return [...document.querySelectorAll('.react-flow__node')].every((e) => e.classList.contains('selected'))`)
+      await clickAt((await paneSpot()).x, (await paneSpot()).y)
+      return all || 'Ctrl+A didn’t select everything'
+    })
+    await step('+ / − / 0 zoom and fit; H / V switch the tool', async () => {
+      const z0 = await run(`return document.querySelector('.react-flow__viewport').style.transform`)
+      await key('=')
+      await sleep(300)
+      const z1 = await run(`return document.querySelector('.react-flow__viewport').style.transform`)
+      await key('-')
+      await key('0')
+      await key('h')
+      const hand = await run(`return !!document.querySelector('.canvas-hand')`)
+      await key('v')
+      const sel = await run(`return !document.querySelector('.canvas-hand')`)
+      return (z0 !== z1 && hand && sel) || JSON.stringify({ z0, z1, hand, sel })
+    })
+
+    // ——— the Script & Storyboard node
+    await step('Script & Storyboard: generate from a brief → its three steps → Batch Generate Storyboards', async () => {
+      await click(byLabel('Add Node'))
+      await click(byTextIn('[role=menu]', 'Script & Storyboard', '[role=menuitem]'))
+      await until(`return document.querySelectorAll('.react-flow__node-script').length === 1`, 'the script node', 5000)
+      const sid = (await nodesNow()).find((n) => n.type === 'script')?.id
+      await click(`[...document.querySelectorAll('textarea')].filter(${visible}).find((t) => t.placeholder.startsWith('Describe the script'))`)
+      await type('A lighthouse keeper lights the lamp')
+      await click(byLabel('Generate storyboard'))
+      await until(`return document.body.innerText.includes('Confirm Shots') && document.body.innerText.includes('He lights the great lamp.')`, 'the storyboard editor with its shots', 20_000)
+      if (shots) await shot('ui-storyboard')
+      await click(byTextIn('[data-storyboard]', 'Add Shot', 'button'))
+      const shotsN = await run(`return document.querySelectorAll('tbody tr').length`)
+      await click(byTextIn('[data-storyboard]', 'Next: Prepare Assets', 'button'))
+      await until(`return document.body.textContent.includes('Global Style') && (document.body.textContent.includes('Keeper') || [...document.querySelectorAll('input, textarea')].some((i) => i.value === 'Keeper'))`, 'Prepare Assets', 5000)
+      await click(byTextIn('[data-storyboard]', 'Next: Compose Prompt', 'button'))
+      await click(byTextIn('[data-storyboard]', 'One-Click Compose All Prompts', 'button'))
+      await until(`return document.body.innerText.includes('composed picture prompt')`, 'composed prompts', 20_000)
+      const before = await run(`return document.querySelectorAll('.react-flow__node-image').length`)
+      await click(byTextIn('[data-storyboard]', 'Batch Generate Storyboards', 'button'))
+      await until(`return document.querySelectorAll('.react-flow__node-group').length >= 1 && document.querySelectorAll('.react-flow__node-image').length >= ${before + 3}`, 'the storyboard group', 10_000)
+      const d = await doc()
+      return (shotsN === 3 && d?.nodes.find((n) => n.id === sid)?.data.script?.shots.length === 3) || JSON.stringify({ shotsN })
+    })
+
+    // ——— the corner, the bottom bar, the header
+    await step('Asset library: Canvas lists nodes; Assets → Favorites → Apply to Canvas; Subject lists “Red door”', async () => {
+      await click(byText('Asset library', 'button'))
+      await until(`return document.body.textContent.includes('Asset management')`, 'the panel', 5000)
+      const listed = await run(`return document.body.innerText.includes('Search nodes')`)
+      await click(`[...document.querySelectorAll('[role=tab]')].filter(${visible}).find((b) => b.textContent.trim() === 'Assets')`)
+      await click(`[...document.querySelectorAll('button')].filter(${visible}).find((b) => b.textContent.includes('Favorites'))`)
+      const n0 = await run(`return document.querySelectorAll('.react-flow__node').length`)
+      const tile = await rectOf(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Apply to Canvas')?.parentElement`)
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: tile.x, y: tile.y })
+      await sleep(300)
+      await click(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Apply to Canvas')`)
+      const applied = await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 1}`, 'applied', 5000)
+      await click(`[...document.querySelectorAll('[role=tab]')].filter(${visible}).find((b) => b.textContent.trim() === 'Subject')`)
+      const subject = await run(`return document.body.innerText.includes('Red door')`)
+      await click(byLabel('Close'))
+      return (listed && applied && subject) || JSON.stringify({ listed, applied, subject })
+    })
+    await step('Minimap, Hide connections and the zoom button', async () => {
+      await click(byLabel('Minimap'))
+      const map = await run(`return !!document.querySelector('.react-flow__minimap')`)
+      await click(byLabel('Minimap'))
+      const e0 = await run(`return document.querySelectorAll('.react-flow__edge-path').length`)
+      await click(byLabel('Hide connections'))
+      const e1 = await run(`return document.querySelectorAll('.react-flow__edge-path').length`)
+      await click(byLabel('Show all connections'))
+      await click(byLabel('Fit all content'))
+      return (map && e1 < e0) || JSON.stringify({ map, e0, e1 })
+    })
+    await step('Canvas appearance → Grid, Snap to grid; the shortcuts dialog', async () => {
+      await click(byLabel('Canvas appearance'))
+      await click(byTextIn('[role=menu]', 'Grid', '[role=menuitem]'))
+      await click(byLabel('Canvas appearance'))
+      await click(byTextIn('[role=menu]', 'Snap to grid', '[role=menuitem]'))
+      await click(byLabel('Canvas keyboard shortcuts'))
+      const dialog = await until(`return document.body.innerText.includes('Copy while moving')`, 'the shortcuts', 5000)
+      await key('Escape')
+      await sleep(600)
+      const d = await doc()
+      return (dialog && d?.background === 'grid' && d?.snapToGrid === true) || JSON.stringify({ bg: d?.background, snap: d?.snapToGrid })
+    })
+    await step('Generation History lists the canvas’s renders; Use puts one on the canvas', async () => {
+      const n0 = await run(`return document.querySelectorAll('.react-flow__node').length`)
+      await click(byLabel('Generation History'))
+      await until(`return document.body.innerText.includes('Generation History') && [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Use')`, 'the history', 8000)
+      const tile = await rectOf(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Use')?.parentElement`)
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: tile.x, y: tile.y })
+      await sleep(300)
+      await click(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Use')`)
+      const used = await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 1}`, 'the used take', 5000)
+      await noDialog()
+      return used
+    })
+    await step('the Select / Hand menu', async () => {
+      await click(byLabel('Select / Hand Tool'))
+      await click(byTextIn('[role=menu]', 'Hand Tool', '[role=menuitem]'))
+      const hand = await run(`return !!document.querySelector('.canvas-hand')`)
+      await click(byLabel('Select / Hand Tool'))
+      await click(byTextIn('[role=menu]', 'Select', '[role=menuitem]'))
+      return hand || 'no hand tool'
+    })
+    await step('the title renames the canvas', async () => {
+      await click(`document.querySelector('[title="Click to rename workflow"]')`)
+      await key('a', CTRL)
+      await type('UI test canvas')
+      await key('Enter')
+      await sleep(600)
+      return (await doc())?.title === 'UI test canvas' || (await doc())?.title
+    })
+
+    // ——— the Canvas Agent
+    await step('the Agent panel: a suggestion fills the box; a message builds on the canvas', async () => {
+      const open = await run(`return !!${byLabel('Close Canvas Agent')}`)
+      if (!open) await click(byText('Agent', 'button'))
+      await click(`[...document.querySelectorAll('button')].filter(${visible}).find((b) => b.textContent.includes('Pixar-Style Short Film'))`)
+      const filled = await run(`return [...document.querySelectorAll('textarea')].some((t) => t.value.includes('Pixar-style 3D animated short'))`)
+      const n0 = await run(`return document.querySelectorAll('.react-flow__node').length`)
+      await click(`[...document.querySelectorAll('textarea')].find((t) => t.value.includes('Pixar-style 3D animated short'))`)
+      await call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+      await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+      const built = await until(`return [...document.querySelectorAll('.react-flow__node')].some((e) => e.innerText.includes('Agent picture')) && document.querySelectorAll('.react-flow__node').length >= ${n0 + 2}`, 'the agent’s nodes', 60_000)
+      const said = await until(`return document.body.innerText.includes('mock model')`, 'the agent’s reply', 30_000)
+      const chat = (await doc())?.agentChat
+      if (shots) await shot('ui-agent')
+      await click(byLabel('New conversation'))
+      const fresh = await run(`return document.body.innerText.includes('Hi, Creator')`)
+      await click(byLabel('Close Canvas Agent'))
+      const closed = await run(`return !!${byText('Agent', 'button')}`)
+      return (filled && built && said && !!chat && fresh && closed) || JSON.stringify({ filled, built, said, chat, fresh, closed })
+    })
+
+    // ——— the projects page again
+    canvasHash = null
+    await step('the project menu → All Projects; a card’s Rename, Duplicate project and Delete', async () => {
+      await click(byLabel('Project menu'))
+      await click(byTextIn('[role=menu]', 'All Projects', '[role=menuitem]'))
+      await until(`return document.body.innerText.includes('All Projects') && document.body.innerText.includes('UI test canvas')`, 'the projects page', 10_000)
+      const card = `[...document.querySelectorAll('.group\\\\/p')].find((c) => c.innerText.includes('UI test canvas'))`
+      const r = await rectOf(card)
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r.x, y: r.y })
+      await sleep(300)
+      await click(`${card}?.querySelector('[aria-label="More actions"]')`)
+      await click(byTextIn('[role=menu]', 'Rename', '[role=menuitem]'))
+      await key('a', CTRL)
+      await type('Renamed canvas')
+      await click(byText('Save', 'button'))
+      await until(`return document.body.innerText.includes('Renamed canvas')`, 'renamed', 5000)
+      const card2 = `[...document.querySelectorAll('.group\\\\/p')].find((c) => c.innerText.includes('Renamed canvas'))`
+      const r2 = await rectOf(card2)
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r2.x, y: r2.y })
+      await click(`${card2}?.querySelector('[aria-label="More actions"]')`)
+      await click(byTextIn('[role=menu]', 'Duplicate project', '[role=menuitem]'))
+      await until(`return document.body.innerText.includes('Renamed canvas Copy')`, 'the copy', 5000)
+      const card3 = `[...document.querySelectorAll('.group\\\\/p')].find((c) => c.innerText.includes('Renamed canvas Copy'))`
+      const r3 = await rectOf(card3)
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r3.x, y: r3.y })
+      await click(`${card3}?.querySelector('[aria-label="More actions"]')`)
+      await click(byTextIn('[role=menu]', 'Delete', '[role=menuitem]'))
+      await click(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Delete')`)
+      return await until(`return !document.body.innerText.includes('Renamed canvas Copy')`, 'the copy gone', 8000)
+    })
+    await step('quick create → Image Generation makes a canvas with a rendering picture node', async () => {
+      await click(`[...document.querySelectorAll('textarea')].filter(${visible}).find((t) => t.placeholder.startsWith('Describe what you want to create'))`)
+      await type('a paper boat on a puddle')
+      await click(`[...document.querySelectorAll('[role=tab]')].filter(${visible}).find((b) => b.textContent.includes('Image Generation'))`)
+      await click(byLabel('Create canvas and send'))
+      await until(`return /#\\/canvas\\/[^/]+$/.test(location.hash) && document.querySelectorAll('.react-flow__node-image').length === 1`, 'the new canvas', 15_000)
+      return await until(`const S = window.__stores; await S.loadCollection('canvases', true); const id = location.hash.split('/canvas/')[1]; const n = S.db.get('canvases', id)?.nodes.find((x) => x.type === 'image'); return n?.data.assetId && n.data.gen?.prompt === 'a paper boat on a puddle' ? true : false`, 'its picture', 60_000)
+    })
+    await step('Generate keeps Audio and Voice; /generate/image opens the canvas; the dock has Canvas', async () => {
+      await run(`location.hash = '#/generate/image'`)
+      const redirected = await until(`return location.hash === '#/canvas'`, 'the redirect', 8000).catch(() => false)
+      await run(`location.hash = '#/generate/audio'`)
+      await sleep(1500)
+      const tabs = await run(`return [...document.querySelectorAll('[role=tab]')].filter(${visible}).map((t) => t.textContent.trim())`)
+      const dock = await run(`return [...document.querySelectorAll('[aria-label]')].some((e) => e.getAttribute('aria-label') === 'Canvas') || document.body.innerText.includes('Canvas')`)
+      return (redirected && tabs.includes('Audio') && tabs.includes('Voice') && !tabs.includes('Image') && !tabs.includes('Video') && dock) || JSON.stringify({ redirected, tabs, dock })
+    })
   }
 
   if (want('video')) {
@@ -898,11 +1482,11 @@ async function main() {
       await run(`await window.__agentTools.run('open_asset', { asset_id: '${id}' }); return true`)
       await until(`return [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Edit picture')`, 'the lightbox', 15_000)
       await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Edit picture').click(); return true`)
-      const dialog = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture')); return d ? d.textContent.slice(0, 400) : false`, 'the Edit picture dialog', 15_000)
+      const dialog = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture') && x.textContent.includes('Find text')); return d ? d.textContent.slice(0, 400) : false`, 'the Edit picture dialog', 15_000)
       check('Edit picture opens from the lightbox', /Find text/.test(dialog) && /Change it|Make it again|No image editor/.test(dialog), dialog.slice(0, 160))
       if (ocrModels) {
         await run(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Find text').click(); return true`)
-        const boxed = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture')); const vals = [...(d?.querySelectorAll('input, textarea') ?? [])].map((i) => i.value); return vals.some((v) => v.includes('NEON NIGHTS')) ? vals.filter(Boolean) : false`, 'Find text boxing the words', 60_000)
+        const boxed = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture') && x.textContent.includes('Find text')); const vals = [...(d?.querySelectorAll('input, textarea') ?? [])].map((i) => i.value); return vals.some((v) => v.includes('NEON NIGHTS')) ? vals.filter(Boolean) : false`, 'Find text boxing the words', 60_000)
         check('Find text puts a box around each line with its words', boxed.some((v) => v.includes('Opening Friday')), JSON.stringify(boxed).slice(0, 200))
       }
       await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true`)

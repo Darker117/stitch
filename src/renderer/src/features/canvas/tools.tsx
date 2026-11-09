@@ -14,7 +14,7 @@ import { errorText, fileUrl, invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
-import { addNode, connect, docNow, nodeData, useCanvas } from './store'
+import { addNode, connect, docNow, nodeData, spotBeside, useCanvas } from './store'
 
 const at = (id: ID): { x: number; y: number } => docNow().nodes.find((n) => n.id === id)?.position ?? { x: 0, y: 0 }
 
@@ -34,8 +34,8 @@ export async function frameCapture(nodeId: ID, which: 'current' | 'first' | 'las
     else path = (await invoke('editor:frameAt', asset.id, which === 'first' ? 0 : (videoEl(nodeId)?.currentTime ?? 0))).path
     const [frame] = await importFiles([path], { origin: { type: 'canvas', id: canvasId, sub: nodeId }, name: `${d!.label} - ${which === 'last' ? 'Last frame' : which === 'first' ? 'First frame' : 'Frame'}` })
     if (!frame) return
-    const p = at(nodeId)
-    const id = addNode('image', { x: p.x + 700, y: p.y }, { assetId: frame.id, takes: [frame.id], source: 'upload', label: frame.name.slice(0, 60), naturalWidth: frame.width, naturalHeight: frame.height })
+    const data = { assetId: frame.id, takes: [frame.id], source: 'upload' as const, label: frame.name.slice(0, 60), naturalWidth: frame.width, naturalHeight: frame.height }
+    const id = addNode('image', spotBeside(nodeId, 'image', data), data)
     connect(nodeId, id)
   } catch (err) {
     toast.error('Couldn’t capture the frame', errorText(err))
@@ -123,8 +123,8 @@ function Trim({ nodeId, asset, onDone }: { nodeId: ID; asset: Asset; onDone: () 
       const canvasId = useCanvas.getState().id!
       const out = await invoke('canvas:trimVideo', asset.id, range[0], range[1], { type: 'canvas', id: canvasId, sub: nodeId })
       const d = docNow().nodes.find((n) => n.id === nodeId)
-      const p = at(nodeId)
-      const id = addNode('video', { x: p.x + (d ? 700 : 0), y: p.y }, { assetId: out.id, takes: [out.id], source: 'upload', label: `${d?.data.label ?? 'Video'} - Trimmed`.slice(0, 80), naturalWidth: out.width, naturalHeight: out.height, duration: out.duration })
+      const data = { assetId: out.id, takes: [out.id], source: 'upload' as const, label: `${d?.data.label ?? 'Video'} - Trimmed`.slice(0, 80), naturalWidth: out.width, naturalHeight: out.height, duration: out.duration }
+      const id = addNode('video', d ? spotBeside(nodeId, 'video', data) : at(nodeId), data)
       connect(nodeId, id)
       toast.success('Video trimmed')
       onDone()

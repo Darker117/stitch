@@ -11,6 +11,7 @@ import {
   runOrder,
   withFailure,
   withResults,
+  type CanvasDoc,
   type CanvasNode,
   type CanvasNodeData
 } from '@shared/canvas'
@@ -48,10 +49,20 @@ export function defaultRecipe(node: Pick<CanvasNode, 'type' | 'data'>, recipes: 
 }
 
 /** Whether a node has something to run with (a prompt, connected writing, or inputs its mode uses). */
+/** What a Text node writes when it's left without an instruction — from what's connected (Loova: "Generate a prompt based on this video."). */
+export function textSuggestion(doc: CanvasDoc, id: ID): string {
+  const i = inputsOf(doc, id)
+  if (i.videos.length) return 'Generate a prompt based on this video.'
+  if (i.images.length) return 'Describe this picture as a prompt.'
+  if (i.texts.length) return 'Rewrite this as a clear prompt.'
+  if (i.audios.length) return 'Describe this sound as a prompt.'
+  return ''
+}
+
 export function canRun(node: CanvasNode): string | undefined {
   const doc = docNow()
   const d = node.data
-  if (node.type === 'text') return !(d.gen?.prompt ?? '').trim() && !inputsOf(doc, node.id).texts.length && !inputsOf(doc, node.id).images.length ? 'Write an instruction first' : undefined
+  if (node.type === 'text') return !(d.gen?.prompt ?? '').trim() && !textSuggestion(doc, node.id) ? 'Write an instruction first' : undefined
   if (node.type === 'audio' && d.gen?.audioMode === 'voice') {
     if (!promptOf(doc, node).trim()) return 'Write what to say first'
     if (!d.gen.speakerId && !d.gen.voice) return 'Pick who speaks'
@@ -149,7 +160,7 @@ async function runText(node: CanvasNode): Promise<void> {
   const context = i.texts.map((t, k) => `[Text ${k + 1}]\n${t.text}`).join('\n\n')
   const videos = i.videos.map((v, k) => `[Video ${k + 1}] ${db.get('assets', v.assetId)?.description ?? db.get('assets', v.assetId)?.name ?? 'a clip'}`)
   const audios = i.audios.map((a, k) => `[Audio ${k + 1}] ${db.get('assets', a.assetId)?.description ?? db.get('assets', a.assetId)?.name ?? 'a sound'}`)
-  const ask = [context, ...videos, ...audios, images.length ? `${images.length === 1 ? 'The picture' : `The ${images.length} pictures`} attached ${images.length === 1 ? 'is' : 'are'} connected to this node.` : '', gen.prompt.trim() || 'Write what these references call for.']
+  const ask = [context, ...videos, ...audios, images.length ? `${images.length === 1 ? 'The picture' : `The ${images.length} pictures`} attached ${images.length === 1 ? 'is' : 'are'} connected to this node.` : '', gen.prompt.trim() || textSuggestion(doc, node.id) || 'Write what these references call for.']
     .filter(Boolean)
     .join('\n\n')
   updateNode(node.id, { run: { status: 'running', jobIds: [], startedAt: Date.now(), resultAt: Date.now() } }, { history: false })

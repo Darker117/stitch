@@ -342,6 +342,43 @@ const nodeIds = (): ID => {
   return `node_${n}`
 }
 
+/** The nearest place right of `at` where a node of `size` overlaps nothing (absolute positions, a 40 px margin). */
+/**
+ * The nearest spot to `at` (a top-left) where a node of `size` doesn't land on another one, searched outward ring by
+ * ring. `view` = the part of the canvas on screen (flow coordinates): spots that keep the node on screen come first —
+ * a node placed past the edge (under the Agent panel) is one nobody sees arrive.
+ */
+export function freeSpot(at: { x: number; y: number }, size: { width: number; height: number }, view?: { x: number; y: number; width: number; height: number }): { x: number; y: number } {
+  const doc = docNow()
+  const boxes = doc.nodes.filter((n) => !n.parentId).map((n) => ({ ...n.position, ...nodeSize(n) }))
+  const gap = 40
+  const free = (x: number, y: number): boolean => !boxes.some((b) => x < b.x + b.width + gap && x + size.width + gap > b.x && y < b.y + b.height + gap && y + size.height + gap > b.y)
+  const onScreen = (x: number, y: number): boolean => !view || (x >= view.x && y >= view.y && x + size.width <= view.x + view.width && y + size.height <= view.y + view.height)
+  if (free(at.x, at.y) && onScreen(at.x, at.y)) return at
+  const step = 60
+  let offScreen: { x: number; y: number } | null = null
+  for (let ring = 1; ring <= 40; ring++) {
+    const spots: { x: number; y: number; d: number }[] = []
+    for (let i = -ring; i <= ring; i++)
+      for (const [dx, dy] of [[i, -ring], [i, ring], [-ring, i], [ring, i]] as const) spots.push({ x: at.x + dx * step, y: at.y + dy * step, d: Math.hypot(dx, dy) })
+    spots.sort((a, b) => a.d - b.d)
+    for (const s of spots) {
+      if (!free(s.x, s.y)) continue
+      if (onScreen(s.x, s.y)) return { x: s.x, y: s.y }
+      offScreen ??= { x: s.x, y: s.y }
+    }
+  }
+  return offScreen ?? at
+}
+
+/** Where a node made from another one goes: just right of it, else the nearest free spot. */
+export function spotBeside(sourceId: ID, type: CanvasNodeType, data: Partial<CanvasNodeData> = {}): { x: number; y: number } {
+  const src = docNow().nodes.find((n) => n.id === sourceId)
+  if (!src) return { x: 0, y: 0 }
+  const size = nodeSize({ type, data: { label: '', createdAt: 0, updatedAt: 0, ...data } as CanvasNodeData })
+  return freeSpot({ x: src.position.x + nodeSize(src).width + 120, y: src.position.y }, size)
+}
+
 /** A new node at a canvas position (its top-left; `centered` = the point is its middle). */
 export function addNode(type: CanvasNodeType, at: { x: number; y: number }, data?: Partial<CanvasNodeData>, opts: { centered?: boolean; select?: boolean } = {}): ID {
   const s = useCanvas.getState()

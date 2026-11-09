@@ -141,6 +141,8 @@ interface FrameProps {
 
 function NodeFrame({ id, type, data, selected, children, tools, className, panel = true, size }: FrameProps): React.JSX.Element {
   const only = useOnlySelected(id, selected)
+  // while a connection is dragged the panel steps aside, so it can be dropped on the nodes under it
+  const connecting = useStore((s) => s.connection.inProgress)
   const box = size ?? nodeSize({ type, data })
   const running = data.run?.status === 'running'
   return (
@@ -163,7 +165,7 @@ function NodeFrame({ id, type, data, selected, children, tools, className, panel
         </NodeToolbar>
       )}
       {panel && (
-        <NodeToolbar isVisible={only} position={Position.Bottom} offset={14} className="nodrag nowheel nopan">
+        <NodeToolbar isVisible={only && !connecting} position={Position.Bottom} offset={14} className="nodrag nowheel nopan">
           <Generator id={id} />
         </NodeToolbar>
       )}
@@ -329,11 +331,9 @@ function VideoBody({ id, data }: { id: ID; data: CanvasNodeData }): React.JSX.El
             loop
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
+            // a click selects the node like anywhere on it (and pauses a playing clip); the button plays it
             onClick={(e) => {
-              e.stopPropagation()
-              const v = e.currentTarget
-              if (v.paused) void v.play()
-              else v.pause()
+              if (!e.currentTarget.paused) e.currentTarget.pause()
             }}
           />
           {!playing && (

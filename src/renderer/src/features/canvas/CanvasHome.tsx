@@ -2,7 +2,7 @@
 // Generation or Video Generation: it makes a canvas and sends there — and every canvas, newest first (rename,
 // duplicate, delete). This page took Generate's pictures and video.
 import { motion } from 'motion/react'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ArrowUp, Bot, Copy, Film, Image as ImageIcon, LayoutGrid, MoreHorizontal, Paperclip, Pencil, Plus, Trash2, X } from 'lucide-react'
 import type { CanvasDoc, CanvasNodeData } from '@shared/canvas'
@@ -111,7 +111,7 @@ function ProjectCard({ c }: { c: CanvasDoc }): React.JSX.Element {
           </button>
         }
       >
-        <MenuItem icon={<Pencil />} onSelect={() => setRenaming(true)}>
+        <MenuItem icon={<Pencil />} onSelect={() => setTimeout(() => setRenaming(true), 0)}>
           Rename
         </MenuItem>
         <MenuItem
@@ -124,7 +124,7 @@ function ProjectCard({ c }: { c: CanvasDoc }): React.JSX.Element {
           Duplicate project
         </MenuItem>
         <MenuSeparator />
-        <MenuItem danger icon={<Trash2 />} onSelect={() => setConfirm(true)}>
+        <MenuItem danger icon={<Trash2 />} onSelect={() => setTimeout(() => setConfirm(true), 0)}>
           Delete
         </MenuItem>
       </Menu>
@@ -167,10 +167,14 @@ function Cover({ asset }: { asset: Asset }): React.JSX.Element {
 
 function RenameDialog({ open, title, onClose, onSave }: { open: boolean; title: string; onClose: () => void; onSave: (t: string) => void }): React.JSX.Element {
   const [v, setV] = useState(title)
+  // each time it opens, it starts from the name as it is now
+  useEffect(() => {
+    if (open) setV(title)
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Dialog
       open={open}
-      onOpenChange={(o) => (o ? setV(title) : onClose())}
+      onOpenChange={(o) => !o && onClose()}
       title="Rename"
       width={380}
       footer={

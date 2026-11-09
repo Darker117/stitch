@@ -3,7 +3,8 @@
 // the mode a model has (video), the size / length / quality, the count (pictures), every other setting, the prompt
 // assistant (Enhance) — then Generate (Stop while it runs). Text nodes write with a language model, Audio nodes make
 // music, a sound or speech in a voice.
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useReactFlow } from '@xyflow/react'
 import { AudioLines, Check, ChevronDown, Film, Lightbulb, Minus, Plus, RotateCcw, Settings2, Sparkles, Square, UserRound, X } from 'lucide-react'
 import {
   AUDIO_MODE_LABEL,
@@ -44,7 +45,7 @@ import { areaLlm, defaultLlm } from '@/lib/llm'
 import { useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
-import { canRun, recipeOf, runNode, stopNode } from './run'
+import { canRun, recipeOf, runNode, stopNode, textSuggestion } from './run'
 import { addNode, connect, docNow, removeEdge, updateGen, useCanvas, type FlowNode } from './store'
 
 const PANEL_WIDTH: Record<string, number> = { image: 640, video: 560, audio: 560, text: 520, script: 520 }
@@ -53,10 +54,57 @@ const pill = 'clay-btn flex h-[30px] shrink-0 items-center gap-1.5 rounded-full 
 
 export function Generator({ id }: { id: ID }): React.JSX.Element | null {
   const node = useCanvas((s) => s.nodes.find((n) => n.id === id)) as FlowNode | undefined
+  const box = useRef<HTMLDivElement>(null)
+  const flow = useReactFlow()
+  // The selected node's panel (and its toolbar) show whole: a node near an edge — the bottom bar, the Agent panel's
+  // side — or one that grows (a wider aspect) slides the canvas just enough. Only when it opens or changes size,
+  // never while the person pans or zooms.
+  useEffect(() => {
+    const el = box.current
+    const nodeEl = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`)
+    if (!el) return
+    let t = 0
+    const fit = (): void => {
+      const wrap = el.closest('.react-flow')?.getBoundingClientRect()
+      if (!wrap) return
+      const parts = [el, nodeEl, ...document.querySelectorAll<HTMLElement>('.react-flow__node-toolbar')].filter((x): x is HTMLElement => !!x && (x === el || x === nodeEl || (x.getAttribute('data-id') ?? '').split(' ').includes(id)))
+      const rs = parts.map((x) => x.getBoundingClientRect()).filter((r) => r.width > 0)
+      if (!rs.length) return
+      const u = { l: Math.min(...rs.map((r) => r.left)), t: Math.min(...rs.map((r) => r.top)), r: Math.max(...rs.map((r) => r.right)), b: Math.max(...rs.map((r) => r.bottom)) }
+      const area = { l: wrap.left + 16, t: wrap.top + 12, r: wrap.right - 16, b: wrap.bottom - 76 }
+      // the pop-outs in the corner (the queue, Now Playing) stay over the canvas: the panel ends above one it would meet
+      for (const p of document.querySelectorAll<HTMLElement>('[data-popout]')) {
+        const q = p.getBoundingClientRect()
+        if (q.width > 0 && q.height > 0 && q.left < u.r && q.right > u.l && q.top < wrap.bottom) area.b = Math.min(area.b, q.top - 8)
+      }
+      const shift = (lo: number, hi: number, min: number, max: number): number => {
+        if (hi - lo > max - min) return hi > max ? hi - max : 0 // too big: the panel's end (its Generate) first
+        return hi > max ? hi - max : lo < min ? lo - min : 0
+      }
+      const dx = shift(u.l, u.r, area.l, area.r)
+      const dy = shift(u.t, u.b, area.t, area.b)
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return
+      const v = flow.getViewport()
+      void flow.setViewport({ ...v, x: v.x - dx, y: v.y - dy }, { duration: 260 })
+    }
+    const soon = (): void => {
+      window.clearTimeout(t)
+      t = window.setTimeout(fit, 80)
+    }
+    soon()
+    const ro = new ResizeObserver(soon)
+    ro.observe(el)
+    if (nodeEl) ro.observe(nodeEl)
+    return () => {
+      window.clearTimeout(t)
+      ro.disconnect()
+    }
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!node) return null
   const type = node.type
   return (
     <div
+      ref={box}
       className="glass-strong flex flex-col gap-3 rounded-[24px] p-4 shadow-[var(--shadow-pop)] max-md:max-w-[calc(100vw-24px)]"
       style={{ width: PANEL_WIDTH[type ?? 'image'] ?? 560 }}
       onWheel={(e) => e.stopPropagation()}
@@ -546,14 +594,10 @@ function TextPanel({ id, data }: { id: ID; data: CanvasNodeData }): React.JSX.El
   const nodes = useCanvas((s) => s.nodes)
   const edges = useCanvas((s) => s.edges)
   const node: CanvasNode = { id, type: 'text', position: { x: 0, y: 0 }, data }
-  // An instruction that follows from what's connected (Loova: "Generate a prompt based on this video.").
+  // An instruction that follows from what's connected — used when none is written (Tab takes it into the box)
   const suggestion = useMemo(() => {
     void nodes
-    const i = inputsOf(docNow(), id)
-    if (i.videos.length) return 'Generate a prompt based on this video.'
-    if (i.images.length) return 'Describe this picture as a prompt.'
-    if (i.texts.length) return 'Rewrite this as a clear prompt.'
-    return ''
+    return textSuggestion(docNow(), id)
   }, [id, nodes, edges])
   const area = useRef<HTMLTextAreaElement>(null)
   return (

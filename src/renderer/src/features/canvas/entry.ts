@@ -8,7 +8,7 @@ import { navigateApp } from '@/lib/agent/app-nav'
 import { refRecipeId } from '@/lib/characters'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
-import { addNode, connect, createCanvas, docNow, openCanvas, saveNow, selectOnly, useCanvas } from './store'
+import { addNode, connect, createCanvas, docNow, openCanvas, saveNow, selectOnly, spotBeside, useCanvas } from './store'
 import { boundsOf } from '@shared/canvas'
 
 /** The canvas to add to: the open one, else a new one. Returns where new nodes go (below what's there). */
@@ -43,7 +43,7 @@ export async function extendOnCanvas(clip: Asset): Promise<void> {
   if (!r) throw new Error('Extending a clip needs FastH3, FastH3 Omni or H3 Reference — install one from the Models page.')
   const at = await ready(`${clip.name} — extended`)
   const src = mediaNode(clip, at)
-  const next = addNode('video', { x: at.x + 700, y: at.y }, { label: `${clip.name} - Extended`.slice(0, 80), gen: { prompt: '', params: {}, recipeId: r.id, mode: 'extend' } })
+  const next = addNode('video', spotBeside(src, 'video'), { label: `${clip.name} - Extended`.slice(0, 80), gen: { prompt: '', params: {}, recipeId: r.id, mode: 'extend' } })
   connect(src, next)
   await show(next)
 }
