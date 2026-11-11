@@ -239,6 +239,8 @@ export interface AppSettings {
     subagents?: { maxParallel?: number }
     /** Chats compact themselves before a request when the context is this full (0–1; unset = 1 = when it's full — the next reply wouldn't fit, `@shared/context AUTO_COMPACT`; 0 = never). */
     autoCompact?: number
+    /** Other apps on this PC (Claude Code, Cursor…) may use Stitch's tools over MCP: loopback only, a token of its own (default off; `MCP_EXTERNAL_PORT`). Never writable by agents. */
+    external?: { on?: boolean; port?: number }
   }
   /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
   llama: {

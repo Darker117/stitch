@@ -9,12 +9,12 @@ import { app } from 'electron'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
-import type { AppToolCallRequest, AppToolGroup, HarnessId } from '@shared/agents'
+import { MCP_EXTERNAL_PORT, type AppToolCallRequest, type AppToolGroup, type HarnessId, type McpExternalStatus } from '@shared/agents'
 import { appMap } from '@shared/app-map'
 import type { WebPage, WebSearchResult } from '@shared/ipc'
 import { isUltra } from '@shared/workflows'
 import { invokeHandler } from '../../ipc'
-import { getSettings } from '../../settings'
+import { getSecret, getSettings, setSecret } from '../../settings'
 import { db } from '../../store'
 import { appToolSpecs, callAppTool } from './relay'
 import { onBridgeRequest } from './model-bridge'
@@ -43,7 +43,7 @@ const token = randomBytes(32).toString('base64url')
 const sessions = new Map<string, McpSessionContext>()
 
 const INSTRUCTIONS = [
-  'Stitch is the local AI studio this agent runs inside. These tools operate it for the user — anything a person can do in the app: make pictures, clips, music and voices, write and play stories, design characters, edit videos, find things in the library, move around the app, change settings and run its engines. Call app_state first when you need to know what the user is looking at. app_guide is the manual (how each part works, where settings live). Prefer dedicated tools; when one you need isn’t listed (stories, music…), stitch_tools looks it up and stitch_call runs it; for anything else ui_snapshot lists the controls on screen and ui_act operates them. Renders can take minutes: tools that return job ids keep working in Stitch — call wait_for_jobs when you need the result. Tools that change or remove the user’s things ask for confirm: true; only pass it after the user said yes.',
+  'Stitch is the local AI studio on the user’s PC. These tools operate it for the user — anything a person can do in the app: make pictures, clips, music and voices, write and play stories, design characters, edit videos, find things in the library, move around the app, change settings and run its engines. Call app_state first when you need to know what the user is looking at. app_guide is the manual (how each part works, where settings live). Prefer dedicated tools; when one you need isn’t listed (stories, music…), stitch_tools looks it up and stitch_call runs it; for anything else ui_snapshot lists the controls on screen and ui_act operates them. Renders can take minutes: tools that return job ids keep working in Stitch — call wait_for_jobs when you need the result. Tools that change or remove the user’s things ask for confirm: true; only pass it after the user said yes.',
   appMap()
 ].join('\n\n')
 
@@ -108,6 +108,10 @@ export function mcpInfo(): { url: string; tools: number } | undefined {
 
 export function stopMcp(): void {
   server?.close()
+  ext?.closeAllConnections()
+  ext?.close()
+  ext = null
+  extPort = 0
   server = null
   starting = null
   port = 0
@@ -164,7 +168,12 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
   const session = m ? sessions.get(key) : undefined
   if (!m || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
   if (!session) return send(res, 404, { error: 'unknown session' })
-  if (req.method !== 'POST') debug(req.method, m[1])
+  return rpc(req, res, session, key)
+}
+
+/** One MCP request (Streamable HTTP, JSON answers) for a session that's allowed in. */
+async function rpc(req: IncomingMessage, res: ServerResponse, session: McpSessionContext, key: string): Promise<void> {
+  if (req.method !== 'POST') debug(req.method, key)
   if (req.method === 'DELETE') return send(res, 200)
   if (req.method !== 'POST') return send(res, 405)
   let msg: unknown
@@ -174,10 +183,94 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
     return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
   }
   const batch = Array.isArray(msg) ? msg : [msg]
-  debug(req.method, m[1], batch.map((b) => (b as RpcMessage).method ?? 'response').join(','))
+  debug(req.method, key, batch.map((b) => (b as RpcMessage).method ?? 'response').join(','))
   const replies = (await Promise.all(batch.map((one) => answer(one as RpcMessage, session, key)))).filter((r): r is RpcReply => !!r)
   if (!replies.length) return send(res, 202)
   send(res, 200, Array.isArray(msg) ? replies : replies[0])
+}
+
+// ─── other apps on this PC ───────────────────────────────────────────────────
+//
+// Settings → Agents → "Let other apps use Stitch": the same tools for an MCP client that isn't one of Stitch's own
+// harnesses (Claude Code, Cursor, a script). Those need an address and a token that stay the same, so this is a second
+// listener: a fixed loopback port (`MCP_EXTERNAL_PORT`), `/mcp`, and a token of its own kept with Stitch's encrypted
+// secrets — never the per-launch one harnesses get, and never the model bridge. Off by default; only the user turns it
+// on (it isn't in the settings agents can change). Browsers are kept out: a request that carries an Origin, or whose
+// Host isn't this loopback address (DNS rebinding), is refused before the token is looked at. Calls belong to no chat,
+// so what needs the user's yes always asks (`confirm: true` from the client, after its user agreed).
+
+const EXTERNAL_SECRET = 'mcp-external'
+const EXTERNAL_KEY = 'external'
+const EXTERNAL: McpSessionContext = { ctx: { source: 'harness' }, groups: 'all' }
+
+let ext: Server | null = null
+let extPort = 0
+let extError: string | undefined
+let extWork: Promise<void> = Promise.resolve()
+
+function externalWanted(): { on: boolean; port: number } {
+  const e = getSettings().agents?.external
+  const p = Number(e?.port)
+  return { on: e?.on === true, port: Number.isInteger(p) && p >= 1024 && p <= 65535 ? p : MCP_EXTERNAL_PORT }
+}
+
+export function externalStatus(): McpExternalStatus {
+  const { on, port: p } = externalWanted()
+  return { on, port: p, url: `http://127.0.0.1:${p}/mcp`, running: !!ext && extPort === p, error: on ? extError : undefined }
+}
+
+/** The token other apps send (made the first time it's asked for; `renew` = a new one, the old stops working). */
+export function externalToken(renew = false): { token: string; url: string } {
+  let t = renew ? undefined : getSecret(EXTERNAL_SECRET)
+  if (!t) {
+    t = randomBytes(32).toString('base64url')
+    setSecret(EXTERNAL_SECRET, t)
+  }
+  return { token: t, url: externalStatus().url }
+}
+
+/** Start, stop or move the listener to match Settings. */
+export function applyExternal(): Promise<void> {
+  extWork = extWork.then(async () => {
+    const { on, port: p } = externalWanted()
+    if (ext && (!on || extPort !== p)) {
+      const old = ext
+      ext = null
+      extPort = 0
+      old.closeAllConnections()
+      await new Promise<void>((done) => old.close(() => done()))
+    }
+    if (!on) {
+      extError = undefined
+      return
+    }
+    if (ext) return
+    await new Promise<void>((done) => {
+      const s = createServer((req, res) => void onExternal(req, res, p))
+      s.once('error', (err: NodeJS.ErrnoException) => {
+        extError = err.code === 'EADDRINUSE' ? `Port ${p} is in use by another program.` : err.message
+        console.warn('[agents:mcp] other apps:', extError)
+        done()
+      })
+      s.listen(p, '127.0.0.1', () => {
+        ext = s
+        extPort = p
+        extError = undefined
+        done()
+      })
+    })
+  })
+  return extWork
+}
+
+async function onExternal(req: IncomingMessage, res: ServerResponse, p: number): Promise<void> {
+  const host = String(req.headers.host ?? '').toLowerCase()
+  if (req.headers.origin || (host !== `127.0.0.1:${p}` && host !== `localhost:${p}`)) return send(res, 403, { error: 'forbidden' })
+  if (!/^\/mcp\/?(\?|$)/.test(req.url ?? '')) return send(res, 404, { error: 'not found' })
+  const want = Buffer.from(getSecret(EXTERNAL_SECRET) ?? '')
+  const got = Buffer.from(String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
+  if (!want.length || got.length !== want.length || !timingSafeEqual(got, want)) return send(res, 401, { error: 'unauthorized' })
+  return rpc(req, res, EXTERNAL, EXTERNAL_KEY)
 }
 
 // ─── JSON-RPC ────────────────────────────────────────────────────────────────

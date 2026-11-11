@@ -3,7 +3,8 @@
 // Stitch's own loop instead. The processes themselves are `services/agents`.
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
-import { ArrowUpRight, Play, Square } from 'lucide-react'
+import { ArrowUpRight, Copy, KeyRound, Play, RefreshCw, Square } from 'lucide-react'
+import { isPhone } from '@/lib/platform'
 import type { HarnessId, HarnessStatus } from '@shared/agents'
 import { HARNESS_NAME } from '@shared/agents'
 import { AUTO_COMPACT } from '@shared/context'
@@ -75,6 +76,64 @@ function HarnessCard({ id, children }: { id: HarnessId; children?: React.ReactNo
         </p>
       )}
       {error && <p className="text-[12px] leading-relaxed whitespace-pre-line text-danger">{error}</p>}
+    </Surface>
+  )
+}
+
+/**
+ * Stitch's tools for other apps on this PC (Claude Code, Cursor…): an MCP address that stays the same and a token of
+ * its own. The token is the user's to copy — agents operating the screen keep out (`data-agent-block`).
+ */
+function OtherApps(): React.JSX.Element | null {
+  const settings = useAppSettings()
+  const update = useSettings((s) => s.update)
+  const ext = useAgents((s) => s.status?.external)
+  const [busy, setBusy] = useState('')
+  if (isPhone) return null
+  const on = settings.agents?.external?.on === true
+  const copy = async (what: 'command' | 'token' | 'new'): Promise<void> => {
+    setBusy(what)
+    try {
+      const { token, url } = await invoke('agents:externalToken', what === 'new')
+      await navigator.clipboard.writeText(what === 'command' ? `claude mcp add --transport http stitch ${url} --header "Authorization: Bearer ${token}"` : token)
+      toast.success(what === 'command' ? 'Command copied' : what === 'new' ? 'New token copied' : 'Token copied', what === 'command' ? 'Run it in a terminal once, then start a new Claude Code session.' : what === 'new' ? 'Apps that had the old one need this one now.' : undefined)
+    } catch (err) {
+      toast.error('Couldn’t copy it', errorText(err))
+    } finally {
+      setBusy('')
+    }
+  }
+  return (
+    <Surface className="space-y-4 p-5 max-md:p-4" data-agent-block="credentials">
+      <SwitchRow
+        label="Let other apps use Stitch"
+        help="Claude Code, Cursor and other apps on this PC that speak MCP can then run Stitch like its own agents do — make pictures, clips and music, run the Director, change things. Only this PC can reach it, and only with the token below."
+        checked={on}
+        onChange={(v) => void update({ agents: { external: { on: v } } })}
+      />
+      {on && (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-[12px] text-fg-3">
+            <StatusDot state={ext?.running ? 'online' : ext?.error ? 'warn' : 'busy'} />
+            <span>{ext?.running ? 'Listening at' : ext?.error ? 'Not running —' : 'Starting…'}</span>
+            {ext?.running ? <span className="font-mono text-[11.5px] text-fg-2 select-text">{ext.url}</span> : ext?.error ? <span className="text-danger">{ext.error}</span> : null}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" icon={<Copy className="size-3.5" />} loading={busy === 'command'} onClick={() => void copy('command')}>
+              Copy the Claude Code command
+            </Button>
+            <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} loading={busy === 'token'} onClick={() => void copy('token')}>
+              Copy token
+            </Button>
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={busy === 'new'} onClick={() => void copy('new')}>
+              New token
+            </Button>
+          </div>
+          <p className="text-[12px] leading-relaxed text-fg-3">
+            Other apps: an MCP server of type HTTP at the address above, with the header <span className="font-mono text-[11.5px] text-fg-2">Authorization: Bearer &lt;token&gt;</span>. Stitch has to be open. Anyone with the token can run Stitch from this PC, so treat it like a password.
+          </p>
+        </>
+      )}
     </Surface>
   )
 }
@@ -171,6 +230,8 @@ export function AgentsSettings(): React.JSX.Element {
           className="max-w-[260px] max-md:max-w-none"
         />
       </Field>
+
+      <OtherApps />
 
       <Button variant="ghost" className="-ml-3" iconRight={<ArrowUpRight className="size-3.5" />} onClick={() => navigate('/agents')}>
         Manage agents and workspaces

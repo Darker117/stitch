@@ -203,6 +203,7 @@ async function main() {
   // The throwaway profile: forward slashes (Git Bash collapses backslashes), every default connector present and off.
   const slash = (p) => p.replace(/\\/g, '/')
   const now = Date.now()
+  const extPort = await freePort()
   mkdirSync(join(profile, 'data'), { recursive: true })
   writeFileSync(
     join(profile, 'data', 'settings.json'),
@@ -215,7 +216,7 @@ async function main() {
       ...(real ? { comfyEngine: { autoUpdate: false }, ...(userModels ? { modelsDir: slash(userModels) } : {}) } : {}),
       // the background updater stays out of the timings (an update by hand is its own check)
       studioApps: { autoUpdate: false },
-      agents: { dsh: { enabled: false, autoStart: false }, resume: false },
+      agents: { dsh: { enabled: false, autoStart: false }, resume: false, external: { on: true, port: extPort } },
       web: { enabled: false },
       remote: null,
       cluster: null
@@ -1027,6 +1028,39 @@ async function main() {
     } catch (err) {
       const seen = await run(`const S = window.__stores; const c = S.db.all('chats').sort((a, b) => b.createdAt - a.createdAt)[0]; return c ? { agent: c.agent, llm: c.llm, running: window.__chat.useRuntime.getState().running[c.id], messages: c.messages.map((m) => m.role + ': ' + String(m.content ?? '').slice(0, 160)) } : null`).catch(() => null)
       check('chat flow', false, `${err.message} — ${JSON.stringify(seen)}`)
+    }
+  }
+
+  if (want('external')) {
+    console.log('\nStitch’s tools for other apps (MCP)')
+    try {
+      const url = `http://127.0.0.1:${extPort}/mcp`
+      const st = await until(`const s = await window.stitch.invoke('agents:status'); return s.external?.running ? s.external : false`, 'the listener', 20_000)
+      check('it listens where Settings says', st.url === url, JSON.stringify(st))
+      const { token } = await run(`return await window.stitch.invoke('agents:externalToken')`)
+      const post = (body, headers = {}) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify(body) })
+      check('no token → 401', (await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, { Authorization: 'Bearer nope' })).status === 401)
+      check('a browser page (Origin) → 403', (await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, { Origin: 'https://example.com' })).status === 403)
+      const init = await (await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } })).json()
+      check('initialize answers as Stitch', init.result?.serverInfo?.name === 'stitch' && init.result.protocolVersion === '2025-06-18', JSON.stringify(init).slice(0, 200))
+      // the window registers its tools a moment after it's up
+      let list = {}
+      for (let i = 0; i < 60; i++) {
+        list = await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()
+        if ((list.result?.tools ?? []).length > 2) break
+        await sleep(500)
+      }
+      const names = (list.result?.tools ?? []).map((t) => t.name)
+      check('it lists the app tools', names.includes('app_state') && names.includes('generate_image') && names.length > 40, `${names.length} tools`)
+      const call = await (await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'app_state', arguments: {} } })).json()
+      check('a tool call runs in the window', call.result?.isError === false && /page|device/i.test(call.result.content?.[0]?.text ?? ''), JSON.stringify(call).slice(0, 200))
+      const next = await run(`return await window.stitch.invoke('agents:externalToken', true)`)
+      check('a new token cuts the old one off', next.token !== token && (await post({ jsonrpc: '2.0', id: 4, method: 'ping' })).status === 401)
+      await run(`await window.stitch.invoke('settings:update', { agents: { external: { on: false } } }); return true`)
+      await until(`const s = await window.stitch.invoke('agents:status'); return !s.external?.running`, 'the listener to stop', 10_000)
+      check('switched off, nothing listens', await fetch(url, { method: 'POST' }).then(() => false, () => true))
+    } catch (err) {
+      check('other apps over MCP', false, err.message)
     }
   }
 

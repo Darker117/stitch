@@ -69,6 +69,7 @@ const BLOCKED = new Set<string>([
   'setup:folders',
   'agents:install',
   'agents:signIn',
+  'agents:externalToken',
   'sys:pickFiles',
   'sys:pickFolder',
   'models:addDir',

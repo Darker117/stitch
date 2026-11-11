@@ -6,7 +6,7 @@ import { emit, handle, onEmit } from '../../ipc'
 import { getSettings } from '../../settings'
 import { installEngine } from './engines'
 import { scratchDir } from './harness'
-import { mcpInfo, stopMcp } from './mcp'
+import { applyExternal, externalStatus, externalToken, mcpInfo, stopMcp } from './mcp'
 import { registerRelay } from './relay'
 import { allHarnesses, answerPermission, cancelTurn, harness, markShutdown, resetChat, resumeInterrupted, sendTurn, stopAllTurns, waitTurn } from './runs'
 import { subagentTranscript } from './dsh-logs'
@@ -16,7 +16,7 @@ import { registerWorkspaces } from './workspaces'
 function status(): AgentsStatus {
   const harnesses: HarnessStatus[] = []
   for (const h of allHarnesses()) harnesses.push(h.status())
-  return { harnesses, mcp: mcpInfo() }
+  return { harnesses, mcp: mcpInfo(), external: externalStatus() }
 }
 
 function changed(): void {
@@ -78,6 +78,9 @@ export function registerAgents(): void {
     changed()
     return h.status()
   })
+  // Other apps on this PC (Settings → Agents): their own listener and token.
+  handle('agents:externalToken', (renew) => externalToken(renew === true))
+  void applyExternal().then(changed)
   handle('agents:send', async (req) => {
     const r = await sendTurn(req)
     changed()
@@ -99,6 +102,8 @@ export function registerAgents(): void {
       }
     }
     changed()
+    const e = externalStatus()
+    if (e.on !== e.running || (e.on && e.error)) void applyExternal().then(changed)
   })
 
   // DeepSeek Harness starts with Stitch (unless switched off) so the first reply doesn't wait for it — but well after

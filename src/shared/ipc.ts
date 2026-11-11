@@ -1134,6 +1134,8 @@ export interface IpcInvoke {
   'agents:install': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
   /** Start an engine's own sign-in (it opens the browser on this PC; the user signs in there). PC-only. */
   'agents:signIn': [[harness: import('./agents').HarnessId, methodId: string], import('./agents').HarnessStatus]
+  /** The token other apps send to Stitch's MCP server (made on first use; `renew` replaces it, cutting off apps that had the old one). PC-only. */
+  'agents:externalToken': [[renew?: boolean], { token: string; url: string }]
   /** Start a chat's next turn with its harness agent (resolves once it's under way); progress on `agents:live` for `turn`. */
   'agents:send': [[req: import('./agents').AgentSendRequest], { turn: string }]
   /**

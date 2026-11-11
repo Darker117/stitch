@@ -164,6 +164,21 @@ export interface AgentsStatus {
   harnesses: HarnessStatus[]
   /** The MCP endpoint harness sessions reach Stitch's app tools through (loopback). */
   mcp?: { url: string; tools: number }
+  /** Stitch's tools for other apps on this PC (`settings.agents.external`). */
+  external?: McpExternalStatus
+}
+
+/** The port other apps reach Stitch's MCP server on, unless Settings says otherwise. */
+export const MCP_EXTERNAL_PORT = 47851
+
+/** Stitch's MCP server for other apps on this PC (Claude Code, Cursor…): a fixed loopback address and a token of its own. */
+export interface McpExternalStatus {
+  on: boolean
+  port: number
+  url: string
+  running: boolean
+  /** Why it isn't running (the port is taken…). */
+  error?: string
 }
 
 /** Which model an agent runs on. Unset = the chat's model (Stitch engine) or the harness's default. */
