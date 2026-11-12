@@ -31,6 +31,7 @@ export type ModelArch =
   | 'anima'
   | 'moss'
   | 'ideogram4'
+  | 'h3-image'
   // video
   | 'wan21'
   | 'wan21-i2v'
@@ -83,6 +84,7 @@ export const ARCHES: Record<ModelArch, ArchInfo> = {
   anima: { label: 'Anima', kind: 'image', recipe: 'anima-t2i' },
   moss: { label: 'MOSS-Image', kind: 'image', recipe: 'moss-image' },
   ideogram4: { label: 'Ideogram 4', kind: 'image', recipe: 'ideogram4' },
+  'h3-image': { label: 'MiniMax H3 Image', kind: 'image', recipe: 'minimax-h3-image' },
   wan21: { label: 'Wan 2.1 (text to video)', kind: 'video', recipe: 'any-wan' },
   'wan21-i2v': { label: 'Wan 2.1 (image to video)', kind: 'video', recipe: 'any-wan' },
   'wan22-5b': { label: 'Wan 2.2 5B', kind: 'video', recipe: 'any-wan' },
@@ -127,7 +129,7 @@ export const SHAPE_KEYS = [
  * Bumped whenever `archFromHeader` reads a file differently, so a library scan reads cached files again (the cache is
  * otherwise kept by path + size + modified time).
  */
-export const ARCH_RULES = 2
+export const ARCH_RULES = 3
 
 /**
  * A model file's family from its tensors (and name, for the families Stitch's own recipes recognise by name — a Krea 2
@@ -146,6 +148,7 @@ export function archFromHeader(h: HeaderFacts, fileName = ''): ModelArch {
   // Stitch's own families, by name first (their recipes pick files by name)
   if (/krea[-_ ]?2|(^|[^a-z0-9])k2([^a-z0-9]|$)/.test(name)) return 'krea2'
   if (/qwen[-_ ]?image[-_ ]?2[._]?1(?![0-9])|qwenimage21/.test(name)) return 'qwen-image-21'
+  if (/h3[-_ ]?image/.test(name)) return 'h3-image'
   if (/fasth3|minimax[-_]?h3|(^|[^a-z0-9])h3[-_]/.test(name)) return 'h3'
   if (/trellis/.test(name)) return 'trellis2'
   if (/pixal3d/.test(name)) return 'pixal3d'

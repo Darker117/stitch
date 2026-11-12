@@ -26,6 +26,8 @@ export const RECIPE_BASES: Record<string, string> = {
   'sdxl-checkpoint': '^(sdxl( |$)|pony$|illustrious$|noobai$)',
   'moss-image': '^moss[ -]?image',
   ideogram4: '^ideogram ?4',
+  // MiniMax H3 Image's own LoRAs — never the video model's ("MiniMax H3").
+  'minimax-h3-image': '^minimax h3[ -]?image',
   'h3-fast': '^minimax h3$',
   'h3-reference': '^minimax h3$',
   'h3-ref2va': '^minimax h3$',

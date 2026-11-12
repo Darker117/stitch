@@ -1303,6 +1303,85 @@ const ideogram4: RecipeDef = {
   }
 }
 
+// ─── MiniMax H3 Image ────────────────────────────────────────────────────────
+// One checkpoint paints from words and edits with reference pictures (ComfyUI 0.45+'s MiniMaxH3ImageConditioning, as
+// its "MiniMax-H3-Image: Text to Image" / "Image Edit" templates): H3's own Qwen3-VL 32B encoder, an image VAE,
+// distilled to 6 euler steps at guidance 1 — no negative prompt. It's tuned for about 4–16 MP; under 2 MP it falls apart.
+
+export const H3_IMAGE_FILE = /h3[_ -]?image/i
+const H3_IMAGE_QUALITY = [
+  { value: '2', label: 'Draft · 2 MP' },
+  { value: '4', label: 'Standard · 4 MP' },
+  { value: '9', label: 'High · 9 MP' },
+  { value: '16', label: 'Native · 16 MP' }
+]
+const H3_IMAGE_REFS = 16
+
+const h3Image: RecipeDef = {
+  id: 'minimax-h3-image',
+  name: 'MiniMax H3 Image',
+  kind: 'image',
+  mode: 'reference',
+  family: 'MiniMax H3',
+  baseModelMatch: RECIPE_BASES['minimax-h3-image'],
+  refs: { syntax: 'h3' },
+  description: 'MiniMax’s open 33B image model: pictures up to 16 MP in 6 steps, and edits with up to 16 reference pictures — refer to them as @image1, @image2… It reads long, detailed descriptions best.',
+  estSeconds: 90,
+  params: [
+    P.prompt('Describe the whole picture in detail. With pictures: “replace the taxi in @image1 with the truck from @image2”'),
+    layoutParam('prose', 'Where things and words go — put in words in the prompt (this model reads no boxes, but follows them closely).'),
+    { key: 'images', label: 'Pictures to edit or use (optional)', type: 'images', maxItems: H3_IMAGE_REFS, help: 'The first is the one being edited; the rest give people, things, materials or composition.' },
+    { key: 'sizeFrom', label: 'Output size', type: 'select', default: 'aspect', options: [{ value: 'aspect', label: 'Use aspect ratio' }, { value: 'reference', label: 'Match first picture' }], showIf: { key: 'images', truthy: true } },
+    { ...P.aspect('1:1'), showIf: { key: 'sizeFrom', is: ['aspect'] } },
+    { ...P.quality(4, H3_IMAGE_QUALITY), showIf: { key: 'sizeFrom', is: ['aspect'] }, help: 'It’s made for big pictures: 16 MP is its native size, 4 MP is much lighter on the GPU.' },
+    P.model('diffusion_models', 'Model', 'int8 (any NVIDIA card), the smaller w4a8 build, or bf16.'),
+    P.loras(),
+    adv({ key: 'steps', label: 'Sampling steps', type: 'int', default: 6, min: 1, max: 50, group: 'sampling', help: 'Distilled to 6 — more rarely helps.' }),
+    adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' }),
+    adv({ key: 'size', label: 'Width × height', type: 'size', keys: ['width', 'height'], multiple: 32, group: 'size', help: 'Leave on Auto to follow the aspect ratio and quality.', showIf: { key: 'sizeFrom', is: ['aspect'] } }),
+    adv({ key: 'batchSize', label: 'Batch size', type: 'int', default: 1, min: 1, max: 4, group: 'size', help: 'Images per run — uses more VRAM.' })
+  ],
+  requires: [
+    { folder: 'diffusion_models', label: 'MiniMax H3 Image model', match: H3_IMAGE_FILE },
+    { folder: 'text_encoders', label: 'Qwen3-VL 32B H3 encoder', match: /qwen3vl_32b.*h3/i },
+    { folder: 'vae', label: 'H3 Image VAE', match: /h3[_ -]?image.*vae/i },
+    { folder: '__nodes', label: 'MiniMax H3 Image support (ComfyUI 0.45 or newer)', match: /^MiniMaxH3ImageConditioning$/ }
+  ],
+  build(raw, m) {
+    const p = withDefaults(h3Image.params, raw)
+    const g = new Graph()
+    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', H3_IMAGE_FILE.test(str(p.model)) ? p.model : undefined, [/minimax[_ -]?h3[_ -]?image.*int8/i, /minimax[_ -]?h3[_ -]?image/i, H3_IMAGE_FILE], 'minimax_h3_image_pruned_int8_convrot.safetensors'), weight_dtype: 'default' })
+    const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3vl_32b.*h3/i], 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'), type: 'minimax', device: 'default' })
+    const vae = out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [/minimax[_ -]?h3[_ -]?image.*vae/i, /h3[_ -]?image.*vae/i], 'minimax_h3_image_vae_fp16.safetensors') }))
+    const images = list(p.images).slice(0, H3_IMAGE_REFS)
+    // Its own size: aspect × megapixels on the 32 px grid (never under 2 MP), an exact size, or the first picture's.
+    let width = 0
+    let height = 0
+    if (!(images.length && str(p.sizeFrom) === 'reference')) {
+      const exact = baseSize(p, 32)
+      const size = exact.custom ? exact : dims(str(p.aspect, '1:1'), Math.min(20, Math.max(2, num(p.quality, 4))), 32)
+      width = size.width
+      height = size.height
+    }
+    // Callers that still write Qwen's <image1> mean the same pictures.
+    const prompt = proseLayout(str(p.prompt), normalizeBoxes(p.boxes)).replace(/<image\s?(\d{1,2})>/gi, '<Picture $1>')
+    const inputs: Record<string, unknown> = { clip: out(clip), vae, prompt, width, height }
+    images.forEach((name, i) => {
+      inputs[`images.image_${i + 1}`] = out(g.add('LoadImage', { image: name }))
+    })
+    const cond = g.add('MiniMaxH3ImageConditioning', inputs)
+    const batch = Math.max(1, Math.min(4, Math.round(num(p.batchSize, 1))))
+    const latent: Link = batch > 1 ? out(g.add('RepeatLatentBatch', { samples: out(cond, 1), amount: batch })) : out(cond, 1)
+    const sampled = g.add(
+      'KSampler',
+      { model: withLora(g, out(unet), p), positive: out(cond, 0), negative: out(g.add('ConditioningZeroOut', { conditioning: out(cond, 0) })), latent_image: latent, seed: seedOf(p.seed), steps: Math.max(1, Math.round(num(p.steps, 6))), cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1 },
+      images.length ? 'Editing' : 'Painting'
+    )
+    saveImage(g, out(g.add('VAEDecode', { samples: out(sampled), vae })), 'h3-image')
+    return g
+  }
+}
+
 // ─── Video recipes (MiniMax H3) ──────────────────────────────────────────────
 // A quality preset (`@shared/video-quality`: Auto by the rendering GPU's VRAM, Draft, Balanced, Best) sets the
 // resolution, block-sparse attention, the turbo LoRA and steps together; "Custom" keeps each setting as given.
@@ -1319,7 +1398,7 @@ const H3_QUALITY = [
  * a Krea 2 checkpoint called …H3Director… sat in the same folder — and not a reference model (FastH3 Omni, MiniMax's
  * older ref2va), which only the reference recipe runs.
  */
-const H3_I2V_FILE = /^(?!.*(?:ref2va|omni)).*(?:fasth3|minimax[_ -]?h3|(?:^|[\\/])h3[_ -])/i
+const H3_I2V_FILE = /^(?!.*(?:ref2va|omni|h3[_ -]?image)).*(?:fasth3|minimax[_ -]?h3|(?:^|[\\/])h3[_ -])/i
 
 const H3_COMMON_REQ: Requirement[] = [
   { folder: 'text_encoders', label: 'Qwen3-VL 32B H3 encoder', match: /qwen3vl_32b.*h3/i },
@@ -3031,7 +3110,7 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, h3Ref2va, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, idol, hyMotion, msflow, meshClean, splatMesh]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Image, h3Fast, h3Ref, h3Ref2va, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, idol, hyMotion, msflow, meshClean, splatMesh]
 
 RECIPES.push(...anyModelRecipes(), ...videoModelRecipes())
 

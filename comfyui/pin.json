@@ -1,8 +1,8 @@
 {
   "comment": "ComfyUI (github.com/comfyanonymous/ComfyUI, GPL-3.0): the release whose code ships inside Stitch (npm run comfyui) and that Stitch installs its Python environment for on first setup. Stitch can update it to newer releases at runtime (services/comfy/engine.ts). Bump tag + commit (+ sha256 of the codeload tarball, filled in by the build when empty) together.",
   "repo": "comfyanonymous/ComfyUI",
-  "tag": "v0.43.0",
-  "version": "0.43.0",
-  "commit": "426f5eea52a7ece1dd599fff4cb6cd1f352ddd24",
-  "sha256": "96c0680fa97ae0f6a0cb23ae8f24347e076eb535b9b3292efcb4a98d72d67ce1"
+  "tag": "v0.45.0",
+  "version": "0.45.0",
+  "commit": "989d93d0d968e704c589ce0146bb18c77f6b50cc",
+  "sha256": "feae1b39c818b9fccaeb6a059c1f64aa04e279fc26245ba1dcc89e14687e8531"
 }

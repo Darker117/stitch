@@ -45,7 +45,9 @@ function baseFormat(recipeId: string | undefined, model?: string, opts: { refs?:
   const hinted = id ? useGen.getState().recipes.find((r) => r.id === id)?.promptFormat : undefined
   if (hinted && FORMATS[hinted]) return FORMATS[hinted]
   // Model names alone can't decide H3: Krea finetunes like "darkBeastH3Director…KREA2" contain "H3".
-  if (/^h3-/.test(id) || (!id && /fasth3|ref2va|minimax_h3/i.test(m))) return FORMATS.h3
+  if (/^h3-/.test(id) || (!id && /fasth3|ref2va|minimax_h3/i.test(m) && !/h3[_ -]?image/i.test(m))) return FORMATS.h3
+  // MiniMax H3 Image: an instruction over its pictures, else a long description of the whole picture.
+  if (id === 'minimax-h3-image' || (!id && /h3[_ -]?image/i.test(m))) return opts.refs ? FORMATS.edit : H3_IMAGE
   if (id === 'flux-kontext' || id === 'qwen21-edit' || (opts.refs && (id === 'flux2-klein' || /edit|kontext/i.test(m)))) return FORMATS.edit
   if (id === 'anima-t2i' || /anima/i.test(m)) return FORMATS.anima
   if (id === 'sdxl-checkpoint') {
@@ -107,6 +109,16 @@ export const FORMATS: Record<PromptFormat, FormatInfo> = {
     guide:
       'The video model is MiniMax H3 (video with native sound). Write one block like a director describing ONE continuous take: start with "One single continuous take — no cuts." (numbered shots like "[Shot 1]" make it cut to shots it invents — use them only when the clip is meant to cut), then the camera (shot size, angle, movement — e.g. slow push-in, handheld tracking, static wide), who is on screen and what they do as the take unfolds, where, with concrete setting details, lighting and mood. Dialogue goes in double quotes EXACTLY as given, attributed to the speaker ("She says: "…""); when nobody speaks, say every mouth stays closed. End with "Ambient sound: …" describing the background sound. Up to 130 words.'
   }
+}
+
+/** MiniMax H3 Image reads a long, detailed English description of the whole picture (its own prompt expander writes 
+200 words). */
+const H3_IMAGE: FormatInfo = {
+  format: 'natural',
+  label: 'Detailed description',
+  maxWords: 260,
+  guide:
+    'The image model is MiniMax H3 Image, which reads a long, detailed English description of the whole picture. Write one flowing paragraph (120–240 words): what the image is and its overall palette and mood, then who is in the frame and exactly what they are doing (looks, clothes, expression, pose), where they are with concrete details of the setting from foreground to background, the camera angle, framing and lens, the lighting, and the art style or medium with its textures. No lists, no tags, no quality words, nothing about what to avoid. Any text that must appear in the picture goes in double quotes, with where it sits.'
 }
 
 // ─── Assembly from structured parts ─────────────────────────────────────────

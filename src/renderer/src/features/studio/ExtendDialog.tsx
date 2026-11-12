@@ -143,7 +143,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
   const autoRefName = recipes.find((r) => r.id === extendRefRecipe())?.name ?? 'FastH3 Omni'
   const qualities = optionsOf(recipes, 'quality')
   const aspects = optionsOf(recipes, 'aspect')
-  const modelFiles = useMemo(() => (models.diffusion_models ?? []).filter((m) => /h3|minimax/i.test(m) && (path === 'reference') === (H3_OMNI_FILE.test(m) || H3_REF2VA_FILE.test(m))), [models, path])
+  const modelFiles = useMemo(() => (models.diffusion_models ?? []).filter((m) => /h3|minimax/i.test(m) && !/h3[_ -]?image/i.test(m) && (path === 'reference') === (H3_OMNI_FILE.test(m) || H3_REF2VA_FILE.test(m))), [models, path])
   const model = s.model && modelFiles.includes(s.model) ? s.model : undefined
   const need = linesSeconds(s.lines)
   const duration = clampSeconds(Math.max(s.duration, need))

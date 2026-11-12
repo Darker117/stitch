@@ -62,12 +62,15 @@ export function slotsFor(detail: Character['sheetDetail']): SlotDef[] {
   return detail === 'studio' ? SHEET_SLOTS : SHEET_SLOTS.filter((s) => s.group === 'angles')
 }
 
+/** Automatic's editors, best first: Qwen Image 2.1 Edit, Flux 2 Klein, then MiniMax H3 Image (the heaviest). */
+const EDIT_ORDER = ['qwen21-edit', 'flux2-klein', 'minimax-h3-image']
+
 /** Said once a session: the chosen editor edits one picture, so work with several went to another. */
 let toldOnePicture = false
 
 /**
  * The app's image editor, for every edit (sheets, scenes with references, repaints, Character Studio's Edit, the agents'
- * edit tool): the one chosen in Settings → Images → Image edits, else Qwen Image Edit, else Flux 2 Klein.
+ * edit tool): the one chosen in Settings → Images → Image edits, else Qwen Image Edit, else Flux 2 Klein, else MiniMax H3 Image.
  * `multiRef` = work with several pictures at once (a scene with its people, a repaint of everyone, a keyframe): only an
  * editor that takes them as references does it — Flux Kontext edits one picture (it stitches the rest beside it), so
  * Qwen / Klein stand in for it there.
@@ -77,7 +80,8 @@ export function pickEditRecipe(recipes: RecipeInfo[] = useGen.getState().recipes
   const mine = chosen ? recipes.find((r) => r.id === chosen && r.available && takesImages(r)) : undefined
   if (mine && (!opts.multiRef || mine.mode === 'reference')) return mine
   const ok = (r: RecipeInfo): boolean => !!r.available && !r.autoNsfw
-  const auto = recipes.find((r) => r.id === 'qwen21-edit' && ok(r)) ?? recipes.find((r) => r.id === 'flux2-klein' && ok(r)) ?? recipes.find((r) => r.id === 'qwen21-edit' && r.available) ?? recipes.find((r) => r.id === 'flux2-klein' && r.available)
+  const first = (fits: (r: RecipeInfo) => boolean): RecipeInfo | undefined => EDIT_ORDER.map((id) => recipes.find((r) => r.id === id && fits(r))).find(Boolean)
+  const auto = first(ok) ?? first((r) => !!r.available)
   if (mine && !toldOnePicture) {
     toldOnePicture = true
     toast.info(`${mine.name} edits one picture at a time`, auto ? `Pictures with several people use ${auto.name} instead.` : 'Pictures with several people are painted from words — install Qwen Image 2.1 Edit or Flux 2 Klein for them.')
@@ -95,7 +99,7 @@ export function refBudget(recipe: RecipeInfo): number {
   return Math.min(recipe.params.find((p) => p.key === 'images')?.maxItems ?? 6, 6)
 }
 
-const T2I_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint']
+const T2I_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint', 'minimax-h3-image']
 
 export function pickTextImageRecipe(recipes: RecipeInfo[] = useGen.getState().recipes): RecipeInfo | undefined {
   // Automatic picks skip recipes whose only installed models are NSFW finetunes, unless nothing else is available.

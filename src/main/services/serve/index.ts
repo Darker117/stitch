@@ -315,8 +315,8 @@ const paints = (r: RecipeInfo): boolean => r.kind === 'image' && !!r.available &
 const edits = (r: RecipeInfo): boolean => r.kind === 'image' && !!r.available && takesImages(r)
 
 /** The order Automatic paints in (as `lib/characters.ts pickTextImageRecipe`). */
-const PAINT_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint']
-const EDIT_ORDER = ['qwen21-edit', 'flux2-klein']
+const PAINT_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint', 'minimax-h3-image']
+const EDIT_ORDER = ['qwen21-edit', 'flux2-klein', 'minimax-h3-image']
 
 /** The recipe a kind of picture uses: Settings → Images when it can run, else Automatic's. */
 function autoRecipe(use: 'chat' | 'edits', recipes: RecipeInfo[]): RecipeInfo | undefined {

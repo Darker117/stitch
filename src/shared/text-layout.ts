@@ -40,14 +40,15 @@ export type TextSkill = 'boxes' | 'prose' | 'none'
 /**
  * How a recipe's model letters words: `boxes` = it reads layout boxes and draws their text where they say (MOSS-Image,
  * Ideogram 4; Qwen Image Edit for boxed edits), `prose` = it letters what the prompt quotes well, placed by words
- * (Qwen Image 2.1, Flux.2 Klein), `none` = text comes out garbled — Stitch letters it itself where it can.
+ * (Qwen Image 2.1, Flux.2 Klein, MiniMax H3 Image), `none` = text comes out garbled — Stitch letters it itself where it can.
  */
 export const TEXT_RECIPES: Record<string, TextSkill> = {
   'moss-image': 'boxes',
   ideogram4: 'boxes',
   'qwen21-edit': 'boxes',
   'qwen21-t2i': 'prose',
-  'flux2-klein': 'prose'
+  'flux2-klein': 'prose',
+  'minimax-h3-image': 'prose'
 }
 
 export const textSkill = (recipeId: string | undefined): TextSkill => (recipeId ? (TEXT_RECIPES[recipeId] ?? 'none') : 'none')

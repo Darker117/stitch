@@ -283,7 +283,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
   }
 
   const TABLES = STYLE_RANK
-  const EDIT: Record<string, number> = { 'qwen21-edit': 0, 'flux2-klein': 2, 'flux-kontext': 4 }
+  const EDIT: Record<string, number> = { 'qwen21-edit': 0, 'flux2-klein': 2, 'minimax-h3-image': 3, 'flux-kontext': 4 }
 
   interface Ranked {
     r: SnapRecipe
@@ -317,7 +317,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     const out: Ranked[] = []
     for (const r of recipes) {
       if (!r.available || r.kind !== 'image') continue
-      if (edit ? !r.refs : r.mode !== 'text' && r.id !== 'flux2-klein') continue
+      if (edit ? !r.refs : r.mode !== 'text' && r.id !== 'flux2-klein' && r.id !== 'minimax-h3-image') continue
       let penalty = table[r.id] ?? (edit ? 6 : 10)
       if (!edit && intent.lettering && r.id === 'qwen21-t2i') penalty = Math.min(penalty, 1)
       if (r.autoNsfw) penalty += 8

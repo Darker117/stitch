@@ -94,7 +94,7 @@ async function torchReserved(url: string): Promise<number> {
 
 const FOLDER_OF: Record<string, string> = { unet_name: 'diffusion_models', ckpt_name: 'checkpoints', clip_name: 'text_encoders', clip_name1: 'text_encoders', clip_name2: 'text_encoders', clip_name3: 'text_encoders', vae_name: 'vae', lora_name: 'loras', audio_encoder_name: 'audio_encoders' }
 /** Typical VRAM per family when the files' sizes aren't known. */
-const TYPICAL: Record<string, number> = { 'krea2-t2i': 12, 'qwen21-t2i': 20, 'qwen21-edit': 20, 'flux2-klein': 9, 'flux-kontext': 14, 'anima-t2i': 6, 'sdxl-checkpoint': 8.5, 'h3-fast': 24, 'h3-reference': 28, 'h3-ref2va': 28, 'ace-step-music': 9, 'yue2-music': 7, 'minimax-music3': 10, 'stable-audio-sfx': 5 }
+const TYPICAL: Record<string, number> = { 'krea2-t2i': 12, 'qwen21-t2i': 20, 'qwen21-edit': 20, 'flux2-klein': 9, 'minimax-h3-image': 24, 'flux-kontext': 14, 'anima-t2i': 6, 'sdxl-checkpoint': 8.5, 'h3-fast': 24, 'h3-reference': 28, 'h3-ref2va': 28, 'ace-step-music': 9, 'yue2-music': 7, 'minimax-music3': 10, 'stable-audio-sfx': 5 }
 
 /** The files a recipe's graph loads with these params and models. */
 function filesOf(r: RecipeDef, models: Models, extra: Record<string, unknown> = {}): { folder: string; name: string }[] {

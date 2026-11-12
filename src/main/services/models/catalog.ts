@@ -23,6 +23,7 @@ const ACE = 'Comfy-Org/ace_step_1.5_ComfyUI_files'
 const SA3 = 'Comfy-Org/stable-audio-3'
 const MMM3 = 'Comfy-Org/MiniMax-Music-3'
 const H3 = 'Comfy-Org/MiniMax-H3'
+const H3_IMAGE = 'Comfy-Org/MiniMax-H3-Image'
 
 const F = {
   // ACE-Step 1.5 (Apache-2.0 repackage of ACE-Step/Ace-Step1.5, MIT; sizes / hashes from the Hub API 2026-09-28)
@@ -93,6 +94,11 @@ const F = {
   fastH3Omni: f('diffusion_models', 'FastVideo/FastH3-Omni-Comfy', 'diffusion_models/fasth3_omniref_8step_pruned_int8_convrot.safetensors', 22213723064, '851b2dc9670ed864b7f1e951ac9da047d83b1c04ded9bfcc1a9e5bba0ee33f80'),
   fastH3OmniNvfp4: f('diffusion_models', 'FastVideo/FastH3-Omni-NVFP4-QAD-Comfy', 'fasth3_omniref_qad_nvfp4_comfy.safetensors', 13773998700, 'bf25ee58df65b4dfee349d612f7ac62a2fea0dddd1e68eb37e75c8ce8b166f5a'),
   h3Te: f('text_encoders', H3, 'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 15687142551, '35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6'),
+  // MiniMax H3 Image (Comfy-Org's repackage; MiniMax-H3-Image Community License; sizes / hashes from the Hub API 2026-11-11). Its encoder is H3's.
+  h3ImageInt8: f('diffusion_models', H3_IMAGE, 'diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors', 20979314802, '83eb140f1ff95c068f8a6886e6d3f3d0d4ab2e07bb2fe6d2ef992a51146ee622'),
+  h3ImageW4a8: f('diffusion_models', H3_IMAGE, 'diffusion_models/minimax_h3_image_pruned_w4a8.safetensors', 12549794530, '517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb'),
+  h3ImageBf16: f('diffusion_models', H3_IMAGE, 'diffusion_models/minimax_h3_image_pruned_bf16.safetensors', 40234657162, 'a767f5325db019588b3491a93d80288d336c826a7aeb87bec67675e554367222'),
+  h3ImageVae: f('vae', H3_IMAGE, 'vae/minimax_h3_image_vae_fp16.safetensors', 1168505312, 'd80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af'),
   h3VideoVae: f('vae', H3, 'vae/minimax_h3_video_vae_fp16.safetensors', 5207808496, '7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522'),
   h3AudioVae: f('vae', H3, 'vae/minimax_h3_audio_vae_fp32.safetensors', 605254808, '8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48'),
   // MiniMax's own reference model (H3 Reference) and its 4-step turbo LoRA
@@ -394,6 +400,33 @@ export const CATALOG: CatalogEntry[] = [
     files: [F.ideogram4Nvfp4, F.ideogram4UncondNvfp4, F.qwen3vl8bNvfp4, F.flux2Vae],
     license: 'Ideogram 4 Non-Commercial License — personal and research use only',
     url: 'https://huggingface.co/Comfy-Org/Ideogram-4'
+  },
+  {
+    id: 'minimax-h3-image',
+    name: 'MiniMax H3 Image',
+    description: 'MiniMax’s open 33B image model (int8, any NVIDIA card): pictures up to 16 MP in 6 steps and edits with up to 16 reference pictures. With H3’s Qwen3-VL 32B encoder (the one FastH3 uses — shared) and its image VAE: about 38 GB, 22 GB with FastH3 installed. Needs ComfyUI 0.45 or newer.',
+    recipes: ['minimax-h3-image'],
+    files: [F.h3ImageInt8, F.h3Te, F.h3ImageVae],
+    license: 'MiniMax-H3-Image Community License — ask MiniMax first above 1M USD a year in revenue, or to host it for others',
+    url: `https://huggingface.co/${H3_IMAGE}`
+  },
+  {
+    id: 'minimax-h3-image-w4a8',
+    name: 'MiniMax H3 Image (w4a8, lighter)',
+    description: 'The 4-bit build: 12.5 GB instead of 21 — the one for 12–16 GB cards, a little less faithful.',
+    recipes: ['minimax-h3-image'],
+    files: [F.h3ImageW4a8, F.h3Te, F.h3ImageVae],
+    license: 'MiniMax-H3-Image Community License — ask MiniMax first above 1M USD a year in revenue, or to host it for others',
+    url: `https://huggingface.co/${H3_IMAGE}`
+  },
+  {
+    id: 'minimax-h3-image-bf16',
+    name: 'MiniMax H3 Image (bf16)',
+    description: 'The full-precision weights, 40 GB — for 48 GB cards, or patience.',
+    recipes: ['minimax-h3-image'],
+    files: [F.h3ImageBf16, F.h3Te, F.h3ImageVae],
+    license: 'MiniMax-H3-Image Community License — ask MiniMax first above 1M USD a year in revenue, or to host it for others',
+    url: `https://huggingface.co/${H3_IMAGE}`
   },
   {
     id: 'krea-2-turbo',
