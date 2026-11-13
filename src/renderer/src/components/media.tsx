@@ -1,7 +1,7 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Box, Check, Download, FastForward, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, RefreshCw, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
+import { AudioLines, Box, Check, Download, FastForward, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, RefreshCw, Share2, SpellCheck, Trash2, Upload, WandSparkles, X } from 'lucide-react'
 import { canRegenerate, regenerate } from '@/lib/regenerate'
 import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
@@ -308,6 +308,7 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
               {canRegenerate(asset) && <RegenerateButton asset={asset} />}
               {asset.kind === 'image' && <EditPictureButton asset={asset} />}
               {asset.kind === 'video' && <ExtendButton asset={asset} onDone={onClose} />}
+              {asset.kind === 'video' && <EditWithWordsButton asset={asset} onDone={onClose} />}
               <Button size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAssets([asset])}>
                 Download
               </Button>
@@ -382,6 +383,32 @@ function ExtendButton({ asset, onDone }: { asset: Asset; onDone: () => void }): 
       }}
     >
       Extend
+    </Button>
+  )
+}
+
+/** Edit a clip with words on the Infinite Canvas: a Video Edit node (Ditto) wired from it, ready for the instruction. */
+function EditWithWordsButton({ asset, onDone }: { asset: Asset; onDone: () => void }): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      size="sm"
+      icon={<WandSparkles className="size-3.5" />}
+      loading={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          const { editOnCanvas } = await import('@/features/canvas/entry')
+          await editOnCanvas(asset)
+          onDone()
+        } catch (err) {
+          toast.error('Couldn’t set up the edit', errorText(err))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      Edit with words
     </Button>
   )
 }

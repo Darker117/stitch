@@ -14,6 +14,7 @@
 // `params.splitGpus`), the text encoder runs there (`SelectCLIPDevice gpu:1`: a ComfyUI that renders video sees the
 // others after its own), so the diffusion model keeps this GPU's memory to itself.
 import type { ParamSpec } from '@shared/types'
+import { EDIT_KIND_OPTIONS, EDIT_KINDS, EDIT_NEGATIVE, EDIT_OVERLAP, EDIT_SINGLE, EDIT_WINDOW, editFrames, editKindOf, editSize, VIDEO_EDIT_RECIPE, type ClipInfo, type VideoEditKind } from '@shared/video-edit'
 import { dims, Graph, out, type Link } from './graph'
 import { dtypeParam, framesFor, modelParam } from './any-models'
 import { adv, fileArch, loraStack, num, P, pick, seedOf, str, withDefaults, type Models, type Params, type RecipeDef, type Requirement } from './recipes'
@@ -445,9 +446,119 @@ const kandinsky5Video = (): RecipeDef => {
   }
 }
 
+// ─── Ditto: edit a clip with words ───────────────────────────────────────────
+// EzioBy/Ditto (CVPR'26): instruction-based video editing as LoRAs on Wan 2.1 VACE 14B's control blocks. Built from
+// ComfyUI's own nodes: the clip is VACE's control video (all of it to be remade, guided by it), one of Ditto's four
+// LoRAs by the kind of edit (`@shared/video-edit editKindOf`), CausVid's 14B LoRA for Ditto's own fast setting (4 steps,
+// CFG 1.2, shift 2, skip-layer guidance on block 2 from 20 to 70 %); a clip up to 129 frames in one pass, longer ones in
+// overlapping 81-frame windows (`WanContextWindowsManual`) — the whole clip in one render, its sound and frame rate kept.
+// Ditto's LoRAs name VACE's blocks bare ("vace_blocks.0…"), which ComfyUI's Wan LoRA loader doesn't map: Stitch's own
+// node `StitchLoraBare` (resources/comfy-nodes/stitch_lora) loads them.
+
+const VACE_ARCH = ['wan21-vace']
+
+const dittoEdit = (): RecipeDef => {
+  const params: ParamSpec[] = [
+    P.prompt('Say what to change: “Make it a watercolor painting”, “Change her jacket to red leather”, “Make it snowy”, “Remove the car”.'),
+    { key: 'sourceVideo', label: 'Clip to edit', type: 'video', required: true, help: 'Its length, frame rate and sound are kept (up to “Edit at most”).' },
+    { key: 'editKind', label: 'Kind of edit', type: 'select', default: 'auto', options: EDIT_KIND_OPTIONS, help: 'Ditto has a model for each; Automatic reads your words.' },
+    { key: 'quality', label: 'Quality', type: 'select', default: '480', options: [{ value: '480', label: '480p · Ditto’s own' }, { value: '720', label: '720p · more memory, slower' }] },
+    modelParam('Model', DIT_FOLDERS, VACE_ARCH, 'Wan 2.1 VACE 14B — any build (GGUF Q5 / Q8, fp16).'),
+    { ...P.loras(), help: 'Wan 2.1 14B LoRAs (a style, a character) on top of the edit.' },
+    adv({ key: 'fast', label: 'Fast (4 steps)', type: 'bool', default: true, group: 'sampling', help: 'Ditto’s own ComfyUI setting with the CausVid LoRA. Off: 30 steps at CFG 5 — slower, sometimes cleaner.' }),
+    ...sampling(4, 1.2, 2),
+    adv({ key: 'editStrength', label: 'Edit strength', type: 'number', default: 1, min: 0, max: 2, step: 0.05, group: 'sampling', help: 'How strongly Ditto’s LoRA applies.' }),
+    adv({ key: 'followClip', label: 'Follow the clip', type: 'number', default: 0.975, min: 0, max: 1.5, step: 0.025, group: 'sampling', help: 'How closely the edit keeps the original’s motion and layout.' }),
+    adv({ key: 'negative', label: 'Negative prompt', type: 'text', default: EDIT_NEGATIVE, group: 'main' }),
+    adv({ key: 'maxSeconds', label: 'Edit at most (s)', type: 'number', default: 20, min: 1, max: 60, step: 1, group: 'size', help: 'From the clip’s start; trim it first to edit another part. Longer clips take proportionally longer.' }),
+    adv({ key: 'te_umt5', label: 'UMT5-XXL text encoder', type: 'model', folder: 'text_encoders', group: 'advanced', placeholder: 'Automatic' }),
+    adv({ key: 'vae', label: 'VAE', type: 'model', folder: 'vae', group: 'advanced', placeholder: 'Automatic', help: 'Wan 2.1’s VAE.' }),
+    dtypeParam()
+  ]
+  return {
+    id: VIDEO_EDIT_RECIPE,
+    name: 'Ditto (edit a clip)',
+    kind: 'video',
+    mode: 'video-edit',
+    family: 'Wan 2.1 VACE',
+    refs: { syntax: 'none' },
+    description: 'Edit any clip by saying what to change — restyle it, change the scene, swap or remove things, make it real. Keeps its motion, length and sound.',
+    estSeconds: 300,
+    params,
+    requires: [
+      { folder: DIT_FOLDERS[0], folders: DIT_FOLDERS, label: 'Wan 2.1 VACE 14B', arch: VACE_ARCH, match: /^$/ },
+      { folder: 'text_encoders', label: 'UMT5-XXL text encoder', match: /umt5/i },
+      { folder: 'vae', label: 'Wan 2.1 VAE', match: /wan[-_]?2[._]?1[-_]?vae/i },
+      { folder: 'loras', label: 'Ditto’s editing LoRAs', match: /ditto[_-]?(global|local|sim2real)/i },
+      { folder: '__nodes', label: 'Stitch’s LoRA loader (a ComfyUI Stitch runs)', match: /^StitchLoraBare$/ },
+      ggufNode()
+    ],
+    build(raw, m) {
+      const p = withDefaults(params, raw)
+      const g = new Graph()
+      const info = (p.sourceVideoInfo ?? {}) as ClipInfo
+      const asked = str(p.editKind, 'auto')
+      const kind = (EDIT_KINDS.some((k) => k.value === asked) ? asked : editKindOf(str(p.prompt))) as VideoEditKind
+      const spec = EDIT_KINDS.find((k) => k.value === kind)!
+      const fast = p.fast !== false
+      const steps = Math.round(own(p.steps, fast ? 4 : 30))
+      const cfg = own(p.cfg, fast ? 1.2 : 5)
+      const file = familyFile(m, DIT_FOLDERS, VACE_ARCH, p.model, undefined, /1[._]?3b/i)
+      let model = loadDiT(g, file.name, p)
+      const causvid = (m.loras ?? []).find((l) => /causvid/i.test(l) && /14b/i.test(l))
+      if (fast && causvid) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: causvid, strength_model: 1 }, 'CausVid (fast)'))
+      // Ditto's LoRAs are kept out of LoRA pickers (they only work here), so they're found by name, not `pick`
+      const lora = (m.loras ?? []).find((l) => spec.file.test(l)) ?? `Ditto/${spec.name}`
+      model = out(g.add('StitchLoraBare', { model, lora_name: lora, strength_model: num(p.editStrength, 1) }, `Ditto · ${spec.label}`))
+      model = withLoras(g, model, p)
+      model = out(g.add('ModelSamplingSD3', { model, shift: own(p.shift, fast ? 2 : 5) }))
+      // Ditto's skip-layer guidance on the unconditional pass (only matters once CFG is above 1)
+      if (cfg > 1) model = out(g.add('SkipLayerGuidanceDiTSimple', { model, double_layers: '2', single_layers: '', start_percent: 0.2, end_percent: 0.7 }))
+      const { width, height } = editSize(info, str(p.quality, '480'))
+      const { frames, fps } = editFrames(info, num(p.maxSeconds, 20))
+      if (frames > EDIT_SINGLE) {
+        model = out(g.add('WanContextWindowsManual', {
+          model,
+          context_length: EDIT_WINDOW,
+          context_overlap: EDIT_OVERLAP,
+          context_schedule: 'standard_uniform',
+          context_stride: 1,
+          closed_loop: false,
+          fuse_method: 'pyramid',
+          freenoise: true,
+          retain_first_frame: false,
+          split_conds_to_windows: false
+        }, 'Long clip in windows'))
+      }
+      const clip = encoderPlace(g, out(g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', p.te_umt5, [/umt5.*fp8/i, /umt5/i], 'umt5_xxl_fp8_e4m3fn_scaled.safetensors'), type: 'wan', device: 'default' })), p)
+      const vae = out(g.add('VAELoader', { vae_name: str(p.vae) || pick(m, 'vae', undefined, [/wan[-_]?2[._]?1[-_]?vae/i], 'wan_2.1_vae.safetensors') }))
+      const parts = g.add('GetVideoComponents', { video: out(g.add('LoadVideo', { file: str(p.sourceVideo) })) })
+      const vace = g.add('WanVaceToVideo', {
+        positive: out(g.add('CLIPTextEncode', { clip, text: str(p.prompt) })),
+        negative: out(g.add('CLIPTextEncode', { clip, text: str(p.negative) })),
+        vae,
+        width,
+        height,
+        length: frames,
+        batch_size: 1,
+        strength: num(p.followClip, 0.975),
+        control_video: out(parts, 0)
+      })
+      const sampled = g.add('KSampler', { model, positive: out(vace, 0), negative: out(vace, 1), latent_image: out(vace, 2), seed: seedOf(p.seed), steps, cfg, sampler_name: 'uni_pc', scheduler: 'simple', denoise: 1 }, 'Editing')
+      const images = out(g.add('VAEDecodeTiled', { samples: out(sampled), vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }))
+      // its own sound, cut to the frames edited (none when the clip is silent)
+      const audio = info.sound === false ? undefined : out(g.add('TrimAudioDuration', { audio: out(parts, 1), start_index: 0, duration: Math.round((frames / fps) * 100) / 100 }))
+      // the clip's own rate when it was read, else the file's (the video node knows it)
+      const video = g.add('CreateVideo', { images, fps: info.fps ? fps : out(parts, 2), ...(audio ? { audio } : {}) })
+      g.add('SaveVideo', { video: out(video), filename_prefix: 'stitch/ditto', format: 'auto', 'format.codec': 'auto' })
+      return g
+    }
+  }
+}
+
 /** Recipes whose text encoder moves to a borrowed GPU (`jobs.ts` lends the other GPUs' ComfyUIs to the clip). */
-export const ENCODER_SPLIT_RECIPES = new Set([LTX2_RECIPE, HUNYUAN15_RECIPE, KANDINSKY5_RECIPE, 'any-wan'])
+export const ENCODER_SPLIT_RECIPES = new Set([LTX2_RECIPE, HUNYUAN15_RECIPE, KANDINSKY5_RECIPE, 'any-wan', VIDEO_EDIT_RECIPE])
 
 export function videoModelRecipes(): RecipeDef[] {
-  return [ltx2Video(), hunyuanVideo15(), kandinsky5Video()]
+  return [ltx2Video(), hunyuanVideo15(), kandinsky5Video(), dittoEdit()]
 }

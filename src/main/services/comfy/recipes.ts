@@ -2303,7 +2303,7 @@ const meshClean: RecipeDef = {
 
 const LATENTSYNC_NODES = /^(?:LatentSyncEnhanced|AVLatentSync)$/
 /** Files a runtime keeps in a model folder that aren't models to pick (LatentSync's UNet, Whisper, VAE). */
-export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]/i
+export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]|(?:^|[\\/])ditto[_-]?(?:global|local|sim2real)[^\\/]*$/i
 
 /** Node classes from ComfyUI extensions that recipes need: the queue asks each ComfyUI for them (`jobs.ts refreshModels`). */
 export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchPlainMesh', 'StitchBakeFromMesh', 'RemeshMesh', 'StitchIdolModel', 'StitchIdolDecoder', 'StitchSaveSplat', 'StitchLoadSplat', 'VAEDecodeTripoSplat', 'SplatToMesh', 'UnetLoaderGGUF']

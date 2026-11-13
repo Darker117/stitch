@@ -107,7 +107,7 @@ const OP_SCHEMA = {
     prompt: { type: 'string', description: 'Media nodes: what to make. Point at connected pictures as @image1, @image2… in connection order.' },
     recipe_id: { type: 'string', description: 'The model (canvas_models); default = the first installed one of its kind.' },
     params: { type: 'object', description: 'The model’s settings, e.g. { aspect: "16:9" }, { duration: 6 }, { videoQuality: "best" }.' },
-    mode: { type: 'string', enum: ['text', 'frames', 'reference', 'refvideo', 'extend'], description: 'Video nodes: Text to Video, Frames to Video (First / Last Frame wired in), Reference to Video, Reference Video to Video, Video Extend (a clip wired in).' },
+    mode: { type: 'string', enum: ['text', 'frames', 'reference', 'refvideo', 'extend', 'edit'], description: 'Video nodes: Text to Video, Frames to Video (First / Last Frame wired in), Reference to Video, Reference Video to Video, Video Extend (a clip wired in), Video Edit (a clip wired in, recipe_id "ditto-edit", the prompt says what to change — "Make it snowy").' },
     audio_mode: { type: 'string', enum: ['music', 'sound', 'voice'], description: 'Audio nodes.' },
     count: { type: 'number', description: 'Image nodes: pictures per run (1–10).' },
     asset_id: { type: 'string', description: 'add_node: put an existing library picture / clip / sound in it.' },

@@ -35,6 +35,7 @@ export type ModelArch =
   // video
   | 'wan21'
   | 'wan21-i2v'
+  | 'wan21-vace'
   | 'wan22-5b'
   | 'wan22'
   | 'wan22-i2v'
@@ -87,6 +88,8 @@ export const ARCHES: Record<ModelArch, ArchInfo> = {
   'h3-image': { label: 'MiniMax H3 Image', kind: 'image', recipe: 'minimax-h3-image' },
   wan21: { label: 'Wan 2.1 (text to video)', kind: 'video', recipe: 'any-wan' },
   'wan21-i2v': { label: 'Wan 2.1 (image to video)', kind: 'video', recipe: 'any-wan' },
+  // VACE 14B: video editing with Ditto's LoRAs (a plain text-to-video graph can't run it)
+  'wan21-vace': { label: 'Wan 2.1 VACE 14B', kind: 'video', recipe: 'ditto-edit' },
   'wan22-5b': { label: 'Wan 2.2 5B', kind: 'video', recipe: 'any-wan' },
   wan22: { label: 'Wan 2.2 14B (text to video)', kind: 'video', recipe: 'any-wan' },
   'wan22-i2v': { label: 'Wan 2.2 14B (image to video)', kind: 'video', recipe: 'any-wan' },
@@ -129,7 +132,7 @@ export const SHAPE_KEYS = [
  * Bumped whenever `archFromHeader` reads a file differently, so a library scan reads cached files again (the cache is
  * otherwise kept by path + size + modified time).
  */
-export const ARCH_RULES = 3
+export const ARCH_RULES = 4
 
 /**
  * A model file's family from its tensors (and name, for the families Stitch's own recipes recognise by name — a Krea 2
@@ -149,6 +152,7 @@ export function archFromHeader(h: HeaderFacts, fileName = ''): ModelArch {
   if (/krea[-_ ]?2|(^|[^a-z0-9])k2([^a-z0-9]|$)/.test(name)) return 'krea2'
   if (/qwen[-_ ]?image[-_ ]?2[._]?1(?![0-9])|qwenimage21/.test(name)) return 'qwen-image-21'
   if (/h3[-_ ]?image/.test(name)) return 'h3-image'
+  if (/vace/.test(name) && !/1[._]3b/.test(name)) return 'wan21-vace'
   if (/fasth3|minimax[-_]?h3|(^|[^a-z0-9])h3[-_]/.test(name)) return 'h3'
   if (/trellis/.test(name)) return 'trellis2'
   if (/pixal3d/.test(name)) return 'pixal3d'
@@ -165,6 +169,8 @@ export function archFromHeader(h: HeaderFacts, fileName = ''): ModelArch {
   if (has('latent_in.weight')) return 'hunyuan3d-2'
   // video
   if (has('head.modulation')) {
+    // VACE: Wan 2.1 with its control blocks — the 14B (5120 wide) is Ditto's base; the 1.3B stays a plain Wan 2.1
+    if (has('vace_patch_embedding.weight') && shape('patch_embedding.weight')?.[0] === 5120) return 'wan21-vace'
     const inDim = shape('patch_embedding.weight')?.[1]
     if (inDim === 48) return 'wan22-5b'
     if (inDim === 36) return has('img_emb.proj.0.weight') || has('img_emb.proj.0.bias') ? 'wan21-i2v' : 'wan22-i2v'
@@ -222,6 +228,7 @@ export function archFromName(fileName: string): ModelArch {
   if (/wan[-_ ]?2[._]?2/.test(n) && /ti2v|5b/.test(n)) return 'wan22-5b'
   if (/wan[-_ ]?2[._]?2/.test(n) && /i2v/.test(n)) return 'wan22-i2v'
   if (/wan[-_ ]?2[._]?2/.test(n) && /t2v|high[-_]?noise|low[-_]?noise/.test(n)) return 'wan22'
+  if (/vace/.test(n) && !/1[._]3b/.test(n)) return 'wan21-vace'
   if (/wan[-_ ]?2[._]?1/.test(n) && /i2v/.test(n)) return 'wan21-i2v'
   if (/wan[-_ ]?2[._]?1/.test(n) && /t2v/.test(n)) return 'wan21'
   return 'unknown'

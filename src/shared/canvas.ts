@@ -14,15 +14,17 @@ export const ROLE_LABEL: Record<FrameRole, string> = { first: 'First Frame', las
 export const ORDER_LABEL = ['① First', '② Second', '③ Third', '④ Fourth', '⑤ Fifth']
 
 /** Loova's video modes; which ones a model has follows its inputs (`videoModes`). */
-export type VideoMode = 'text' | 'frames' | 'reference' | 'refvideo' | 'extend'
+export type VideoMode = 'text' | 'frames' | 'reference' | 'refvideo' | 'extend' | 'edit'
 export const VIDEO_MODE_LABEL: Record<VideoMode, string> = {
   text: 'Text to Video',
   frames: 'Frames to Video',
   reference: 'Reference to Video',
   refvideo: 'Reference Video to Video',
-  extend: 'Video Extend'
+  extend: 'Video Extend',
+  // Stitch's own: change a connected clip with words (Ditto — `@shared/video-edit`)
+  edit: 'Video Edit'
 }
-export const VIDEO_MODE_SHORT: Record<VideoMode, string> = { text: 'Text', frames: 'Frames', reference: 'Reference', refvideo: 'Ref. video', extend: 'Extend' }
+export const VIDEO_MODE_SHORT: Record<VideoMode, string> = { text: 'Text', frames: 'Frames', reference: 'Reference', refvideo: 'Ref. video', extend: 'Extend', edit: 'Edit' }
 
 /** What an Audio node makes: a song, a sound, or speech in a voice. */
 export type AudioMode = 'music' | 'sound' | 'voice'
@@ -444,6 +446,8 @@ const ofType = (r: Pick<RecipeInfo, 'params'> | undefined, type: string): string
 /** The video modes a model has (Loova: "the mode selector changes with the selected model"). */
 export function videoModes(r: Pick<RecipeInfo, 'params'> | undefined): VideoMode[] {
   if (!r) return ['text']
+  // a model that changes a clip (its `sourceVideo`) does only that
+  if (has(r, 'sourceVideo')) return ['edit']
   const modes: VideoMode[] = []
   const needsFrame = !!r.params.find((p) => p.key === 'firstFrame')?.required
   if (!needsFrame) modes.push('text')
@@ -494,6 +498,14 @@ export function mediaRequest(doc: Pick<CanvasDoc, 'id' | 'nodes' | 'edges'>, nod
 
   if (node.type === 'video') {
     const mode = modeFor(recipe, gen.mode)
+    if (mode === 'edit') {
+      // the connected clip is what changes; the words say how
+      if (i.videos.length) params.sourceVideo = i.videos[0].assetId
+      if (i.videos.length > 1) unused.push(`${i.videos.length - 1} more ${i.videos.length === 2 ? 'clip' : 'clips'} (an edit changes one)`)
+      if (i.images.length) unused.push(`${i.images.length === 1 ? 'a picture' : `${i.images.length} pictures`} (an edit takes only the clip and your words)`)
+      if (i.audios.length) unused.push('the connected sound (the clip keeps its own)')
+      return { recipeId: recipe.id, params, origin: { type: 'canvas', id: doc.id, sub: node.id }, label: node.data.label, unused }
+    }
     const first = i.images.find((x) => x.role === 'first')
     const last = i.images.find((x) => x.role === 'last')
     const refs = i.images.filter((x) => x.role !== 'first' && x.role !== 'last')

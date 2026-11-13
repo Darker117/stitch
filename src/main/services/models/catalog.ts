@@ -185,6 +185,16 @@ const F = {
   wan22I2vFastLow: f('loras', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors', 1226977424, '024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9'),
   wan22T2vFastHigh: f('loras', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors', 1226977424, '698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41'),
   wan22T2vFastLow: f('loras', 'Comfy-Org/Wan_2.2_ComfyUI_Repackaged', 'split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors', 1226977424, 'ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a'),
+  // Ditto (EzioBy/Ditto, CVPR'26; CC BY-NC-SA 4.0): video editing with words — four LoRAs on Wan 2.1 VACE 14B (Apache-2.0;
+  // QuantStack's GGUFs, Comfy-Org's fp16) + Kijai's CausVid 14B LoRA for its 4-step setting. Sizes / hashes from the Hub API 2026-11-13.
+  vace14bQ5: f('diffusion_models', 'QuantStack/Wan2.1_14B_VACE-GGUF', 'Wan2.1_14B_VACE-Q5_K_M.gguf', 13037336480, '40dc6bf86a8b2541607be57b2c8f50f423f104ff0955fda13ae7d52a910d28f0'),
+  vace14bQ8: f('diffusion_models', 'QuantStack/Wan2.1_14B_VACE-GGUF', 'Wan2.1_14B_VACE-Q8_0.gguf', 18663274400, '3c5e7ff7718e65df4940a0dbf4dcd986e0f63f6e46ee2b397a7173f3461fb0f8'),
+  vace14bFp16: f('diffusion_models', 'Comfy-Org/Wan_2.1_ComfyUI_repackaged', 'split_files/diffusion_models/wan2.1_vace_14B_fp16.safetensors', 34675323640, 'f202a5c59b8a91ada1862c46a038214f1f7f216c61ec8350d25f69b919da4307'),
+  causvid14b: f('loras', 'Kijai/WanVideo_comfy', 'Wan21_CausVid_14B_T2V_lora_rank32_v2.safetensors', 204551064, '3d6853cb7e7e9d6d35fb6c7163a85dab98e6c91d1341e8a3cf0bfb4e66dd68cc'),
+  dittoGlobal: f('loras', 'QingyanBai/Ditto_models', 'models/ditto_global.safetensors', 245386240, '109ab7835d5f488ad5ecc7b9b9d6cd1ac5c26840fde2bfab5dfe39987dadee70', 'Ditto/ditto_global.safetensors'),
+  dittoStyle: f('loras', 'QingyanBai/Ditto_models', 'models/ditto_global_style.safetensors', 245386240, '69a4d58228447a3438b0fc4d4a7b09a4ab9d2faa214c4e4d5a0d4aef7e9feb4e', 'Ditto/ditto_global_style.safetensors'),
+  dittoLocal: f('loras', 'QingyanBai/Ditto_models', 'models/ditto_local.safetensors', 245386240, 'a167f810878a680685d2d64375d91d2f027dfb25ca8930ba27106592dc3f5648', 'Ditto/ditto_local.safetensors'),
+  dittoReal: f('loras', 'QingyanBai/Ditto_models', 'models/ditto_sim2real.safetensors', 245386240, '2224e4c4a77913ca51857a54decf68e6e275d1cd639765ee7607067157ab017d', 'Ditto/ditto_sim2real.safetensors'),
   umt5Fp8: f('text_encoders', 'Comfy-Org/Wan_2.1_ComfyUI_repackaged', 'split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors', 6735906897, 'c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68'),
   wan21Vae: f('vae', 'Comfy-Org/Wan_2.1_ComfyUI_repackaged', 'split_files/vae/wan_2.1_vae.safetensors', 253815318, '2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b'),
   // HunyuanVideo 1.5 (Tencent Hunyuan Community License; Comfy-Org's repackage)
@@ -609,6 +619,35 @@ export const CATALOG: CatalogEntry[] = [
     files: [F.wan22T2vHigh, F.wan22T2vLow, F.wan22T2vFastHigh, F.wan22T2vFastLow, F.umt5Fp8, F.wan21Vae],
     license: 'Apache-2.0',
     url: 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged'
+  },
+  {
+    id: 'ditto',
+    name: 'Ditto — edit a clip with words',
+    description: 'Edit any clip by saying what to change (restyle it, change the scene, swap or remove things, make it real): Ditto’s four LoRAs on Wan 2.1 VACE 14B (GGUF Q5_K_M — fits a 16 GB card), the CausVid speed LoRA, the UMT5 encoder and Wan 2.1’s VAE. About 21 GB.',
+    recipes: ['ditto-edit'],
+    files: [F.vace14bQ5, F.dittoLocal, F.dittoStyle, F.dittoGlobal, F.dittoReal, F.causvid14b, F.umt5Fp8, F.wan21Vae],
+    extensions: GGUF_EXT,
+    license: 'CC BY-NC-SA 4.0 (Ditto — research and personal use only) · Apache-2.0 (Wan 2.1)',
+    url: 'https://github.com/EzioBy/Ditto'
+  },
+  {
+    id: 'ditto-q8',
+    name: 'Ditto (Q8, best quality)',
+    description: 'The same with VACE 14B at Q8_0 (18.7 GB): a little more faithful; on a 16 GB card part of it streams from RAM each step, so slower.',
+    recipes: ['ditto-edit'],
+    files: [F.vace14bQ8, F.dittoLocal, F.dittoStyle, F.dittoGlobal, F.dittoReal, F.causvid14b, F.umt5Fp8, F.wan21Vae],
+    extensions: GGUF_EXT,
+    license: 'CC BY-NC-SA 4.0 (Ditto — research and personal use only) · Apache-2.0 (Wan 2.1)',
+    url: 'https://github.com/EzioBy/Ditto'
+  },
+  {
+    id: 'ditto-fp16',
+    name: 'Ditto (fp16, 24 GB+ cards)',
+    description: 'The same with Comfy-Org’s full-precision VACE 14B (34.7 GB) — no GGUF extension, for cards with 24 GB or more.',
+    recipes: ['ditto-edit'],
+    files: [F.vace14bFp16, F.dittoLocal, F.dittoStyle, F.dittoGlobal, F.dittoReal, F.causvid14b, F.umt5Fp8, F.wan21Vae],
+    license: 'CC BY-NC-SA 4.0 (Ditto — research and personal use only) · Apache-2.0 (Wan 2.1)',
+    url: 'https://github.com/EzioBy/Ditto'
   },
   {
     id: 'hunyuan-video-1.5',

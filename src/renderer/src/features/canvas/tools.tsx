@@ -5,6 +5,7 @@ import { Camera, Pause, Play, Repeat } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import type { CanvasNodeData } from '@shared/canvas'
 import type { Asset, ID } from '@shared/types'
+import { VIDEO_EDIT_RECIPE } from '@shared/video-edit'
 import { importFiles } from '@/components/media'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/controls'
@@ -56,6 +57,14 @@ export function FrameCaptureMenu({ nodeId, trigger }: { nodeId: ID; trigger: Rea
       </MenuItem>
     </Menu>
   )
+}
+
+/** Edit with Words: a Video Edit node (Ditto) wired from this clip, selected so its panel takes the instruction. */
+export function editWithWords(nodeId: ID): void {
+  const d = nodeData(nodeId)
+  if (!d?.assetId) return
+  const id = addNode('video', spotBeside(nodeId, 'video'), { label: `${d.label} - Edited`.slice(0, 80), gen: { prompt: '', params: {}, recipeId: VIDEO_EDIT_RECIPE, mode: 'edit' } })
+  connect(nodeId, id)
 }
 
 export function openVideoEditor(nodeId: ID): void {

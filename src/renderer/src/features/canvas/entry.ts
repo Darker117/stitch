@@ -10,6 +10,7 @@ import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { addNode, connect, createCanvas, docNow, openCanvas, saveNow, selectOnly, spotBeside, useCanvas } from './store'
 import { boundsOf } from '@shared/canvas'
+import { VIDEO_EDIT_RECIPE } from '@shared/video-edit'
 
 /** The canvas to add to: the open one, else a new one. Returns where new nodes go (below what's there). */
 async function ready(title: string): Promise<{ x: number; y: number }> {
@@ -46,6 +47,19 @@ export async function extendOnCanvas(clip: Asset): Promise<void> {
   const next = addNode('video', spotBeside(src, 'video'), { label: `${clip.name} - Extended`.slice(0, 80), gen: { prompt: '', params: {}, recipeId: r.id, mode: 'extend' } })
   connect(src, next)
   await show(next)
+}
+
+/**
+ * Edit a clip with words: the clip, and a connected Video node in Video Edit (Ditto) with the instruction when one is
+ * given. The node opens selected, its panel ready for the words; Ditto not installed yet = its panel offers the install.
+ */
+export async function editOnCanvas(clip: Asset, instruction = ''): Promise<ID> {
+  const at = await ready(`${clip.name} — edited`)
+  const src = mediaNode(clip, at)
+  const next = addNode('video', spotBeside(src, 'video'), { label: `${clip.name} - Edited`.slice(0, 80), gen: { prompt: instruction, params: {}, recipeId: VIDEO_EDIT_RECIPE, mode: 'edit' } })
+  connect(src, next)
+  await show(next)
+  return next
 }
 
 /** Make pictures or a clip of a character: their portrait (and front view) wired into a new node. */

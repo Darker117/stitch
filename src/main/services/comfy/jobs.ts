@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid'
 import type { Asset, Character, ComfyConnector, GenJob, GenRequest, RecipeInfo } from '@shared/types'
 import { emit } from '../../ipc'
 import { db } from '../../store'
-import { hasSoundtrack, kindForPath, saveBytes, trashAssets } from '../assets'
+import { hasSoundtrack, kindForPath, probeMedia, saveBytes, trashAssets } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
 import { autoPickFlagged, fileArch, recipeById, RECIPES, requiredNodeClasses, setArchLookup, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { ENCODER_SPLIT_RECIPES } from './video-models'
@@ -982,6 +982,12 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
     if (spec.type === 'audio' && typeof v === 'string' && v && !isAbsolute(v) && params[`${spec.key}Seconds`] === undefined) {
       const seconds = db('assets').get(v)?.duration
       if (seconds) params[`${spec.key}Seconds`] = seconds
+    }
+    // Clips bring their length, frame rate and size (a video edit keeps all three).
+    if (spec.type === 'video' && typeof v === 'string' && v && params[`${spec.key}Info`] === undefined) {
+      const path = mediaPath(v)
+      const probe = path ? await probeMedia(path).catch(() => undefined) : undefined
+      if (probe?.hasVideo) params[`${spec.key}Info`] = { seconds: probe.duration, fps: probe.fps, width: probe.width, height: probe.height, sound: probe.hasAudio }
     }
     if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video' || spec.type === 'file3d') params[spec.key] = await resolveMedia(inst, v, job.id)
     if (spec.type === 'images' || spec.type === 'audios') {

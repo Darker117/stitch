@@ -29,7 +29,8 @@ import {
   Trash2,
   Type,
   Ungroup,
-  UserSquare2
+  UserSquare2,
+  WandSparkles
 } from 'lucide-react'
 import type { CanvasNodeData, CanvasNodeType } from '@shared/canvas'
 import { nodeSize } from '@shared/canvas'
@@ -50,7 +51,7 @@ import { Generator } from './Generator'
 import { ScriptBody, ScriptTools } from './script'
 import { runGroup, useNodeJob } from './run'
 import { duplicateSelection, removeNodes, selectOnly, ungroupNode, updateNode, useCanvas, type FlowNode } from './store'
-import { FrameCaptureMenu, openVideoEditor, saveAsSubject } from './tools'
+import { editWithWords, FrameCaptureMenu, openVideoEditor, saveAsSubject } from './tools'
 
 export const NODE_ICON: Record<CanvasNodeType, (cls?: string) => React.JSX.Element> = {
   text: (c = 'size-3.5') => <Type className={c} />,
@@ -405,6 +406,7 @@ export const VideoNode = memo(function VideoNode({ id, data, selected }: NodePro
             has && (
               <>
                 <ToolButton label="Edit Video" icon={<Scissors className="size-4" />} onClick={() => openVideoEditor(id)} />
+                <ToolButton label="Edit with Words" icon={<WandSparkles className="size-4" />} onClick={() => editWithWords(id)} />
                 <FrameCaptureMenu nodeId={id} trigger={<span><ToolButton label="Frame Capture" icon={<Camera className="size-4" />} onClick={() => undefined} /></span>} />
               </>
             )

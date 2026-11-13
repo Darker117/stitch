@@ -45,7 +45,8 @@ import { areaLlm, defaultLlm } from '@/lib/llm'
 import { useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
-import { canRun, recipeOf, runNode, stopNode, textSuggestion } from './run'
+import { EDIT_IDEAS, VIDEO_EDIT_RECIPE } from '@shared/video-edit'
+import { canRun, defaultRecipe, recipeOf, runNode, stopNode, textSuggestion } from './run'
 import { addNode, connect, docNow, removeEdge, updateGen, useCanvas, type FlowNode } from './store'
 
 const PANEL_WIDTH: Record<string, number> = { image: 640, video: 560, audio: 560, text: 520, script: 520 }
@@ -440,9 +441,11 @@ function MediaPanel({ id, node }: { id: ID; node: FlowNode }): React.JSX.Element
     type === 'image'
       ? 'Describe the picture you want — @ points at a connected one.'
       : type === 'video'
-        ? mode === 'text'
-          ? 'Please describe your creative ideas for the video.'
-          : 'Use @ to reference files. E.g., @image1 as the character, doing…'
+        ? mode === 'edit'
+          ? 'Say what to change — “Make it a watercolor painting”, “Change her jacket to red leather”, “Make it snowy”.'
+          : mode === 'text'
+            ? 'Please describe your creative ideas for the video.'
+            : 'Use @ to reference files. E.g., @image1 as the character, doing…'
         : voice
           ? 'What should they say?'
           : (gen.audioMode ?? 'music') === 'music'
@@ -464,6 +467,15 @@ function MediaPanel({ id, node }: { id: ID; node: FlowNode }): React.JSX.Element
         rows={2}
         className="max-h-[180px] min-h-[44px] border-0 bg-transparent px-0 text-[13px] shadow-none"
       />
+      {mode === 'edit' && !gen.prompt.trim() && (
+        <div className="flex flex-wrap gap-1.5">
+          {EDIT_IDEAS.slice(0, 6).map((idea) => (
+            <button key={idea} type="button" onClick={() => updateGen(id, { prompt: idea })} className={cn(pill, 'h-7 text-[11.5px]')}>
+              {idea.replace(/\.$/, '')}
+            </button>
+          ))}
+        </div>
+      )}
       {custom && lyricsSpec && (
         <Textarea value={String(gen.params.lyrics ?? '')} onChange={(e) => setParams({ lyrics: e.target.value || undefined })} placeholder="Lyrics — [Verse], [Chorus]…" className="max-h-[200px] min-h-[80px] text-[12.5px]" />
       )}
@@ -512,7 +524,14 @@ function Unused({ node, recipe }: { node: CanvasNode; recipe: RecipeInfo | undef
 }
 
 function VideoModePill({ id, recipe, mode }: { id: ID; recipe: RecipeInfo; mode: VideoMode }): React.JSX.Element {
-  const modes = videoModes(recipe)
+  const recipes = useGen((s) => s.recipes)
+  // Video Edit is its own model (Ditto): listed with every model's modes, picking it switches the node to it — and
+  // picking another mode from it goes back to the default model that makes clips
+  const editor = recipes.some((r) => r.id === VIDEO_EDIT_RECIPE)
+  const editing = mode === 'edit'
+  const maker = editing ? defaultRecipe({ type: 'video', data: { label: '', createdAt: 0, updatedAt: 0 } }, recipes) : recipe
+  const modes: VideoMode[] = [...videoModes(maker).filter((m) => m !== 'edit'), ...(editor ? (['edit'] as VideoMode[]) : [])]
+  const choose = (m: VideoMode): void => updateGen(id, m === 'edit' ? { mode: 'edit', recipeId: VIDEO_EDIT_RECIPE } : editing ? { mode: m, recipeId: undefined } : { mode: m })
   const [open, setOpen] = useState(false)
   return (
     <Popover
@@ -528,7 +547,7 @@ function VideoModePill({ id, recipe, mode }: { id: ID; recipe: RecipeInfo; mode:
       }
     >
       {modes.map((m) => (
-        <button key={m} type="button" onClick={() => (updateGen(id, { mode: m }), setOpen(false))} className={cn('flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[12.5px] transition hover:bg-white/[0.06]', m === mode ? 'text-fg' : 'text-fg-2')}>
+        <button key={m} type="button" onClick={() => (choose(m), setOpen(false))} className={cn('flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[12.5px] transition hover:bg-white/[0.06]', m === mode ? 'text-fg' : 'text-fg-2')}>
           {VIDEO_MODE_LABEL[m]}
           {m === mode && <Check className="size-3.5 text-accent" />}
         </button>

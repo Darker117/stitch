@@ -42,7 +42,11 @@ export function defaultRecipe(node: Pick<CanvasNode, 'type' | 'data'>, recipes: 
     const chosen = imageChoice('chat').recipeId
     return ready.find((r) => r.id === chosen) ?? ready.find((r) => r.mode === 'text') ?? ready[0] ?? list[0]
   }
-  if (kind === 'video') return ready.find((r) => r.id === 'h3-fast') ?? ready[0] ?? list[0]
+  // a model that only changes clips (Ditto) is never a new Video node's default
+  if (kind === 'video') {
+    const makes = (r: RecipeInfo): boolean => r.mode !== 'video-edit'
+    return ready.find((r) => r.id === 'h3-fast') ?? ready.find(makes) ?? list.find(makes) ?? ready[0] ?? list[0]
+  }
   const mode = node.data.gen?.audioMode === 'sound' ? 'sound' : 'music'
   const fits = (r: RecipeInfo): boolean => audioRecipeMode(r) === mode
   return ready.find(fits) ?? list.find(fits) ?? ready[0] ?? list[0]
@@ -75,6 +79,10 @@ export function canRun(node: CanvasNode): string | undefined {
   const i = inputsOf(doc, node.id)
   if (!prompt && !i.images.length && !i.videos.length) return 'Describe what to make first'
   if (node.type === 'video' && modeFor(r, d.gen?.mode) === 'extend' && !i.videos.length) return 'Connect the clip to continue'
+  if (node.type === 'video' && modeFor(r, d.gen?.mode) === 'edit') {
+    if (!i.videos.length) return 'Connect the clip to edit'
+    if (!prompt) return 'Say what to change first'
+  }
   if (node.type === 'video' && modeFor(r, d.gen?.mode) === 'frames' && !i.images.length) return 'Connect a first frame'
   return undefined
 }

@@ -3,9 +3,10 @@
 // end of a clip brought to life. The other video models (LTX-2 with its own sound, Wan 2.2, HunyuanVideo 1.5,
 // Kandinsky 5, LTX-Video) when asked for by id, or on a PC without H3 (`autoVideo`). Renders run as automations
 // (`lib/flows.ts`).
-import { Clapperboard, Film, Play } from 'lucide-react'
+import { Clapperboard, Film, Play, WandSparkles } from 'lucide-react'
 import type { Character, GenJob, GenRequest, ID, RecipeInfo } from '@shared/types'
 import { clockOf, joinedSeconds, planSegments, sceneStatusText, type LongScene } from '@shared/long-scene'
+import { EDIT_KINDS, editKindOf, VIDEO_EDIT_RECIPE } from '@shared/video-edit'
 import { continueScene, nextModel, startLongScene } from '@/lib/long-scene'
 import { invoke } from '@/lib/api'
 import { animateScene, autoVideo, characterRefs, clipPath, hasRefModel, isRefRecipe, refRecipeId } from '@/lib/characters'
@@ -501,4 +502,68 @@ const extendVideo: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [generateVideo, animateImage, extendVideo, listVideoModels, longSceneTool]
+/** Edit a clip with words (Ditto): rendered here, or set up on the canvas for the user. */
+const editVideo: AppTool = {
+  spec: {
+    name: 'edit_video',
+    group: 'video',
+    generative: true,
+    description:
+      'Edit any clip with words (Ditto on Wan 2.1 VACE 14B): restyle it (anime, watercolor, claymation, LEGO…), change the scene (snow, night, on fire), add / remove / replace things or the background, or make a cartoon look real. Keeps its motion, frame rate, sound and length (up to max_seconds from its start); the result is a new clip. on_canvas: true sets it up on the Infinite Canvas instead (a Video Edit node wired from the clip) for the user to run.',
+    parameters: {
+      type: 'object',
+      properties: {
+        clip: { type: 'string', description: 'The clip to edit (a video asset id).' },
+        instruction: { type: 'string', description: 'What to change, as an instruction: “Make it a Japanese anime style, cel shading video.”, “Change her jacket to red leather.”, “Make it snowy.”, “Remove the car.”' },
+        kind: { type: 'string', enum: ['auto', ...EDIT_KINDS.map((k) => k.value)], description: `Which of Ditto’s models: ${EDIT_KINDS.map((k) => `${k.value} = ${k.label.toLowerCase()}`).join('; ')}. Default auto (read from the instruction).` },
+        quality: { type: 'string', enum: ['480', '720'], description: '480 (Ditto’s own, default) or 720 (more memory, slower).' },
+        max_seconds: { type: 'number', minimum: 1, maximum: 60, description: 'Edit at most this much from the start (default 20). Longer takes proportionally longer.' },
+        on_canvas: { type: 'boolean', description: 'Set it up on the canvas instead of rendering now.' },
+        ...WAIT_PARAM
+      },
+      required: ['clip', 'instruction']
+    }
+  },
+  generativeCall: (a) => a.on_canvas !== true,
+  ui: { running: 'Editing a clip', done: 'Edited a clip', icon: WandSparkles, detail: 'instruction' },
+  async run(args, ctx) {
+    await need('assets')
+    const clip = asset(args.clip)
+    if (!clip || clip.kind !== 'video') return fail(clip ? 'That’s not a clip — edit_video takes a video.' : `No library item ${str(args.clip)}.`)
+    const instruction = str(args.instruction).trim()
+    if (!instruction) return fail('Say what to change.')
+    if (args.on_canvas === true) {
+      const { editOnCanvas } = await import('@/features/canvas/entry')
+      const node = await editOnCanvas(clip, instruction)
+      return ok({ node, note: 'Set up on the Infinite Canvas: a Video Edit node wired from the clip, with the instruction. The user presses Generate (or canvas_run it).' })
+    }
+    const recipes = await recipesNow()
+    const recipe = recipes.find((r) => r.id === VIDEO_EDIT_RECIPE)
+    if (!recipe?.available) return fail(recipe ? notReady(recipe) : 'Editing clips needs Ditto — install it from the Models page (“Ditto — edit a clip with words”).')
+    const asked = str(args.kind)
+    const kind = EDIT_KINDS.some((k) => k.value === asked) ? asked : 'auto'
+    const quality = str(args.quality) === '720' ? '720' : '480'
+    const maxSeconds = num(args.max_seconds, 1, 60, 20)
+    const run = await toolFlow(ctx, { video: { recipeId: recipe.id } }, instruction)
+    const r = await renderInFlow(
+      run,
+      'video',
+      () =>
+        useGen.getState().submit(
+          run.pin({
+            recipeId: recipe.id,
+            params: { prompt: instruction, sourceVideo: clip.id, editKind: kind, quality, maxSeconds, editOf: clip.id },
+            label: 'Edited clip',
+            origin: originOf(ctx),
+            projectId: ctx.projectId ?? clip.projectId,
+            characterIds: clip.characterIds
+          })
+        ),
+      ctx,
+      shouldWait(args, ctx)
+    )
+    return renderResult(r, { from: clip.id, model: recipe.name, kind: kind === 'auto' ? `auto (${editKindOf(instruction)})` : kind })
+  }
+}
+
+export const tools: AppTool[] = [generateVideo, animateImage, extendVideo, editVideo, listVideoModels, longSceneTool]
