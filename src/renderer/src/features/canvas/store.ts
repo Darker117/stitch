@@ -167,6 +167,18 @@ let historyTimer: ReturnType<typeof setTimeout> | null = null
 let lastRecorded = ''
 /** Our own writes: their echo from main isn't taken as news. */
 const written = new Set<number>()
+/** The last version this editor saved (its echo can be read back later, after `written` let go of it). */
+let lastOwn = 0
+/**
+ * Every node this editor has held since the canvas opened. A node in the saved copy that isn't on the canvas any more
+ * was deleted here (or undone away) — never brought back; only nodes it never had are news (another device, the agent).
+ * Before, a save read back the copy it had saved before and re-added whatever was deleted since: deleted nodes came
+ * back half a second later.
+ */
+const seen = new Set<ID>()
+useCanvas.subscribe((st, prev) => {
+  if (st.nodes !== prev.nodes) for (const n of st.nodes) seen.add(n.id)
+})
 let unsubscribe: (() => void) | null = null
 
 export function saveSoon(delay = 500): void {
@@ -182,9 +194,10 @@ export async function saveNow(): Promise<void> {
   if (!s.id) return
   // What main wrote meanwhile (a render that just landed) comes in first, so this save never writes over it.
   const latest = db.get('canvases', s.id)
-  if (latest && !written.has(latest.updatedAt)) takeOutside(latest)
+  if (latest && latest.updatedAt !== lastOwn && !written.has(latest.updatedAt)) takeOutside(latest)
   const doc = docNow()
   written.add(doc.updatedAt)
+  lastOwn = doc.updatedAt
   try {
     await db.put('canvases', doc)
     if (useCanvas.getState().id === doc.id) useCanvas.setState({ saving: 'saved' })
@@ -251,6 +264,9 @@ export async function openCanvas(id: ID): Promise<boolean> {
   if (!doc) return false
   if (useCanvas.getState().id !== id) await closeCanvas()
   lastRecorded = JSON.stringify({ nodes: doc.nodes, edges: doc.edges })
+  seen.clear()
+  lastOwn = 0
+  for (const n of doc.nodes) seen.add(n.id)
   useCanvas.setState({
     id,
     title: doc.title,
@@ -276,6 +292,7 @@ export async function openCanvas(id: ID): Promise<boolean> {
       written.delete(next.updatedAt)
       return
     }
+    if (next.updatedAt === lastOwn) return
     takeOutside(next)
   })
   return true
@@ -306,7 +323,8 @@ function takeOutside(doc: CanvasDoc): void {
     const d = n.data as CanvasNodeData
     return { ...n, data: { ...d, assetId: other.data.assetId, takes: other.data.takes, source: other.data.source, run: other.data.run, naturalWidth: other.data.naturalWidth, naturalHeight: other.data.naturalHeight } as FlowNode['data'] }
   })
-  const added = doc.nodes.filter((x) => !mine.has(x.id))
+  // nodes it never had (another device, the agent while it was closed) — not ones deleted here
+  const added = doc.nodes.filter((x) => !mine.has(x.id) && !seen.has(x.id))
   if (added.length) touched = true
   if (doc.coverAssetId !== s.coverAssetId) useCanvas.setState({ coverAssetId: doc.coverAssetId })
   if (!touched) return

@@ -326,11 +326,6 @@ export function LayoutField({ value, onChange, mode, values, sourceKey, label = 
   const backdrop = Array.isArray(src) ? (src.find((x) => typeof x === 'string') as ID | undefined) : typeof src === 'string' ? src : undefined
   const asset = useDoc('assets', backdrop)
   const aspect = layoutAspect(values, asset ?? undefined)
-  const [draft, setDraft] = useState<LayoutBox[]>(boxes)
-  useEffect(() => {
-    if (open) setDraft(boxes)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
   const needsPicture = mode === 'edit' && !backdrop
   const said = boxes.filter((b) => b.desc.trim() || b.text?.trim()).length
   return (
@@ -347,27 +342,42 @@ export function LayoutField({ value, onChange, mode, values, sourceKey, label = 
           {boxes.length ? 'Edit boxes' : 'Draw boxes'}
         </Button>
       </div>
-      <Dialog
-        open={open}
-        onOpenChange={setOpen}
-        width={980}
-        title={mode === 'edit' ? 'Boxes to change' : 'Layout'}
-        description={mode === 'edit' ? 'Draw a box around each part to change and say what it becomes.' : 'Draw where things and words go, and say what each box holds.'}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={() => (onChange(draft.filter((b) => b.w > 0.005 && b.h > 0.005)), setOpen(false))}>
-              Use {draft.length ? `${draft.length} ${draft.length === 1 ? 'box' : 'boxes'}` : 'no boxes'}
-            </Button>
-          </>
-        }
-      >
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2, ease }} className="px-5 pb-4">
-          {open && <LayoutEditor value={draft} onChange={setDraft} aspect={aspect} backdrop={backdrop} mode={mode} />}
-        </motion.div>
-      </Dialog>
+      <LayoutDialog open={open} onOpenChange={setOpen} value={boxes} onChange={onChange} mode={mode} aspect={aspect} backdrop={backdrop} />
     </div>
+  )
+}
+
+/**
+ * The layout editor in its dialog (Cancel / Use): the boxes drawn over the picture to edit or on the canvas's shape.
+ * Generate's `LayoutField` and the Infinite Canvas's Layout pill open it.
+ */
+export function LayoutDialog({ open, onOpenChange, value, onChange, mode, aspect, backdrop }: { open: boolean; onOpenChange: (v: boolean) => void; value: LayoutBox[]; onChange: (v: LayoutBox[]) => void; mode: LayoutMode; aspect: number; backdrop?: ID }): React.JSX.Element {
+  const [draft, setDraft] = useState<LayoutBox[]>(value)
+  useEffect(() => {
+    if (open) setDraft(value)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      width={980}
+      title={mode === 'edit' ? 'Boxes to change' : 'Layout'}
+      description={mode === 'edit' ? 'Draw a box around each part to change and say what it becomes.' : 'Draw where things and words go, and say what each box holds.'}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={() => (onChange(draft.filter((b) => b.w > 0.005 && b.h > 0.005)), onOpenChange(false))}>
+            Use {draft.length ? `${draft.length} ${draft.length === 1 ? 'box' : 'boxes'}` : 'no boxes'}
+          </Button>
+        </>
+      }
+    >
+      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2, ease }} className="px-5 pb-4">
+        {open && <LayoutEditor value={draft} onChange={setDraft} aspect={aspect} backdrop={backdrop} mode={mode} />}
+      </motion.div>
+    </Dialog>
   )
 }

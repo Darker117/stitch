@@ -5,7 +5,7 @@
 // music, a sound or speech in a voice.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useReactFlow } from '@xyflow/react'
-import { AudioLines, Check, ChevronDown, Film, Lightbulb, Minus, Plus, RotateCcw, Settings2, Sparkles, Square, UserRound, X } from 'lucide-react'
+import { AudioLines, Ban, Bookmark, Check, ChevronDown, Film, LayoutDashboard, Lightbulb, Minus, PenLine, Plus, RotateCcw, Settings2, Sparkles, Square, UserRound, WandSparkles, X } from 'lucide-react'
 import {
   AUDIO_MODE_LABEL,
   audioRecipeMode,
@@ -24,8 +24,10 @@ import {
   type VideoMode
 } from '@shared/canvas'
 import { enhanceSpec } from '@shared/enhance'
+import { normalizeBoxes, type LayoutBox } from '@shared/layout'
 import type { CharacterVoice, ID, ParamSpec, RecipeInfo } from '@shared/types'
 import { ImageSettings } from '@/components/image-settings'
+import { LayoutDialog, layoutAspect } from '@/components/layout-editor'
 import { pickAndImport } from '@/components/media'
 import { ModelPicker } from '@/components/model-picker'
 import { NsfwBlur, useAssetIdNsfw } from '@/components/nsfw'
@@ -35,14 +37,17 @@ import { Segmented, Slider, Switch } from '@/components/ui/controls'
 import { SearchField, Textarea } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import { StatusDot } from '@/components/ui/misc'
-import { Dialog, Popover, Tooltip } from '@/components/ui/overlay'
+import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
 import { VoicePicker } from '@/components/voice-picker'
+import { SavedPromptsButton } from '@/features/generate/SavedPrompts'
 import { InstallMissingButton } from '@/features/models/install'
 import { errorText, streamLlm, thumbUrl } from '@/lib/api'
+import { assetDescription } from '@/lib/asset-describe'
 import { cn } from '@/lib/utils'
 import { mergeImageParams } from '@/lib/image-settings'
 import { areaLlm, defaultLlm } from '@/lib/llm'
-import { useCollection, useDoc } from '@/stores/db'
+import { cleanNegative, negativeAsk, negativeSystem } from '@/lib/negative-prompt'
+import { db, useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { EDIT_IDEAS, VIDEO_EDIT_RECIPE } from '@shared/video-edit'
@@ -109,7 +114,12 @@ export function Generator({ id }: { id: ID }): React.JSX.Element | null {
       className="glass-strong flex flex-col gap-3 rounded-[24px] p-4 shadow-[var(--shadow-pop)] max-md:max-w-[calc(100vw-24px)]"
       style={{ width: PANEL_WIDTH[type ?? 'image'] ?? 560 }}
       onWheel={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        // typing stays in the panel; Delete / Backspace on one of its buttons still deletes the node (the canvas's shortcut)
+        const t = e.target as HTMLElement
+        const typing = !!t.closest('input, textarea, select, [contenteditable=true]') || t.isContentEditable
+        if (typing || (e.key !== 'Delete' && e.key !== 'Backspace')) e.stopPropagation()
+      }}
     >
       {type === 'text' ? <TextPanel id={id} data={node.data as CanvasNodeData} /> : type === 'script' ? <ScriptPanel id={id} data={node.data as CanvasNodeData} /> : <MediaPanel id={id} node={node} />}
     </div>
@@ -316,7 +326,7 @@ function SizePill({ recipe, params, onParams }: { recipe: RecipeInfo; params: Re
 }
 
 /** Every other setting the model has (checkpoint, LoRAs, sampling, hires fix…): Stitch's settings panel. */
-function MoreSettings({ recipe, params, onParams }: { recipe: RecipeInfo; params: Record<string, unknown>; onParams: (patch: Record<string, unknown>) => void }): React.JSX.Element {
+function MoreSettings({ recipe, params, onParams, omit = [] }: { recipe: RecipeInfo; params: Record<string, unknown>; onParams: (patch: Record<string, unknown>) => void; omit?: string[] }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   return (
     <>
@@ -333,7 +343,7 @@ function MoreSettings({ recipe, params, onParams }: { recipe: RecipeInfo; params
           onRecipe={() => undefined}
           params={params}
           onParams={(patch) => onParams(patch)}
-          omit={[...SIZE_KEYS]}
+          omit={[...SIZE_KEYS, ...omit]}
           className="p-5 max-md:p-4"
         />
       </Dialog>
@@ -355,45 +365,202 @@ function CountStepper({ value, onChange }: { value: number; onChange: (v: number
   )
 }
 
-/** Loova's "prompt assistant": the prompt rewritten for the model by a text model (Stitch's Enhance), with Undo. */
-function Assistant({ kind, node, recipe, onPrompt }: { kind: 'image' | 'video' | 'audio'; node: CanvasNode; recipe: RecipeInfo | undefined; onPrompt: (p: string) => void }): React.JSX.Element {
-  const [busy, setBusy] = useState(false)
-  const [undo, setUndo] = useState<string | null>(null)
-  const prompt = node.data.gen?.prompt ?? ''
-  const run = async (): Promise<void> => {
+/** What Ditto is told: its instructions are one short sentence (its own examples), never a long video prompt. */
+const EDIT_SYSTEM = [
+  'You write the instruction for Ditto, a model that edits a video clip from one short instruction. It keeps the clip’s motion, framing and length and changes only what the words say.',
+  `Write ONE imperative sentence of at most 25 words, like Ditto’s own examples: ${EDIT_IDEAS.slice(0, 6).join(' ')}`,
+  'Say exactly what changes — a look or art style, the weather or time of day, the setting or background, one thing or one piece of clothing (name its colour and material) — and never describe the motion or the rest of the clip.',
+  'Reply with the instruction only — no quotes, no explanation.'
+].join('\n')
+
+/** A one-sentence reply: the first line, no quotes or heading. */
+const oneLine = (s: string): string =>
+  s
+    .replace(/^\s*(?:instruction|edit)\s*:\s*/i, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean)
+    ?.replace(/^["“'‘]+|["”'’]+$/g, '') ?? ''
+
+/**
+ * Loova's "prompt assistant", grown into the prompt's tools (a menu): Enhance = the prompt rewritten for the model
+ * (Stitch's Enhance), Write a new prompt = one made from what's connected (their descriptions, the clip being edited,
+ * connected writing) or a fresh idea when nothing is, and the negative prompt written or improved for the model
+ * (`lib/negative-prompt`) — or typed by hand. Video Edit gets Ditto's kind of instruction instead: one short sentence.
+ * Each has Undo.
+ */
+function PromptTools({ kind, node, recipe, edit, onPrompt, onNegative, onShowNegative }: { kind: 'image' | 'video' | 'audio'; node: CanvasNode; recipe: RecipeInfo | undefined; edit: boolean; onPrompt: (p: string) => void; onNegative: (n: string | undefined) => void; onShowNegative: () => void }): React.JSX.Element {
+  const [busy, setBusy] = useState<'prompt' | 'negative' | null>(null)
+  const [undo, setUndo] = useState<{ field: 'prompt' | 'negative'; value: string } | null>(null)
+  const gen = node.data.gen ?? { prompt: '', params: {} }
+  const negSpec = recipe?.params.find((p) => p.key === 'negative' && p.type === 'text')
+  const negative = String(gen.params.negative ?? '')
+  const seconds = kind === 'video' && typeof gen.params.duration === 'number' ? gen.params.duration : undefined
+  const what = kind === 'image' ? 'a picture' : kind === 'video' ? 'a video clip' : gen.audioMode === 'sound' ? 'a sound effect' : 'a piece of music'
+
+  /** What's connected, in words: pictures / clips / sounds with their @ tags, the clip being edited, connected writing. */
+  const connected = (doc: ReturnType<typeof docNow>): { text: string; clip?: string } => {
+    const lines: string[] = []
+    const params = recipe ? mediaRequest(doc, node, recipe).params : {}
+    if (recipe) {
+      const rc = refContext(refsFor(recipe, params))
+      if (rc) lines.push(rc)
+    }
+    const clip = edit && typeof params.sourceVideo === 'string' ? params.sourceVideo : undefined
+    if (clip) {
+      const d = assetDescription(db.get('assets', clip))
+      lines.push(d ? `The clip to edit: ${d}` : 'A clip to edit is connected (no description of it).')
+    }
+    const texts = inputsOf(doc, node.id).texts.map((t) => t.text.trim()).filter(Boolean)
+    if (texts.length) lines.push(`Connected writing (it goes in front of the prompt):\n${texts.join('\n\n')}`)
+    return { text: lines.join('\n\n'), clip }
+  }
+
+  const ask = async (field: 'prompt' | 'negative', o: { system: string; user: string; maxTokens: number; temperature: number; effort: 'off' | 'low'; clean: (s: string) => string }): Promise<void> => {
     const llm = areaLlm('canvas') ?? defaultLlm()
-    if (!llm) return toast.error('No text model', 'Add one in Connectors to use the prompt assistant.')
-    const doc = docNow()
-    const idea = promptOf(doc, node).trim()
-    if (!idea) return toast.info('Write an idea first', 'The assistant turns it into a prompt for the model.')
-    const original = prompt
-    setBusy(true)
+    if (!llm) return void toast.error('No text model', 'Add one in Connectors to use the prompt tools.')
+    const before = field === 'prompt' ? gen.prompt : negative
+    const put = (v: string): void => (field === 'prompt' ? onPrompt(v) : onNegative(v || undefined))
+    setBusy(field)
+    setUndo(null)
     try {
-      const refs = recipe ? refsFor(recipe, mediaRequest(doc, node, recipe).params) : []
-      const spec = enhanceSpec(kind, idea, { seconds: kind === 'video' && typeof node.data.gen?.params.duration === 'number' ? node.data.gen.params.duration : undefined })
-      const r = await streamLlm({ connectorId: llm.connectorId, model: llm.model, system: spec.system, messages: [{ role: 'user', content: [refContext(refs), idea].filter(Boolean).join('\n\n') }], maxTokens: spec.maxTokens, temperature: 0.8, effort: 'low' }, (full) => onPrompt(full)).done
-      onPrompt(r.text.trim() || original)
-      setUndo(original)
+      const r = await streamLlm({ connectorId: llm.connectorId, model: llm.model, system: o.system, messages: [{ role: 'user', content: o.user }], maxTokens: o.maxTokens, temperature: o.temperature, effort: o.effort }, (full) => put(o.clean(full))).done
+      const out = o.clean(r.text)
+      put(out || before)
+      if (out && out !== before) setUndo({ field, value: before })
     } catch (err) {
-      onPrompt(original)
-      toast.error('The prompt assistant failed', errorText(err))
+      put(before)
+      toast.error(field === 'prompt' ? 'The prompt assistant failed' : 'Couldn’t write the negative prompt', errorText(err))
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
+
+  const enhance = (): void => {
+    const doc = docNow()
+    const idea = gen.prompt.trim() || promptOf(doc, node).trim()
+    if (!idea) return void toast.info('Write an idea first', 'Enhance turns it into a prompt for the model — or pick Write a new prompt.')
+    if (edit) return void ask('prompt', { system: EDIT_SYSTEM, user: [connected(doc).text, `Rewrite this edit as the instruction: ${idea}`].filter(Boolean).join('\n\n'), maxTokens: 200, temperature: 0.5, effort: 'off', clean: oneLine })
+    const refs = recipe ? refsFor(recipe, mediaRequest(doc, node, recipe).params) : []
+    const spec = enhanceSpec(kind, idea, { seconds })
+    void ask('prompt', { system: spec.system, user: [refContext(refs), idea].filter(Boolean).join('\n\n'), maxTokens: spec.maxTokens, temperature: 0.8, effort: 'low', clean: (s) => s.trim() })
+  }
+
+  const write = (): void => {
+    const doc = docNow()
+    const c = connected(doc)
+    if (edit) {
+      if (!c.clip) return void toast.info('Connect the clip first', 'The instruction is written for the clip you edit.')
+      return void ask('prompt', { system: EDIT_SYSTEM, user: `${c.text}\n\nSuggest one striking edit for this clip and write it as the instruction.`, maxTokens: 200, temperature: 0.95, effort: 'off', clean: oneLine })
+    }
+    const idea = c.text
+      ? `Come up with one vivid, specific idea for ${what} built on what's connected above, and write it as the prompt.`
+      : `Come up with one vivid, original, specific idea for ${what} — surprise me — and write it as the prompt.`
+    const spec = enhanceSpec(kind, idea, { seconds })
+    void ask('prompt', { system: spec.system, user: [c.text, idea].filter(Boolean).join('\n\n'), maxTokens: spec.maxTokens, temperature: 1, effort: 'low', clean: (s) => s.trim() })
+  }
+
+  const writeNegative = (): void => {
+    const p = promptOf(docNow(), node).trim()
+    if (!p) return void toast.info('Write the prompt first', 'The negative prompt is written for it.')
+    onShowNegative()
+    void ask('negative', { system: negativeSystem(recipe, kind, !!negative.trim()), user: negativeAsk(p, negative), maxTokens: 700, temperature: 0.4, effort: 'off', clean: (s) => cleanNegative(s, p) })
+  }
+
   return (
     <>
-      <Tooltip content="Prompt assistant — rewrite the prompt for this model">
-        <button type="button" aria-label="Prompt assistant" disabled={busy} onClick={() => void run()} className={cn(pill, 'w-[30px] justify-center px-0')}>
-          {busy ? <Loader size={14} /> : <Lightbulb className="size-3.5" />}
-        </button>
-      </Tooltip>
-      {undo !== null && !busy && (
-        <button type="button" onClick={() => (onPrompt(undo), setUndo(null))} className="flex h-[30px] items-center gap-1 px-1 text-[11px] font-semibold text-fg-2 hover:text-fg">
+      <Menu
+        side="top"
+        className="w-[260px]"
+        trigger={
+          <button type="button" aria-label="Prompt tools" title="Prompt tools — enhance, write a prompt, the negative prompt" disabled={!!busy} className={cn(pill, 'w-[30px] justify-center px-0')}>
+            {busy ? <Loader size={14} /> : <Lightbulb className="size-3.5" />}
+          </button>
+        }
+      >
+        <MenuItem icon={<WandSparkles />} onSelect={enhance} description={edit ? 'Your words as one clear instruction' : `Your idea rewritten for ${recipe?.name ?? 'this model'}`}>
+          Enhance prompt
+        </MenuItem>
+        <MenuItem icon={<Sparkles />} onSelect={write} description={edit ? 'An edit suggested for the connected clip' : 'From what’s connected — or a fresh idea'}>
+          {edit ? 'Suggest an edit' : 'Write a new prompt'}
+        </MenuItem>
+        {negSpec && !edit && (
+          <>
+            <MenuSeparator />
+            <MenuItem icon={<PenLine />} onSelect={writeNegative} description={`What ${recipe?.name ?? 'the model'} should leave out`}>
+              {negative.trim() ? `Improve the ${negSpec.label.toLowerCase()}` : `Write the ${negSpec.label.toLowerCase()}`}
+            </MenuItem>
+            <MenuItem icon={<Ban />} onSelect={onShowNegative}>
+              Type a {negSpec.label.toLowerCase()}
+            </MenuItem>
+          </>
+        )}
+      </Menu>
+      {undo && !busy && (
+        <button type="button" aria-label="Undo the prompt tools" title={undo.field === 'prompt' ? 'Put the prompt back' : 'Put the negative prompt back'} onClick={() => ((undo.field === 'prompt' ? onPrompt(undo.value) : onNegative(undo.value || undefined)), setUndo(null))} className="flex h-[30px] items-center gap-1 px-1 text-[11px] font-semibold text-fg-2 hover:text-fg">
           <RotateCcw className="size-3" /> Undo
         </button>
       )}
     </>
+  )
+}
+
+/** Layout boxes for a model that reads them (MOSS-Image, Ideogram 4, Qwen's boxed edits; others in words): the editor over the picture being edited, or on the node's shape. */
+function LayoutPill({ node, recipe, spec, onBoxes }: { node: CanvasNode; recipe: RecipeInfo; spec: ParamSpec; onBoxes: (boxes: LayoutBox[]) => void }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const nodes = useCanvas((s) => s.nodes)
+  const edges = useCanvas((s) => s.edges)
+  const params = node.data.gen?.params ?? {}
+  const boxes = useMemo(() => normalizeBoxes(params.boxes), [params.boxes])
+  // an editor's boxes go on the picture it edits: the first one connected
+  const backdrop = useMemo(() => {
+    void nodes
+    void edges
+    if (!spec.source) return undefined
+    const src = mediaRequest(docNow(), node, recipe).params[spec.source]
+    return (Array.isArray(src) ? src.find((x) => typeof x === 'string') : typeof src === 'string' ? src : undefined) as ID | undefined
+  }, [spec.source, node, recipe, nodes, edges])
+  const asset = useDoc('assets', backdrop)
+  const aspectSpec = recipe.params.find((p) => p.key === 'aspect')
+  const aspect = layoutAspect({ ...params, aspect: aspectOf(params, aspectSpec) }, asset ?? undefined)
+  const needsPicture = spec.layout === 'edit' && !backdrop
+  const said = boxes.length ? `${boxes.length} ${boxes.length === 1 ? 'box' : 'boxes'}` : 'Boxes'
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={boxes.length ? `Layout boxes: ${said}` : 'Layout boxes'}
+        title={needsPicture ? 'Connect the picture to edit, then draw boxes on it' : spec.help ?? 'Draw where things and words go'}
+        onClick={() => (needsPicture ? toast.info('Connect the picture first', 'The boxes are drawn on the picture this model edits.') : setOpen(true))}
+        className={cn(pill, boxes.length > 0 && 'text-accent', needsPicture && 'opacity-60')}
+      >
+        <LayoutDashboard className="size-3.5" />
+        {said}
+      </button>
+      <LayoutDialog open={open} onOpenChange={setOpen} value={boxes} onChange={onBoxes} mode={spec.layout ?? 'moss'} aspect={aspect} backdrop={backdrop} />
+    </>
+  )
+}
+
+/** The negative prompt (or a music model's "Exclude styles") under the prompt, once there is one or it's asked for. */
+function NegativeRow({ spec, value, onChange, onClose }: { spec: ParamSpec; value: string; onChange: (v: string | undefined) => void; onClose: () => void }): React.JSX.Element {
+  return (
+    <div className="flex items-start gap-2 border-t border-line pt-2">
+      <span className="label-caps shrink-0 pt-[3px] text-fg-3">{spec.label === 'Negative prompt' ? 'Negative' : spec.label}</span>
+      <Textarea
+        bare
+        minRows={1}
+        maxRows={4}
+        value={value}
+        onChange={(e) => onChange(e.target.value || undefined)}
+        placeholder={typeof spec.default === 'string' && spec.default ? spec.default : 'What must not appear…'}
+        aria-label={spec.label}
+        className="text-[12px]"
+      />
+      <button type="button" aria-label={`Remove the ${spec.label.toLowerCase()}`} title="Remove" onClick={() => (onChange(undefined), onClose())} className="grid size-5 shrink-0 place-items-center rounded-md text-fg-3 hover:text-fg">
+        <X className="size-3" />
+      </button>
+    </div>
   )
 }
 
@@ -454,6 +621,10 @@ function MediaPanel({ id, node }: { id: ID; node: FlowNode }): React.JSX.Element
   const lyricsSpec = recipe?.params.find((p) => p.key === 'lyrics')
   const instrumental = recipe?.params.find((p) => p.key === 'instrumental' && p.type === 'bool')
   const [custom, setCustom] = useState(() => !!gen.params.lyrics)
+  const layoutSpec = recipe?.params.find((p) => p.type === 'layout')
+  const negSpec = mode === 'edit' ? undefined : recipe?.params.find((p) => p.key === 'negative' && p.type === 'text')
+  const [negOpen, setNegOpen] = useState(false)
+  const negative = typeof gen.params.negative === 'string' ? gen.params.negative : ''
   return (
     <>
       {!voice && <RefTiles id={id} kind={type} accept={type === 'audio' ? 'audio' : 'image'} />}
@@ -476,6 +647,7 @@ function MediaPanel({ id, node }: { id: ID; node: FlowNode }): React.JSX.Element
           ))}
         </div>
       )}
+      {negSpec && (negOpen || !!negative) && <NegativeRow spec={negSpec} value={negative} onChange={(v) => setParams({ negative: v })} onClose={() => setNegOpen(false)} />}
       {custom && lyricsSpec && (
         <Textarea value={String(gen.params.lyrics ?? '')} onChange={(e) => setParams({ lyrics: e.target.value || undefined })} placeholder="Lyrics — [Verse], [Chorus]…" className="max-h-[200px] min-h-[80px] text-[12.5px]" />
       )}
@@ -487,6 +659,7 @@ function MediaPanel({ id, node }: { id: ID; node: FlowNode }): React.JSX.Element
           {type === 'video' && recipe && <VideoModePill id={id} recipe={recipe} mode={mode!} />}
           {recipe && <SizePill recipe={recipe} params={gen.params} onParams={setParams} />}
           {type === 'image' && <CountStepper value={gen.count ?? 1} onChange={(v) => updateGen(id, { count: v })} />}
+          {recipe && layoutSpec && <LayoutPill node={canvasNode} recipe={recipe} spec={layoutSpec} onBoxes={(boxes) => setParams({ boxes: boxes.length ? boxes : undefined })} />}
           {lyricsSpec && (
             <label className={cn(pill, 'cursor-pointer gap-2')}>
               Custom Mode
@@ -499,8 +672,22 @@ function MediaPanel({ id, node }: { id: ID; node: FlowNode }): React.JSX.Element
               <Switch size="sm" checked={!!(gen.params.instrumental ?? instrumental.default)} onChange={(v) => setParams({ instrumental: v })} />
             </label>
           )}
-          {recipe && <MoreSettings recipe={recipe} params={gen.params} onParams={setParams} />}
-          {!voice && <Assistant kind={type} node={canvasNode} recipe={recipe} onPrompt={(p) => updateGen(id, { prompt: p })} />}
+          {recipe && <MoreSettings recipe={recipe} params={gen.params} onParams={setParams} omit={negSpec ? ['negative', 'boxes'] : ['boxes']} />}
+          {!voice && (
+            <SavedPromptsButton
+              kind={type}
+              prompt={gen.prompt}
+              negative={negative || undefined}
+              recipeId={recipe?.id}
+              onUse={(p) => updateGen(id, (g) => ({ prompt: p.prompt, params: negSpec ? (mergeImageParams(g.params, { negative: p.negative || undefined }) ?? {}) : g.params }))}
+              trigger={(saved) => (
+                <button type="button" aria-label="Saved prompts" title="Saved prompts — save this one, or use one again" className={cn(pill, 'w-[30px] justify-center px-0')}>
+                  <Bookmark className={cn('size-3.5', saved && 'fill-current text-accent')} />
+                </button>
+              )}
+            />
+          )}
+          {!voice && <PromptTools kind={type} node={canvasNode} recipe={recipe} edit={mode === 'edit'} onPrompt={(p) => updateGen(id, { prompt: p })} onNegative={(n) => setParams({ negative: n })} onShowNegative={() => setNegOpen(true)} />}
         </div>
         {recipe && !recipe.available && !recipe.runs ? <InstallMissingButton recipe={recipe} size="sm" /> : <GenerateButton node={canvasNode} label={type === 'image' ? 'Generate image' : type === 'video' ? 'Generate video' : voice ? 'Speak' : 'Generate audio'} />}
       </div>

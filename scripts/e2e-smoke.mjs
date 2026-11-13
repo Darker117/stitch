@@ -82,6 +82,9 @@ function reply(body) {
       ]
     })
   if (/You write prompts for image and video models from storyboard shots/.test(system)) return JSON.stringify({ image_prompt: 'composed picture prompt', video_prompt: 'composed motion prompt' })
+  // The canvas panel's prompt tools: the negative prompt, a new prompt written for the node, Enhance.
+  if (/You write the negative prompt for/.test(system)) return 'blurry, watermark, lowres'
+  if (/Rewrite the user idea as a single rich image-generation prompt/.test(system)) return /surprise me|built on what's connected/.test(lastText) ? 'a lighthouse on a cliff at dusk, written by the mock model' : `enhanced: ${lastText.split('\n').at(-1)}`
   // The living world's director: what the others want and will do next.
   if (/You are the director behind an interactive story/.test(system))
     return JSON.stringify({
@@ -625,6 +628,62 @@ async function main() {
       const d = await doc()
       return d?.nodes.find((n) => n.id === ids.image)?.data.gen?.prompt === 'a red door in the fog' || 'prompt not saved'
     })
+    const imageGen = async () => (await doc())?.nodes.find((n) => n.id === ids.image)?.data.gen
+    await step('Boxes: the layout editor draws a box, says what goes there, Use keeps it', async () => {
+      await click(byLabel('Layout boxes'))
+      await until(`return !!${byLabel('Layout canvas: drag to draw a box')}`, 'the layout editor', 5000)
+      const c = await rectOf(byLabel('Layout canvas: drag to draw a box'))
+      await drag({ x: c.l + c.w * 0.2, y: c.t + c.h * 0.2 }, { x: c.l + c.w * 0.6, y: c.t + c.h * 0.7 })
+      await click(byLabel('Box 1: description'), { what: 'the box’s words' })
+      await type('a red door')
+      if (shots) await shot('ui-layout')
+      await click(byTextIn('[role=dialog]', 'Use 1 box', 'button'))
+      await noDialog()
+      await sleep(700)
+      const g = await imageGen()
+      const b = g?.params?.boxes
+      return (Array.isArray(b) && b.length === 1 && (await run(`return !!${byLabel('Layout boxes: 1 box')}`))) || JSON.stringify(b)
+    })
+    await step('Saved prompts: the bookmark saves this prompt', async () => {
+      await click(byLabel('Saved prompts'))
+      await until(`return document.body.innerText.includes('No saved image prompts yet') || document.body.innerText.includes('saved')`, 'the saved prompts', 5000)
+      await click(byTextIn('[data-radix-popper-content-wrapper]', 'Save', 'button'))
+      const ok = await until(`const S = window.__stores; await S.loadCollection('savedPrompts', true); return S.db.all('savedPrompts').some((p) => p.kind === 'image' && p.prompt === 'a red door in the fog')`, 'the saved prompt', 5000)
+      await key('Escape')
+      return ok
+    })
+    await step('Prompt tools: Write the negative prompt fills the negative row', async () => {
+      await clickNode(ids.image)
+      await click(byLabel('Prompt tools'))
+      await click(byTextIn('[role=menu]', 'Write the negative prompt', '[role=menuitem]'))
+      const n = await until(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]; const g = S.db.get('canvases', id)?.nodes.find((x) => x.id === ${JSON.stringify(ids.image)})?.data.gen; return g?.params?.negative === 'blurry, watermark, lowres' ? g.params.negative : false`, 'the negative prompt', 15_000)
+      const row = await run(`return !!${byLabel('Negative prompt')}`)
+      if (shots) {
+        await click(byLabel('Prompt tools'))
+        await sleep(400)
+        await shot('ui-prompt-tools')
+        await key('Escape')
+      }
+      return (n && row) || `row ${row}`
+    })
+    await step('Prompt tools: Write a new prompt, then Undo puts the old one back', async () => {
+      await click(byLabel('Prompt tools'))
+      await click(byTextIn('[role=menu]', 'Write a new prompt', '[role=menuitem]'))
+      await until(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]; return S.db.get('canvases', id)?.nodes.find((x) => x.id === ${JSON.stringify(ids.image)})?.data.gen?.prompt === 'a lighthouse on a cliff at dusk, written by the mock model'`, 'the new prompt', 15_000)
+      await click(byLabel('Undo the prompt tools'))
+      await sleep(700)
+      return (await imageGen())?.prompt === 'a red door in the fog' || (await imageGen())?.prompt
+    })
+    await step('Prompt tools: Enhance rewrites it; removing the negative clears it', async () => {
+      await click(byLabel('Prompt tools'))
+      await click(byTextIn('[role=menu]', 'Enhance prompt', '[role=menuitem]'))
+      await until(`const S = window.__stores; const id = location.hash.split('/canvas/')[1]; return /^enhanced:/.test(S.db.get('canvases', id)?.nodes.find((x) => x.id === ${JSON.stringify(ids.image)})?.data.gen?.prompt ?? '')`, 'the enhanced prompt', 15_000)
+      await click(byLabel('Undo the prompt tools'))
+      await click(byLabel('Remove the negative prompt'))
+      await sleep(700)
+      const g = await imageGen()
+      return (g?.prompt === 'a red door in the fog' && g?.params?.negative === undefined) || JSON.stringify({ prompt: g?.prompt, negative: g?.params?.negative })
+    })
     await step('More settings opens the model’s settings and Done closes it', async () => {
       await click(byLabel('More settings'))
       await until(`return document.body.innerText.includes('Qwen Image 2.1 settings')`, 'the settings dialog', 5000)
@@ -671,6 +730,27 @@ async function main() {
       await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 1}`, 'the copy', 5000)
       await click(byLabel('Delete'))
       await until(`return document.querySelectorAll('.react-flow__node').length === ${n0}`, 'the delete', 5000)
+    })
+    await step('a node deleted with the Delete key stays deleted while later edits are saved', async () => {
+      // the bug: each save read back the copy saved before it and re-added what was deleted since
+      const n0 = (await nodesNow()).length
+      await clickNode(ids.image)
+      await click(byLabel('Duplicate'))
+      await until(`return document.querySelectorAll('.react-flow__node').length === ${n0 + 1}`, 'the copy', 5000)
+      await sleep(1500) // saved, and the save's echo read back
+      await key('Delete')
+      await until(`return document.querySelectorAll('.react-flow__node').length === ${n0}`, 'the delete', 5000)
+      for (let k = 0; k < 3; k++) {
+        await clickNode(ids.text)
+        await key('d')
+        await sleep(900)
+        await key('Delete')
+        await sleep(900)
+      }
+      await sleep(1500)
+      const d = await doc()
+      const on = (await nodesNow()).length
+      return (on === n0 && d?.nodes.length === n0) || JSON.stringify({ n0, on, saved: d?.nodes.length })
     })
 
     // ——— connections

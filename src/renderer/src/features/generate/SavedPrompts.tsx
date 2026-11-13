@@ -18,8 +18,11 @@ import { db, useCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { savePrompt } from '@/lib/saved-prompts'
 
-/** "Saved" next to Generate's prompt: save the prompt in the box, or put a saved one back in. */
-export function SavedPromptsButton({ kind, prompt, negative, recipeId, onUse }: { kind: GenKind; prompt: string; negative?: string; recipeId?: string; onUse: (p: Pick<SavedPrompt, 'prompt' | 'negative'>) => void }): React.JSX.Element {
+/**
+ * "Saved" next to Generate's prompt: save the prompt in the box, or put a saved one back in. `trigger` = another button
+ * for it (the Infinite Canvas's pill), told whether this prompt is saved already.
+ */
+export function SavedPromptsButton({ kind, prompt, negative, recipeId, onUse, trigger }: { kind: GenKind; prompt: string; negative?: string; recipeId?: string; onUse: (p: Pick<SavedPrompt, 'prompt' | 'negative'>) => void; trigger?: (saved: boolean) => React.ReactElement }): React.JSX.Element {
   const all = useCollection('savedPrompts')
   const [open, setOpen] = useState(false)
   // blurred until hovered (or its eye tapped on a touch screen): every one while the switch is on, adult ones while NSFW pictures blur
@@ -47,7 +50,7 @@ export function SavedPromptsButton({ kind, prompt, negative, recipeId, onUse }: 
     if (!prompt.trim()) return
     await savePrompt({ kind, prompt, negative, name, recipeId })
     setName('')
-    toast.success(saved ? 'Saved prompt updated' : 'Prompt saved', 'Find it under Saved next to the prompt.')
+    toast.success(saved ? 'Saved prompt updated' : 'Prompt saved', 'Find it under Saved prompts, next to the prompt.')
   }
   const use = (p: SavedPrompt): void => {
     onUse({ prompt: p.prompt, negative: p.negative })
@@ -61,9 +64,11 @@ export function SavedPromptsButton({ kind, prompt, negative, recipeId, onUse }: 
       align="end"
       className="w-[360px] p-2.5 max-md:w-[calc(100vw-32px)]"
       trigger={
-        <button className="flex items-center gap-1 text-[11.5px] font-semibold text-fg-2 transition hover:text-fg" aria-label="Saved prompts">
-          <Bookmark className={cn('size-3', saved && 'fill-current text-accent')} /> Saved
-        </button>
+        trigger?.(saved) ?? (
+          <button className="flex items-center gap-1 text-[11.5px] font-semibold text-fg-2 transition hover:text-fg" aria-label="Saved prompts">
+            <Bookmark className={cn('size-3', saved && 'fill-current text-accent')} /> Saved
+          </button>
+        )
       }
     >
       <div className="flex flex-col gap-2.5">
