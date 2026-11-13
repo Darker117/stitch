@@ -64,11 +64,12 @@ export function editSize(info: ClipInfo | undefined, quality = '480'): { width: 
 }
 
 /**
- * The frames the edit covers and their rate: the clip's own pace (capped at 30 fps), from its start up to `maxSeconds`,
- * as 4n + 1 frames (Wan's grid); more than one window's worth runs in overlapping windows.
+ * The frames the edit covers and their rate: the clip's own pace (capped at 30 fps, or at `rate` — 16 = Wan's own), from
+ * its start up to `maxSeconds`, as 4n + 1 frames (Wan's grid); more than one window's worth runs in overlapping windows.
  */
-export function editFrames(info: ClipInfo | undefined, maxSeconds = 20): { frames: number; fps: number; seconds: number; windows: number } {
-  const fps = Math.min(30, info?.fps && info.fps > 1 ? info.fps : 24)
+export function editFrames(info: ClipInfo | undefined, maxSeconds = 20, rate?: number): { frames: number; fps: number; seconds: number; windows: number } {
+  const own = Math.min(30, info?.fps && info.fps > 1 ? info.fps : 24)
+  const fps = rate && rate > 0 ? Math.min(rate, own) : own
   const seconds = Math.min(info?.seconds && info.seconds > 0 ? info.seconds : EDIT_WINDOW / fps, Math.max(0.5, maxSeconds))
   const total = Math.max(5, Math.floor(seconds * fps))
   const frames = Math.floor((total - 1) / 4) * 4 + 1
@@ -80,6 +81,85 @@ export function editFrames(info: ClipInfo | undefined, maxSeconds = 20): { frame
 /** Ditto's negative prompt from its ComfyUI workflow. */
 export const EDIT_NEGATIVE =
   'flickering artifact, jpg artifacts, compression, distortion, morphing, low-res, fake, oversaturated, overexposed, over bright, strange behavior, distorted limbs, unnatural motion, unrealistic anatomy, glitch, extra limbs'
+
+/**
+ * How Ditto samples. `quick` = one model pass a step (CFG 1) with the CausVid LoRA; `ditto` = Ditto's own ComfyUI setting
+ * (CFG 1.2 + skip-layer guidance on block 2: two passes a step); `full` = 30 steps at CFG 5 without the speed LoRA.
+ */
+export type EditSpeed = 'quick' | 'ditto' | 'full'
+
+export const EDIT_SPEEDS: { value: EditSpeed; label: string; hint: string }[] = [
+  { value: 'quick', label: 'Quick', hint: 'One pass a step — about twice as fast as Ditto’s own.' },
+  { value: 'ditto', label: 'Ditto’s own', hint: 'CFG 1.2 with skip-layer guidance: two passes a step.' },
+  { value: 'full', label: 'Full', hint: '30 steps at CFG 5 without the speed LoRA — many times slower.' }
+]
+
+export const EDIT_SPEED_DEFAULT: EditSpeed = 'quick'
+
+/** The speed saved params ask for (older ones said `fast: false` for the full setting). */
+export function editSpeedOf(p: { speed?: unknown; fast?: unknown } | undefined): EditSpeed {
+  const s = p?.speed
+  if (s === 'quick' || s === 'ditto' || s === 'full') return s
+  return p?.fast === false ? 'full' : EDIT_SPEED_DEFAULT
+}
+
+/** Steps, CFG, shift and whether the CausVid LoRA goes on, for a speed. */
+export function editSampling(speed: EditSpeed): { steps: number; cfg: number; shift: number; causvid: boolean } {
+  if (speed === 'full') return { steps: 30, cfg: 5, shift: 5, causvid: false }
+  return { steps: 4, cfg: speed === 'ditto' ? 1.2 : 1, shift: 2, causvid: true }
+}
+
+/** The frame rate the edit runs at: the clip's own (≤ 30), or 16 — Wan's own, fewer frames to render. */
+export type EditRate = 'own' | '16'
+
+export const EDIT_RATE_DEFAULT: EditRate = '16'
+
+export const editRateOf = (p: { editRate?: unknown } | undefined): EditRate => (p?.editRate === 'own' ? 'own' : p?.editRate === '16' ? '16' : EDIT_RATE_DEFAULT)
+
+/** What an edit's settings are, as the recipe reads them (`params` of a request or job). */
+export interface EditSettings {
+  speed?: unknown
+  fast?: unknown
+  editRate?: unknown
+  quality?: unknown
+  maxSeconds?: unknown
+  steps?: unknown
+  cfg?: unknown
+}
+
+const positive = (v: unknown): number | undefined => (typeof v === 'number' && v > 0 ? v : undefined)
+
+/**
+ * Seconds one model pass takes on an RTX 4080 (Wan 2.1 VACE 14B Q5 GGUF) over `k` thousand tokens (Wan's 16 px patches ×
+ * latent frames). Measured on a 5 s clip at 736 × 544: 121 frames (48.5k tokens) 44.3 s, 81 frames (32.8k) 24.7 s —
+ * attention makes it grow faster than the tokens.
+ */
+const passSeconds = (k: number): number => 0.414 * k + 0.0103 * k * k
+
+/** Above CFG 1 a step is two passes, and Ditto's skip-layer guidance costs a little more: 110 s a step against 44 s. */
+const GUIDED_PASSES = 2.48
+
+/**
+ * How much rendering an edit is, in an RTX 4080's seconds of sampling: every step's passes over every window. Measured
+ * (Ditto's own setting, a 14 s 24 fps clip in 7 windows): ~35 min; the same 5 s clip took 481 s at Ditto's own setting,
+ * 286 s at Quick and 120 s at Quick + 16 fps.
+ */
+export function editWork(info: ClipInfo | undefined, p: EditSettings = {}): number {
+  const sampling = editSampling(editSpeedOf(p))
+  const steps = positive(p.steps) ?? sampling.steps
+  const cfg = positive(p.cfg) ?? sampling.cfg
+  const { width, height } = editSize(info, typeof p.quality === 'string' ? p.quality : '480')
+  const { frames, windows } = editFrames(info, positive(p.maxSeconds) ?? 20, editRateOf(p) === '16' ? 16 : undefined)
+  const latent = windows === 1 ? (frames - 1) / 4 + 1 : (EDIT_WINDOW - 1) / 4 + 1
+  const pass = passSeconds((latent * (width / 16) * (height / 16)) / 1000) * windows
+  return steps * (cfg > 1 ? GUIDED_PASSES : 1) * pass
+}
+
+/** Loading the models (12.5 GB of weights from disk the first time), reading the clip, encoding and decoding it. */
+export const EDIT_OVERHEAD = 90
+
+/** About how long an edit takes on an RTX 4080 — the guess before this PC has finished one of its own. */
+export const editSeconds = (info: ClipInfo | undefined, p: EditSettings = {}): number => EDIT_OVERHEAD + editWork(info, p)
 
 /** Ideas shown with the instruction box (Ditto's own example prompts, grouped). */
 export const EDIT_IDEAS = [

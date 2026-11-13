@@ -471,10 +471,11 @@ function releaseUploads(jobId: string): void {
 const unloading = new Set<string>()
 
 /**
- * Before a prompt goes to a ComfyUI on this PC: an engine that fills its GPU (Strata) lets go while it's idle — set by
- * services/strata. `note` says what the job waits for meanwhile.
+ * Before a prompt goes to a ComfyUI on this PC: an engine that fills its GPU (Strata) lets go while it's idle, and for a
+ * clip (`video`) Stitch's own idle models on that GPU let go too — set in main's index. `note` says what the job waits
+ * for meanwhile.
  */
-let beforeRender: ((inst: Instance, note: (text: string | undefined) => void) => Promise<void>) | undefined
+let beforeRender: ((inst: Instance, note: (text: string | undefined) => void, video: boolean) => Promise<void>) | undefined
 export function setBeforeRender(fn: typeof beforeRender): void {
   beforeRender = fn
 }
@@ -987,7 +988,13 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
     if (spec.type === 'video' && typeof v === 'string' && v && params[`${spec.key}Info`] === undefined) {
       const path = mediaPath(v)
       const probe = path ? await probeMedia(path).catch(() => undefined) : undefined
-      if (probe?.hasVideo) params[`${spec.key}Info`] = { seconds: probe.duration, fps: probe.fps, width: probe.width, height: probe.height, sound: probe.hasAudio }
+      if (probe?.hasVideo) {
+        const info = { seconds: probe.duration, fps: probe.fps, width: probe.width, height: probe.height, sound: probe.hasAudio }
+        params[`${spec.key}Info`] = info
+        // kept on the job too: how long the edit took per unit of work is this PC's measure for the next estimate
+        const cur = jobs.get(job.id)
+        if (cur) update(job.id, { params: { ...cur.params, [`${spec.key}Info`]: info } }, true)
+      }
     }
     if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video' || spec.type === 'file3d') params[spec.key] = await resolveMedia(inst, v, job.id)
     if (spec.type === 'images' || spec.type === 'audios') {
@@ -1098,6 +1105,7 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
     update(job.id, { connectorId: inst.connector.id, waiting: undefined, missing: undefined })
     const graph = await buildGraph(job, inst)
     if (canceled()) return giveUp()
+    const isVideo = recipeById(job.recipeId)?.kind === 'video'
     const borrowed = lending.get(job.id)
     if (borrowed?.length) {
       // the GPUs it borrows let go of their models first (kept in their RAM cache for their next job)
@@ -1106,12 +1114,12 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
       // an engine that fills a GPU (Strata) lets go of the borrowed ones too
       for (const id of borrowed) {
         const p = getInstances().find((i) => i.connector.id === id)
-        if (p && beforeRender) await beforeRender(p, (text) => update(job.id, { phase: text })).catch((err: unknown) => console.warn('[comfy] making room on the borrowed GPU:', err instanceof Error ? err.message : err))
+        if (p && beforeRender) await beforeRender(p, (text) => update(job.id, { phase: text }), isVideo).catch((err: unknown) => console.warn('[comfy] making room on the borrowed GPU:', err instanceof Error ? err.message : err))
       }
       if (canceled()) return giveUp()
     }
     if (beforeRender && !inst.connector.node) {
-      await beforeRender(inst, (text) => update(job.id, { phase: text })).catch((err: unknown) => console.warn('[comfy] making room before the render:', err instanceof Error ? err.message : err))
+      await beforeRender(inst, (text) => update(job.id, { phase: text }), isVideo).catch((err: unknown) => console.warn('[comfy] making room before the render:', err instanceof Error ? err.message : err))
       if (canceled()) return giveUp()
     }
     // Pictures and sounds render into ComfyUI's temp folder, never its outputs: they stay only in Stitch.

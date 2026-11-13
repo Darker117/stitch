@@ -3,6 +3,7 @@
 // production, a long clip or a whole music video can say "about 2 h 10 min" before it starts and "≈ 40 min left" while
 // it runs. Pure but for reading the job list.
 import type { GenJob, RecipeInfo } from '@shared/types'
+import { EDIT_OVERHEAD, editSeconds, editWork, VIDEO_EDIT_RECIPE, type ClipInfo } from '@shared/video-edit'
 import { PRESET_COST, resolveQuality, type VideoQuality } from '@shared/video-quality'
 
 /** How much work a job is: seconds of video for a clip, one for anything else. */
@@ -33,6 +34,7 @@ export function measuredRate(jobs: GenJob[], recipe: Pick<RecipeInfo, 'id' | 'ki
  */
 export function jobSeconds(recipe: RecipeInfo | undefined, params: Record<string, unknown>, jobs: GenJob[], vramGb?: number): number {
   if (!recipe) return 0
+  if (recipe.id === VIDEO_EDIT_RECIPE) return editJobSeconds(params, jobs)
   const units = unitsOf(recipe, params)
   const q = typeof params.videoQuality === 'string' ? params.videoQuality : undefined
   const rate = measuredRate(jobs, recipe, q) ?? (q ? measuredRate(jobs, recipe) : undefined)
@@ -42,6 +44,22 @@ export function jobSeconds(recipe: RecipeInfo | undefined, params: Record<string
   const base = recipe.kind === 'video' ? est / 5 : est
   const preset = resolveQuality(q as VideoQuality | undefined, vramGb)
   return base * units * (recipe.kind === 'video' && preset ? PRESET_COST[preset] : 1)
+}
+
+/**
+ * A video edit (Ditto): its time follows how much it renders — the clip's length, frame rate and size, the speed, the
+ * windows (`@shared/video-edit editWork`). This PC's own finished edits (those that kept their clip's facts) set the pace;
+ * before there are any, an RTX 4080's.
+ */
+function editJobSeconds(params: Record<string, unknown>, jobs: GenJob[]): number {
+  const info = params.sourceVideoInfo as ClipInfo | undefined
+  const rates = jobs
+    .filter((j) => j.recipeId === VIDEO_EDIT_RECIPE && j.status === 'done' && j.startedAt && j.finishedAt && j.params.sourceVideoInfo)
+    .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+    .slice(0, 8)
+    .map((j) => Math.max(0.1, ((j.finishedAt! - j.startedAt!) / 1000 - EDIT_OVERHEAD) / Math.max(1, editWork(j.params.sourceVideoInfo as ClipInfo, j.params))))
+  const rate = median(rates)
+  return rate ? EDIT_OVERHEAD + rate * editWork(info, params) : editSeconds(info, params)
 }
 
 /** Work spread over the GPUs that take it (`lanes`), each job whole: about how long until all of it is done. */

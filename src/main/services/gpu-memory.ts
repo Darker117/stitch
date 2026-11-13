@@ -223,6 +223,58 @@ export async function makeRoomForText(need: number, usable: (key: string) => boo
   return freed
 }
 
+/** The GPU indexes a device string names: "cuda:1", "GPU 0", "local:1", or a card's name. */
+function namesGpu(text: string | undefined, gpus: { index: number; name: string }[]): number[] {
+  if (!text) return []
+  const out = new Set<number>()
+  for (const m of text.matchAll(/(?:cuda:|gpu\s*|local:)(\d+)/gi)) out.add(Number(m[1]))
+  for (const g of gpus) if (g.name && text.toLowerCase().includes(short(g.name).toLowerCase())) out.add(g.index)
+  return [...out]
+}
+
+/**
+ * Before a clip renders on this PC's GPU(s) `gpus` (nvidia-smi indexes): Stitch's own models there that aren't working
+ * let go — the llama.cpp text engine (it loads again on the next chat), the voice engine, and other ComfyUIs' caches. Clip
+ * models want the whole card: a Ditto edit ran with Gemma 4 26B sitting on the 4080 and got half of it. LM Studio's and
+ * Ollama's models are the user's and stay; Strata gives way on its own (`strataGiveWay`). Returns what let go.
+ */
+export async function makeRoomForRender(gpus: number[], own: string, note?: (text: string | undefined) => void): Promise<string[]> {
+  if (!gpus.length) return []
+  const stats = await gpuStats().catch(() => [])
+  const here = (list: number[]): boolean => list.some((i) => gpus.includes(i))
+  const todo: GpuHolder[] = []
+  const llama = llamaHolder()
+  if (llama && !llama.busy) {
+    const s = llamaState()
+    const keys = (s.devices ?? []).filter((d) => d.key.startsWith('local:')).map((d) => Number(d.key.slice(6)))
+    const names = (s.placement?.devices ?? []).filter((d) => !/^cpu/i.test(d.name)).flatMap((d) => namesGpu(d.name, stats))
+    // where it is unknown it counts as here: it may sit on any of this PC's GPUs
+    if (!keys.length && !names.length ? true : here([...keys, ...names])) todo.push(llama)
+  }
+  const voice = await voiceHolder()
+  if (voice && !voice.pc && !voice.busy) {
+    const on = namesGpu(engineStatus().device, stats)
+    if (!on.length || here(on)) todo.push(voice)
+  }
+  for (const h of await comfyHolders()) {
+    if (h.pc || h.busy || h.id === `comfy:${own}` || !(h.bytes ?? 0)) continue
+    const inst = allInstances().find((i) => `comfy:${i.connector.id}` === h.id)
+    const dev = inst?.connector.managed?.cudaDevice
+    if (dev !== undefined && gpus.includes(dev)) todo.push(h)
+  }
+  if (!todo.length) return []
+  note?.(`Freeing the GPU for the clip: ${todo.map((h) => h.label).join(', ')}…`)
+  const freed: string[] = []
+  for (const h of todo) {
+    const r = await freeOne(h).catch((err: Error) => ({ ok: false, error: err.message }))
+    if (r.ok) freed.push(h.label)
+  }
+  // the driver hands the memory back a moment later
+  if (freed.length) await new Promise((r) => setTimeout(r, 1000))
+  note?.(undefined)
+  return freed
+}
+
 // ─── Letting go ──────────────────────────────────────────────────────────────
 
 /** Let go of one holder (also used by automated flows, services/flows, to make room). */

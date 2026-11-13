@@ -518,6 +518,8 @@ const editVideo: AppTool = {
         kind: { type: 'string', enum: ['auto', ...EDIT_KINDS.map((k) => k.value)], description: `Which of Ditto’s models: ${EDIT_KINDS.map((k) => `${k.value} = ${k.label.toLowerCase()}`).join('; ')}. Default auto (read from the instruction).` },
         quality: { type: 'string', enum: ['480', '720'], description: '480 (Ditto’s own, default) or 720 (more memory, slower).' },
         max_seconds: { type: 'number', minimum: 1, maximum: 60, description: 'Edit at most this much from the start (default 20). Longer takes proportionally longer.' },
+        speed: { type: 'string', enum: ['quick', 'ditto', 'full'], description: 'quick (default: one pass a step, ~2.5× faster than ditto), ditto (Ditto’s own CFG 1.2), full (30 steps, many times slower).' },
+        frame_rate: { type: 'string', enum: ['16', 'own'], description: '16 (default: Wan’s own rate — a third fewer frames from a 24 fps clip, about twice as fast again; the edit comes out at 16 fps) or own (every frame up to 30 fps).' },
         on_canvas: { type: 'boolean', description: 'Set it up on the canvas instead of rendering now.' },
         ...WAIT_PARAM
       },
@@ -544,6 +546,8 @@ const editVideo: AppTool = {
     const kind = EDIT_KINDS.some((k) => k.value === asked) ? asked : 'auto'
     const quality = str(args.quality) === '720' ? '720' : '480'
     const maxSeconds = num(args.max_seconds, 1, 60, 20)
+    const speed = ['quick', 'ditto', 'full'].includes(str(args.speed)) ? str(args.speed) : undefined
+    const editRate = ['16', 'own'].includes(str(args.frame_rate)) ? str(args.frame_rate) : undefined
     const run = await toolFlow(ctx, { video: { recipeId: recipe.id } }, instruction)
     const r = await renderInFlow(
       run,
@@ -552,7 +556,7 @@ const editVideo: AppTool = {
         useGen.getState().submit(
           run.pin({
             recipeId: recipe.id,
-            params: { prompt: instruction, sourceVideo: clip.id, editKind: kind, quality, maxSeconds, editOf: clip.id },
+            params: { prompt: instruction, sourceVideo: clip.id, editKind: kind, quality, maxSeconds, editOf: clip.id, ...(speed ? { speed } : {}), ...(editRate ? { editRate } : {}) },
             label: 'Edited clip',
             origin: originOf(ctx),
             projectId: ctx.projectId ?? clip.projectId,

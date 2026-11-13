@@ -14,7 +14,7 @@
 // `params.splitGpus`), the text encoder runs there (`SelectCLIPDevice gpu:1`: a ComfyUI that renders video sees the
 // others after its own), so the diffusion model keeps this GPU's memory to itself.
 import type { ParamSpec } from '@shared/types'
-import { EDIT_KIND_OPTIONS, EDIT_KINDS, EDIT_NEGATIVE, EDIT_OVERLAP, EDIT_SINGLE, EDIT_WINDOW, editFrames, editKindOf, editSize, VIDEO_EDIT_RECIPE, type ClipInfo, type VideoEditKind } from '@shared/video-edit'
+import { EDIT_KIND_OPTIONS, EDIT_KINDS, EDIT_NEGATIVE, EDIT_OVERLAP, EDIT_RATE_DEFAULT, EDIT_SINGLE, EDIT_SPEED_DEFAULT, EDIT_SPEEDS, EDIT_WINDOW, editFrames, editKindOf, editRateOf, editSampling, editSize, editSpeedOf, VIDEO_EDIT_RECIPE, type ClipInfo, type VideoEditKind } from '@shared/video-edit'
 import { dims, Graph, out, type Link } from './graph'
 import { dtypeParam, framesFor, modelParam } from './any-models'
 import { adv, fileArch, loraStack, num, P, pick, seedOf, str, withDefaults, type Models, type Params, type RecipeDef, type Requirement } from './recipes'
@@ -449,9 +449,10 @@ const kandinsky5Video = (): RecipeDef => {
 // ─── Ditto: edit a clip with words ───────────────────────────────────────────
 // EzioBy/Ditto (CVPR'26): instruction-based video editing as LoRAs on Wan 2.1 VACE 14B's control blocks. Built from
 // ComfyUI's own nodes: the clip is VACE's control video (all of it to be remade, guided by it), one of Ditto's four
-// LoRAs by the kind of edit (`@shared/video-edit editKindOf`), CausVid's 14B LoRA for Ditto's own fast setting (4 steps,
-// CFG 1.2, shift 2, skip-layer guidance on block 2 from 20 to 70 %); a clip up to 129 frames in one pass, longer ones in
-// overlapping 81-frame windows (`WanContextWindowsManual`) — the whole clip in one render, its sound and frame rate kept.
+// LoRAs by the kind of edit (`@shared/video-edit editKindOf`), CausVid's 14B LoRA at 4 steps and shift 2 — Quick = CFG 1
+// (one pass a step), Ditto's own = CFG 1.2 + skip-layer guidance on block 2 from 20 to 70 % (two passes); at 16 fps
+// (Wan's own rate; Stitch's `StitchFrameRate` picks the frames) or the clip's own; a clip up to 129 frames in one pass,
+// longer ones in overlapping 81-frame windows (`WanContextWindowsManual`) — the whole clip in one render, its sound kept.
 // Ditto's LoRAs name VACE's blocks bare ("vace_blocks.0…"), which ComfyUI's Wan LoRA loader doesn't map: Stitch's own
 // node `StitchLoraBare` (resources/comfy-nodes/stitch_lora) loads them.
 
@@ -465,8 +466,9 @@ const dittoEdit = (): RecipeDef => {
     { key: 'quality', label: 'Quality', type: 'select', default: '480', options: [{ value: '480', label: '480p · Ditto’s own' }, { value: '720', label: '720p · more memory, slower' }] },
     modelParam('Model', DIT_FOLDERS, VACE_ARCH, 'Wan 2.1 VACE 14B — any build (GGUF Q5 / Q8, fp16).'),
     { ...P.loras(), help: 'Wan 2.1 14B LoRAs (a style, a character) on top of the edit.' },
-    adv({ key: 'fast', label: 'Fast (4 steps)', type: 'bool', default: true, group: 'sampling', help: 'Ditto’s own ComfyUI setting with the CausVid LoRA. Off: 30 steps at CFG 5 — slower, sometimes cleaner.' }),
-    ...sampling(4, 1.2, 2),
+    { key: 'speed', label: 'Speed', type: 'select', default: EDIT_SPEED_DEFAULT, options: EDIT_SPEEDS, help: 'Quick runs one model pass a step; Ditto’s own setting runs two.' },
+    { key: 'editRate', label: 'Frame rate', type: 'select', default: EDIT_RATE_DEFAULT, options: [{ value: '16', label: '16 fps · faster', hint: 'Wan’s own rate: a third fewer frames from a 24 fps clip' }, { value: 'own', label: 'The clip’s own', hint: 'Every frame (up to 30 fps) — smoother, slower' }] },
+    ...sampling(4, 1, 2),
     adv({ key: 'editStrength', label: 'Edit strength', type: 'number', default: 1, min: 0, max: 2, step: 0.05, group: 'sampling', help: 'How strongly Ditto’s LoRA applies.' }),
     adv({ key: 'followClip', label: 'Follow the clip', type: 'number', default: 0.975, min: 0, max: 1.5, step: 0.025, group: 'sampling', help: 'How closely the edit keeps the original’s motion and layout.' }),
     adv({ key: 'negative', label: 'Negative prompt', type: 'text', default: EDIT_NEGATIVE, group: 'main' }),
@@ -500,22 +502,24 @@ const dittoEdit = (): RecipeDef => {
       const asked = str(p.editKind, 'auto')
       const kind = (EDIT_KINDS.some((k) => k.value === asked) ? asked : editKindOf(str(p.prompt))) as VideoEditKind
       const spec = EDIT_KINDS.find((k) => k.value === kind)!
-      const fast = p.fast !== false
-      const steps = Math.round(own(p.steps, fast ? 4 : 30))
-      const cfg = own(p.cfg, fast ? 1.2 : 5)
+      // from what was asked, before defaults fill in `speed` (older settings said `fast: false`)
+      const speed = editSampling(editSpeedOf(raw as { speed?: unknown; fast?: unknown }))
+      const steps = Math.round(own(p.steps, speed.steps))
+      const cfg = own(p.cfg, speed.cfg)
       const file = familyFile(m, DIT_FOLDERS, VACE_ARCH, p.model, undefined, /1[._]?3b/i)
       let model = loadDiT(g, file.name, p)
       const causvid = (m.loras ?? []).find((l) => /causvid/i.test(l) && /14b/i.test(l))
-      if (fast && causvid) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: causvid, strength_model: 1 }, 'CausVid (fast)'))
+      if (speed.causvid && causvid) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: causvid, strength_model: 1 }, 'CausVid (fast)'))
       // Ditto's LoRAs are kept out of LoRA pickers (they only work here), so they're found by name, not `pick`
       const lora = (m.loras ?? []).find((l) => spec.file.test(l)) ?? `Ditto/${spec.name}`
       model = out(g.add('StitchLoraBare', { model, lora_name: lora, strength_model: num(p.editStrength, 1) }, `Ditto · ${spec.label}`))
       model = withLoras(g, model, p)
-      model = out(g.add('ModelSamplingSD3', { model, shift: own(p.shift, fast ? 2 : 5) }))
+      model = out(g.add('ModelSamplingSD3', { model, shift: own(p.shift, speed.shift) }))
       // Ditto's skip-layer guidance on the unconditional pass (only matters once CFG is above 1)
       if (cfg > 1) model = out(g.add('SkipLayerGuidanceDiTSimple', { model, double_layers: '2', single_layers: '', start_percent: 0.2, end_percent: 0.7 }))
       const { width, height } = editSize(info, str(p.quality, '480'))
-      const { frames, fps } = editFrames(info, num(p.maxSeconds, 20))
+      const rate = editRateOf(p) === '16' ? 16 : undefined
+      const { frames, fps } = editFrames(info, num(p.maxSeconds, 20), rate)
       if (frames > EDIT_SINGLE) {
         model = out(g.add('WanContextWindowsManual', {
           model,
@@ -533,6 +537,8 @@ const dittoEdit = (): RecipeDef => {
       const clip = encoderPlace(g, out(g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', p.te_umt5, [/umt5.*fp8/i, /umt5/i], 'umt5_xxl_fp8_e4m3fn_scaled.safetensors'), type: 'wan', device: 'default' })), p)
       const vae = out(g.add('VAELoader', { vae_name: str(p.vae) || pick(m, 'vae', undefined, [/wan[-_]?2[._]?1[-_]?vae/i], 'wan_2.1_vae.safetensors') }))
       const parts = g.add('GetVideoComponents', { video: out(g.add('LoadVideo', { file: str(p.sourceVideo) })) })
+      // at 16 fps: the nearest frame for each moment (a slower clip passes as it is)
+      const paced = rate ? g.add('StitchFrameRate', { images: out(parts, 0), fps: out(parts, 2), rate }, `At ${rate} fps`) : undefined
       const vace = g.add('WanVaceToVideo', {
         positive: out(g.add('CLIPTextEncode', { clip, text: str(p.prompt) })),
         negative: out(g.add('CLIPTextEncode', { clip, text: str(p.negative) })),
@@ -542,14 +548,14 @@ const dittoEdit = (): RecipeDef => {
         length: frames,
         batch_size: 1,
         strength: num(p.followClip, 0.975),
-        control_video: out(parts, 0)
+        control_video: paced ? out(paced, 0) : out(parts, 0)
       })
       const sampled = g.add('KSampler', { model, positive: out(vace, 0), negative: out(vace, 1), latent_image: out(vace, 2), seed: seedOf(p.seed), steps, cfg, sampler_name: 'uni_pc', scheduler: 'simple', denoise: 1 }, 'Editing')
       const images = out(g.add('VAEDecodeTiled', { samples: out(sampled), vae, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }))
       // its own sound, cut to the frames edited (none when the clip is silent)
       const audio = info.sound === false ? undefined : out(g.add('TrimAudioDuration', { audio: out(parts, 1), start_index: 0, duration: Math.round((frames / fps) * 100) / 100 }))
-      // the clip's own rate when it was read, else the file's (the video node knows it)
-      const video = g.add('CreateVideo', { images, fps: info.fps ? fps : out(parts, 2), ...(audio ? { audio } : {}) })
+      // the rate it was edited at: the frame-rate node's, else the clip's own when it was read, else the file's
+      const video = g.add('CreateVideo', { images, fps: paced ? out(paced, 1) : info.fps ? fps : out(parts, 2), ...(audio ? { audio } : {}) })
       g.add('SaveVideo', { video: out(video), filename_prefix: 'stitch/ditto', format: 'auto', 'format.codec': 'auto' })
       return g
     }

@@ -50,7 +50,8 @@ import { cleanNegative, negativeAsk, negativeSystem } from '@/lib/negative-promp
 import { db, useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
-import { EDIT_IDEAS, VIDEO_EDIT_RECIPE } from '@shared/video-edit'
+import { EDIT_IDEAS, editFrames, editRateOf, editSpeedOf, VIDEO_EDIT_RECIPE, type ClipInfo } from '@shared/video-edit'
+import { etaWords, jobSeconds } from '@/lib/render-eta'
 import { canRun, defaultRecipe, recipeOf, runNode, stopNode, textSuggestion } from './run'
 import { addNode, connect, docNow, removeEdge, updateGen, useCanvas, type FlowNode } from './store'
 
@@ -692,7 +693,38 @@ function MediaPanel({ id, node }: { id: ID; node: FlowNode }): React.JSX.Element
         {recipe && !recipe.available && !recipe.runs ? <InstallMissingButton recipe={recipe} size="sm" /> : <GenerateButton node={canvasNode} label={type === 'image' ? 'Generate image' : type === 'video' ? 'Generate video' : voice ? 'Speak' : 'Generate audio'} />}
       </div>
       <Unused node={canvasNode} recipe={recipe} />
+      {mode === 'edit' && recipe && <EditTime node={canvasNode} recipe={recipe} />}
     </>
+  )
+}
+
+/**
+ * Video Edit: about how long it takes, before it runs — it follows the clip's length (Ditto renders every frame it keeps,
+ * a long clip in overlapping windows), so a long one is worth trimming first.
+ */
+function EditTime({ node, recipe }: { node: CanvasNode; recipe: RecipeInfo }): React.JSX.Element | null {
+  const nodes = useCanvas((s) => s.nodes)
+  const edges = useCanvas((s) => s.edges)
+  const jobs = useGen((s) => s.jobs)
+  const clipId = useMemo(() => {
+    void nodes
+    void edges
+    const v = mediaRequest(docNow(), node, recipe).params.sourceVideo
+    return typeof v === 'string' ? v : undefined
+  }, [node, recipe, nodes, edges])
+  const clip = useDoc('assets', clipId)
+  if (!clip?.duration) return null
+  const params = node.data.gen?.params ?? {}
+  const info: ClipInfo = { seconds: clip.duration, width: clip.width, height: clip.height }
+  const max = typeof params.maxSeconds === 'number' && params.maxSeconds > 0 ? params.maxSeconds : 20
+  const f = editFrames(info, max, editRateOf(params) === '16' ? 16 : undefined)
+  const secs = jobSeconds(recipe, { ...params, sourceVideoInfo: info }, Object.values(jobs))
+  const long = secs > 15 * 60
+  return (
+    <p className={cn('-mt-1 text-[11px] leading-snug', long ? 'text-warning' : 'text-fg-3')}>
+      {etaWords(secs).replace(/^about/, 'About')} for {f.seconds.toFixed(1)} s at {f.fps} fps{clip.duration > f.seconds + 0.5 ? ` (the first ${Math.round(f.seconds)} s of ${Math.round(clip.duration)} s)` : ''}
+      {long ? (editSpeedOf(params) === 'quick' ? ' — trim the clip first (Edit Video) to edit less.' : ' — Quick (More settings) is about twice as fast; trimming the clip (Edit Video) helps most.') : '.'}
+    </p>
   )
 }
 

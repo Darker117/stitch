@@ -1959,5 +1959,62 @@
   "search_aliases": null,
   "essentials_category": null,
   "has_intermediate_output": false
+ },
+ "StitchFrameRate": {
+  "input": {
+   "required": {
+    "images": [
+     "IMAGE"
+    ],
+    "fps": [
+     "FLOAT",
+     {
+      "default": 24.0,
+      "min": 0.0,
+      "max": 240.0,
+      "step": 0.001,
+      "tooltip": "The clip's own frame rate."
+     }
+    ],
+    "rate": [
+     "FLOAT",
+     {
+      "default": 16.0,
+      "min": 0.0,
+      "max": 240.0,
+      "step": 0.001,
+      "tooltip": "The frame rate wanted."
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "images",
+    "fps",
+    "rate"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE",
+   "FLOAT"
+  ],
+  "output_is_list": [
+   false,
+   false
+  ],
+  "output_name": [
+   "images",
+   "fps"
+  ],
+  "name": "StitchFrameRate",
+  "display_name": "Frame rate (Stitch)",
+  "description": "A clip's frames at a lower frame rate (the nearest frame for each moment).",
+  "python_module": "custom_nodes.stitch_video",
+  "category": "Stitch",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
  }
 }

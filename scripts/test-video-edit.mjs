@@ -51,7 +51,7 @@ const M = {
   text_encoders: ['umt5_xxl_fp8_e4m3fn_scaled.safetensors', 'gemma_3_12B_it_fp4_mixed.safetensors'],
   vae: ['wan_2.1_vae.safetensors', 'minimax_h3_image_vae_fp16.safetensors'],
   loras: ['Ditto\\ditto_global.safetensors', 'Ditto\\ditto_global_style.safetensors', 'Ditto\\ditto_local.safetensors', 'Ditto\\ditto_sim2real.safetensors', 'Wan21_CausVid_14B_T2V_lora_rank32_v2.safetensors', 'some_style_wan14b.safetensors'],
-  __nodes: ['StitchLoraBare', 'UnetLoaderGGUF']
+  __nodes: ['StitchLoraBare', 'UnetLoaderGGUF', 'StitchFrameRate']
 }
 // the library reads each file's family (here: by name, as for files whose header says nothing new)
 recipes.setArchLookup((folder, name) => ({ arch: arch.archFromName(name.split(/[\\/]/).pop()) }))
@@ -118,6 +118,26 @@ section('size, length and frame rate')
   ok(capped.frames <= 481 && capped.seconds <= 20.05, 'a 40 s clip is edited for its first 20 s', capped)
   ok(edit.editFrames({ seconds: 5, fps: 60 }).fps === 30, 'frame rates over 30 are capped')
   ok(edit.editFrames(undefined).frames === 81, 'nothing known: one 81-frame window')
+  const at16 = edit.editFrames(h3, 20, 16)
+  ok(at16.fps === 16 && at16.frames % 4 === 1 && at16.frames <= 15.04 * 16 && at16.frames > 15 * 16 - 5 && at16.frames < f.frames * 0.7, 'at 16 fps a 24 fps clip has a third fewer frames to render', at16)
+  ok(edit.editFrames({ seconds: 5.17, fps: 24 }, 20, 16).frames === 81 && edit.editFrames({ seconds: 5.17, fps: 24 }, 20, 16).windows === 1, 'a 5 s clip at 16 fps: 81 frames, one pass')
+  ok(edit.editFrames({ seconds: 3, fps: 12 }, 20, 16).fps === 12, 'a clip slower than 16 fps keeps its own rate')
+  ok(edit.editSpeedOf({}) === edit.EDIT_SPEED_DEFAULT && edit.editSpeedOf({ fast: false }) === 'full' && edit.editSpeedOf({ speed: 'ditto' }) === 'ditto', 'speed: the default, older “fast: false” = full, a choice')
+  const q = edit.editSampling('quick')
+  const d = edit.editSampling('ditto')
+  ok(q.cfg === 1 && q.steps === 4 && q.causvid && d.cfg === 1.2 && d.steps === 4 && edit.editSampling('full').cfg === 5, 'Quick = 4 steps at CFG 1 (one pass), Ditto’s own = CFG 1.2, Full = CFG 5', { q, d })
+  ok(edit.editRateOf({}) === edit.EDIT_RATE_DEFAULT && edit.editRateOf({ editRate: 'own' }) === 'own', 'frame rate: the default, or the clip’s own')
+  // the time estimate against what the RTX 4080 measured (± 15 %)
+  const near = (v, want) => Math.abs(v - want) / want < 0.15
+  const clip5 = { seconds: 5.17, fps: 24, width: 1184, height: 864 }
+  const own5 = edit.editWork(clip5, { speed: 'ditto', editRate: 'own' })
+  const quick5 = edit.editWork(clip5, { speed: 'quick', editRate: 'own' })
+  const q16 = edit.editWork(clip5, { speed: 'quick', editRate: '16' })
+  ok(near(own5, 440) && near(quick5, 177) && near(q16, 99), 'sampling time: 5 s clip at Ditto’s own 440 s, Quick 177 s, Quick + 16 fps 99 s', { own5, quick5, q16 })
+  const long = edit.editSeconds({ seconds: 14.4, fps: 24, width: 1184, height: 864 }, { speed: 'ditto', editRate: 'own' })
+  ok(long > 28 * 60 && long < 40 * 60, 'a 14 s clip at Ditto’s own setting: about 35 minutes (what it took)', Math.round(long / 60))
+  const longQ = edit.editSeconds({ seconds: 14.4, fps: 24, width: 1184, height: 864 }, {})
+  ok(longQ < long / 3, 'the same clip at the defaults (Quick, 16 fps): under a third of that', Math.round(longQ / 60))
 }
 
 section('the recipe')
@@ -138,8 +158,8 @@ section('the recipe')
 section('the graph')
 {
   const h3 = { seconds: 15.04, fps: 24, width: 1344, height: 768, sound: true }
-  const g = r.build({ prompt: 'Make it a watercolor painting.', sourceVideo: 'stitch/clip.mp4', sourceVideoInfo: h3, seed: 3 }, M)
-  validate(g, 'a 15 s clip restyled')
+  const g = r.build({ prompt: 'Make it a watercolor painting.', sourceVideo: 'stitch/clip.mp4', sourceVideoInfo: h3, seed: 3, speed: 'ditto', editRate: 'own' }, M)
+  validate(g, 'a 15 s clip restyled with Ditto’s own setting at its own frame rate')
   ok(one(g, 'UnetLoaderGGUF')?.inputs.unet_name === Q5, 'the VACE 14B GGUF through ComfyUI-GGUF')
   const loras = byClass(g, 'LoraLoaderModelOnly').map((n) => n.inputs.lora_name)
   ok(loras.some((l) => /causvid/i.test(l)), 'CausVid for Ditto’s 4-step setting')
@@ -152,8 +172,23 @@ section('the graph')
   ok(v.length % 4 === 1 && v.length > 350 && v.width % 16 === 0 && Math.abs(v.strength - 0.975) < 1e-9, 'the whole clip as VACE’s control video at 0.975', { length: v.length, w: v.width, h: v.height })
   ok(Array.isArray(v.control_video) && one(g, 'GetVideoComponents'), 'the clip’s frames come from LoadVideo → GetVideoComponents')
   ok(one(g, 'WanContextWindowsManual')?.inputs.context_length === 81 && one(g, 'WanContextWindowsManual')?.inputs.context_overlap === 40, 'longer than 129 frames: overlapping windows, one render')
-  const fiveG = r.build({ prompt: 'x', sourceVideo: 'stitch/clip.mp4', sourceVideoInfo: { seconds: 5.17, fps: 24, width: 1184, height: 864, sound: true } }, M)
+  const fiveG = r.build({ prompt: 'x', sourceVideo: 'stitch/clip.mp4', sourceVideoInfo: { seconds: 5.17, fps: 24, width: 1184, height: 864, sound: true }, editRate: 'own' }, M)
   ok(!one(fiveG, 'WanContextWindowsManual') && one(fiveG, 'WanVaceToVideo').inputs.length === 121, 'a 5 s clip: one pass of 121 frames')
+  ok(!one(g, 'StitchFrameRate') && !one(fiveG, 'StitchFrameRate'), 'at the clip’s own rate no frames are dropped')
+
+  const quick = r.build({ prompt: 'Make it a watercolor painting.', sourceVideo: 'stitch/clip.mp4', sourceVideoInfo: h3, seed: 3, speed: 'quick', editRate: '16' }, M)
+  validate(quick, 'the same clip, Quick at 16 fps')
+  const qk = one(quick, 'KSampler').inputs
+  ok(qk.steps === 4 && qk.cfg === 1 && !one(quick, 'SkipLayerGuidanceDiTSimple') && byClass(quick, 'LoraLoaderModelOnly').some((n) => /causvid/i.test(n.inputs.lora_name)), 'Quick: 4 steps at CFG 1 with CausVid, no skip-layer guidance (one pass a step)', qk)
+  const fr = one(quick, 'StitchFrameRate')
+  const qv = one(quick, 'WanVaceToVideo').inputs
+  ok(fr?.inputs.rate === 16 && Array.isArray(fr.inputs.fps) && Array.isArray(qv.control_video) && qv.control_video[0] === Object.keys(quick.nodes).find((k) => quick.nodes[k] === fr), 'the clip’s frames go through Stitch’s frame-rate node at 16 fps into VACE')
+  ok(qv.length < v.length * 0.7 && qv.length % 4 === 1, 'a third fewer frames than at 24 fps', { quick: qv.length, own: v.length })
+  const qc = one(quick, 'CreateVideo').inputs
+  ok(Array.isArray(qc.fps) && qc.fps[0] === qv.control_video[0] && qc.fps[1] === 1, 'saved at the rate it was edited at (the node’s 16 fps)', qc.fps)
+  ok(Math.abs(one(quick, 'TrimAudioDuration').inputs.duration - qv.length / 16) < 0.02, 'its sound cut to the same length', one(quick, 'TrimAudioDuration').inputs.duration)
+  const dflt = r.build({ prompt: 'x', sourceVideo: 'stitch/clip.mp4', sourceVideoInfo: { seconds: 5.17, fps: 24, width: 1184, height: 864, sound: true } }, M)
+  ok(one(dflt, 'KSampler').inputs.cfg === edit.editSampling(edit.EDIT_SPEED_DEFAULT).cfg && !!one(dflt, 'StitchFrameRate') === (edit.EDIT_RATE_DEFAULT === '16'), 'left alone: the default speed and frame rate')
   ok(one(g, 'CLIPLoader').inputs.type === 'wan' && /umt5/.test(one(g, 'CLIPLoader').inputs.clip_name), 'UMT5 as the Wan encoder')
   const cv = one(g, 'CreateVideo').inputs
   ok(cv.fps === 24 && Array.isArray(cv.audio) && one(g, 'TrimAudioDuration'), 'saved at the clip’s 24 fps with its own sound, cut to the frames edited', cv.fps)

@@ -41,7 +41,7 @@ import { registerPool, shutdownPool } from './services/pool'
 import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
 import { isStudioAppOrigin, registerStudioApps, shutdownStudioApps } from './services/studio-apps'
 import { setBeforeRender } from './services/comfy/jobs'
-import { makeRoomForText, registerGpuMemory } from './services/gpu-memory'
+import { makeRoomForRender, makeRoomForText, registerGpuMemory } from './services/gpu-memory'
 import { registerServe, shutdownServe } from './services/serve'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
@@ -430,10 +430,15 @@ void app.whenReady().then(() => {
     if (freed.length) console.log(`[llama] let go of ${freed.join(', ')} to make room for a text model`)
   })
   setLmStudioOtherRoom((why) => strataGiveWay(why))
-  // Renders on this PC: Strata gives way while idle (or once its reply is done).
-  setBeforeRender(async (inst, note) => {
+  // Renders on this PC: Strata gives way while idle (or once its reply is done); for a clip, Stitch's own idle models on
+  // that GPU let go too (the text engine, the voice engine, other ComfyUIs' caches) — clip models want the whole card.
+  setBeforeRender(async (inst, note, video) => {
     const dev = inst.connector.managed?.cudaDevice
     await strataGiveWay(`a render on ${inst.connector.name}`, dev !== undefined ? [dev] : undefined, undefined, note)
+    if (video && dev !== undefined) {
+      const freed = await makeRoomForRender([dev], inst.connector.id, note)
+      if (freed.length) console.log(`[comfy] let go of ${freed.join(', ')} for a clip on ${inst.connector.name}`)
+    }
   })
   step('registerComfy', () => registerComfy())
   step('registerVoice', () => registerVoice())
