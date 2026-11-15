@@ -2,7 +2,7 @@
 // with an Unload per row and one "Free GPU memory" for all, and the other programs using the GPU.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Box, ChevronDown, Eraser, Layers, MemoryStick, MessageSquareText, Mic2, RefreshCw, Server, Workflow } from 'lucide-react'
+import { AudioLines, Box, ChevronDown, Eraser, Layers, MemoryStick, MessageSquareText, Mic2, RefreshCw, Server, Workflow } from 'lucide-react'
 import type { GpuHolder, GpuMemory as Mem } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes } from '@/lib/utils'
@@ -18,7 +18,8 @@ const ICON: Record<GpuHolder['kind'], React.ReactNode> = {
   comfy: <Workflow />,
   lmstudio: <Box />,
   ollama: <Box />,
-  strata: <Layers />
+  strata: <Layers />,
+  haru: <AudioLines />
 }
 
 export function GpuMemoryPanel({ className }: { className?: string }): React.JSX.Element {

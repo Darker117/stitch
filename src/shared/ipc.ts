@@ -657,9 +657,9 @@ export interface LlamaDevice {
 
 /** Something that holds GPU memory and can let go of it on request (Free GPU memory). */
 export interface GpuHolder {
-  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>' | 'ollama:<connectorId>' | 'strata' */
+  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>' | 'ollama:<connectorId>' | 'strata' | 'haru' */
   id: string
-  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama' | 'strata'
+  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama' | 'strata' | 'haru'
   label: string
   /** What is loaded (model names), or where it runs. */
   detail?: string
@@ -1022,6 +1022,11 @@ export interface IpcInvoke {
   'voice:chatVoice': [[pick: import('./types').VoiceChatPick | null], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'>]
   /** The ElevenLabs model voice chat speaks with (remembered); → what to send the call when its voice is an ElevenLabs one. */
   'voice:chatElevenModel': [[model: string], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'> | null]
+  /** Haru-4B (`@shared/haru`): its install, and a call with it (the worker loaded + the listening half started). */
+  'voice:haruStatus': [[], import('./haru').HaruStatus]
+  'voice:haruInstall': [[], import('./haru').HaruStatus]
+  'voice:haruRemove': [[], import('./haru').HaruStatus]
+  'voice:haruStart': [[], import('./voice-chat').VoiceChatSession]
   // VoiceStudio packaged into the Voice studio (`@shared/voicestudio`, `services/voicestudio`): installed on demand, its
   // backend on loopback, its UI served through Stitch's themed proxy. PC-only.
   'voicestudio:status': [[], import('./voicestudio').VoiceStudioStatus]
@@ -1557,6 +1562,7 @@ export interface IpcEvents {
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
+  'voice:haru': import('./haru').HaruStatus
   'voicestudio:status': import('./voicestudio').VoiceStudioStatus
   'studioApps:status': import('./studio-apps').StudioAppsStatus
   /** Files a studio app's job made, now in the library. */

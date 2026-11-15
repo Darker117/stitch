@@ -108,11 +108,13 @@ export interface VoiceChatSession {
   /** The voice server request (without text) every reply clause is spoken with (never an API key: main hands those to the voice server itself). */
   tts: Record<string, unknown>
   voice: VoiceChatVoice
+  /** A Haru call (`voice:haruStart`): sent along in `start` with `mode: 'haru'`. */
+  haru?: import('./haru').HaruCall
 }
 
 /** The voice a call speaks with: `tags` = it performs ElevenLabs audio tags ("[laughs]"), so the model may write them. */
 export interface VoiceChatVoice {
-  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs' | 'phone'
+  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs' | 'phone' | 'haru'
   name: string
   note?: string
   tags?: boolean
@@ -150,4 +152,12 @@ export type VoiceChatEvent =
   | { type: 'tick'; n: number; text: string; voice: boolean; open?: boolean; final?: boolean; /** Smart Turn's verdict on the pause that closed the stretch (0..1). */ done?: number }
   | { type: 'audio_start'; id: string; seq: number; sampleRate: number }
   | { type: 'audio_end'; id: string; seq: number; samples: number }
+  /** Haru: the conversation is on (its first frame came) — `prompt_ms` = reading its card and voice clip. */
+  | { type: 'haru_ready'; prompt_ms?: number; device?: string }
+  /** Haru: its words as it says them (`at` = the frame, 133 ms each). */
+  | { type: 'haru_text'; text: string; at: number }
+  /** Haru: it started / stopped talking (its voice in the frames it sends). */
+  | { type: 'haru_speaking'; speaking: boolean }
+  /** Haru: how long a frame takes on the GPU (under 133 ms keeps up) and how far behind it is. */
+  | { type: 'haru_stats'; step_ms: number; behind: number; dropped?: number }
   | { type: 'error'; message: string }

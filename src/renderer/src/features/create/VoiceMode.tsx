@@ -2,7 +2,8 @@
 // or leaving the chat) it becomes the floating capsule (`components/shell/voice-float.tsx`) and the call goes on. The
 // conversation itself is `lib/voice-chat` — this only shows it, sets it up the first time (the listening models) and
 // starts / ends it. The header has the voice (picker), how much the model thinks (the chat's effort), the call's
-// settings (how long it waits through pauses, the conversation style), the context ring and the audio devices.
+// settings (how long it waits through pauses, the conversation style), the context ring and the audio devices. In a Haru
+// call (`@shared/haru`) the model is Haru itself: no effort or context, and its own setup card (`HaruSetup`).
 import { useEffect, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useNavigate } from 'react-router'
@@ -11,6 +12,7 @@ import { ChevronDown, Hourglass, Mic, MicOff, X } from 'lucide-react'
 import type { Chat, ID, VoiceChatMode, VoicePatience } from '@shared/types'
 import type { ThinkingEffort } from '@shared/llm-params'
 import { PATIENCE_LABEL, type VoiceChatStatus } from '@shared/voice-chat'
+import type { HaruStatus } from '@shared/haru'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
@@ -24,6 +26,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { Popover } from '@/components/ui/overlay'
 import { Loader } from '@/components/ui/loader'
+import { ProgressBar } from '@/components/ui/misc'
 import { compactChat } from '@/lib/agent/compact'
 import { effortOf } from '@/lib/agent/context'
 import { areaLlm } from '@/lib/llm'
@@ -47,6 +50,17 @@ function useChatStatus(): [VoiceChatStatus | undefined, () => void] {
   return [status, refresh]
 }
 
+function useHaruStatus(on_: boolean): [HaruStatus | undefined, () => void] {
+  const [status, setStatus] = useState<HaruStatus>()
+  const refresh = (): void => void invoke('voice:haruStatus').then(setStatus, () => {})
+  useEffect(() => {
+    if (!on_) return
+    refresh()
+    return on('voice:haru', setStatus)
+  }, [on_])
+  return [status, refresh]
+}
+
 /**
  * The full view of a chat's voice mode. Mounted by the chat page while it's expanded (`useVoiceView`); collapsing it
  * or leaving the chat leaves the call running in the floating capsule.
@@ -58,7 +72,12 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const [installErr, setInstallErr] = useState<string>()
   const phase = useVoiceChat((s) => (s.chatId === chat.id ? s.phase : 'off'))
   const { muted, heard, said, voice, error, latency, working, tickMs, thinkingSince, lastTurn, mode } = useVoiceChat()
-  const ready = !!status?.ready
+  const style = useSettings((s) => (useOffline.getState().phoneVoice ? 'turns' : (s.settings?.voiceChat?.mode ?? 'turns')))
+  const haru = style === 'haru'
+  const [haruStatus, refreshHaru] = useHaruStatus(haru)
+  const [haruErr, setHaruErr] = useState<string>()
+  // Haru calls need voice chat's listening (the transcript) and Haru itself.
+  const ready = !!status?.ready && (!haru || !!haruStatus?.ready)
   // A harness agent with a model of its own keeps its own limits.
   const ownModel = engineFor(chat) !== 'stitch' && !usesChatModel(useAgent(chat.agent?.agentId ?? 'stitch'))
   const llm = ownModel ? undefined : (chat.llm ?? areaLlm('chat'))
@@ -108,6 +127,15 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
     }
     refresh()
   }
+  const installHaru = async (): Promise<void> => {
+    setHaruErr(undefined)
+    try {
+      await invoke('voice:haruInstall')
+    } catch (err) {
+      setHaruErr(errorText(err))
+    }
+    refreshHaru()
+  }
 
   const orbPhase: VoicePhase = ready ? phase : 'connecting'
   // Live words: theirs while they talk, the reply as it's heard (the latest lines — never a wall of text).
@@ -117,7 +145,9 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const statusLine = !status
     ? ''
     : !ready
-      ? 'Set up voice chat'
+      ? haru && status.ready
+        ? 'Set up Haru'
+        : 'Set up voice chat'
       : muted && phase !== 'error'
         ? 'Muted'
         : VOICE_LABEL[phase]
@@ -138,10 +168,10 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
         <AnimatePresence>{voice && <VoiceChatVoicePicker />}</AnimatePresence>
         <div className="flex items-center gap-1">
           {/* How much the model thinks before it answers (models that think). */}
-          {llm && ready && <EffortPill value={chat.effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} voice className="h-9" />}
-          <CallSettings disabled={!ready} />
-          {/* How full the conversation is, and the model's token limits (context length, longest reply). */}
-          <ContextRing usage={chat.usage} llm={llm} voice effort={chat.effort} harness={engineFor(chat) !== 'stitch'} onCompact={compactNow} className="size-9 rounded-xl" />
+          {llm && ready && !haru && <EffortPill value={chat.effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} voice className="h-9" />}
+          <CallSettings disabled={!status?.ready} />
+          {/* How full the conversation is, and the model's token limits (context length, longest reply). Haru keeps its own. */}
+          {!haru && <ContextRing usage={chat.usage} llm={llm} voice effort={chat.effort} harness={engineFor(chat) !== 'stitch'} onCompact={compactNow} className="size-9 rounded-xl" />}
           <AudioDeviceButton />
         </div>
       </div>
@@ -216,11 +246,27 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
                 </motion.p>
               ) : (
                 <motion.p key="hint" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="text-center text-[12.5px] text-fg-3">
-                  {phase === 'connecting' ? 'Warming up the voice…' : phase === 'speaking' || phase === 'thinking' ? 'It hears you while it talks — just cut in' : muted ? 'Unmute to talk' : mode === 'turns' ? 'Just start talking — it waits until you’re done' : 'Just start talking'}
+                  {phase === 'connecting'
+                    ? mode === 'haru'
+                      ? 'Haru is getting ready…'
+                      : 'Warming up the voice…'
+                    : mode === 'haru'
+                      ? muted
+                        ? 'Unmute to talk'
+                        : 'Just talk — Haru listens and talks at the same time'
+                      : phase === 'speaking' || phase === 'thinking'
+                        ? 'It hears you while it talks — just cut in'
+                        : muted
+                          ? 'Unmute to talk'
+                          : mode === 'turns'
+                            ? 'Just start talking — it waits until you’re done'
+                            : 'Just start talking'}
                 </motion.p>
               )}
             </AnimatePresence>
           </div>
+        ) : status?.ready && haru ? (
+          haruStatus && <HaruSetup status={haruStatus} error={haruErr} onInstall={() => void installHaru()} />
         ) : (
           status && <Setup status={status} error={installErr} onInstall={() => void install()} onVoices={() => navigate('/generate/voice')} />
         )}
@@ -232,6 +278,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
           )}
         </AnimatePresence>
         {voice?.note && ready && <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">{voice.note}</div>}
+        {mode === 'haru' && ready && phase !== 'error' && <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">Haru is a conversation model: it talks with you, but can’t do things in the app or look anything up.</div>}
         {/* Duplex asks the model every 0.6 s: a model that takes much longer makes the call slow to react. */}
         {mode === 'micro' && tickMs !== undefined && tickMs > 1500 && ready && phase !== 'error' && (
           <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">
@@ -282,11 +329,13 @@ function CallSettings({ disabled }: { disabled?: boolean }): React.JSX.Element {
       }
     >
       <div className="flex flex-col gap-3.5">
+        {mode !== 'haru' && (
         <div className="flex flex-col gap-1.5">
           <span className="label-caps">Wait for me</span>
           <Segmented<VoicePatience> size="sm" value={patience} onChange={(p) => void useVoiceChat.getState().setPatience(p)} items={PATIENCE_ITEMS} className="w-full [&>button]:flex-1 [&>button]:justify-center" />
           <span className="text-[11.5px] text-fg-3">{PATIENCE_LABEL[patience].hint}. It answers once it’s sure you’re done — talk over it any time to stop it.</span>
         </div>
+        )}
         <div className="flex flex-col gap-1.5">
           <span className="label-caps">Conversation</span>
           <Segmented<VoiceChatMode>
@@ -295,14 +344,17 @@ function CallSettings({ disabled }: { disabled?: boolean }): React.JSX.Element {
             onChange={(m) => void useVoiceChat.getState().setMode(m)}
             items={[
               { value: 'turns', label: 'Natural turns' },
-              { value: 'micro', label: 'Micro-turns' }
+              { value: 'micro', label: 'Micro-turns' },
+              { value: 'haru', label: 'Haru' }
             ]}
             className="w-full [&>button]:flex-1 [&>button]:justify-center"
           />
           <span className="text-[11.5px] text-fg-3">
             {mode === 'turns'
               ? 'It answers each turn in one reply, thinks first when its effort is on, and keeps the chat tidy: one message per turn.'
-              : 'Experimental: the model decides every moment whether to speak — it can say “mm-hm” and waits for your pause too, but it can’t think first.'}
+              : mode === 'micro'
+                ? 'Experimental: the model decides every moment whether to speak — it can say “mm-hm” and waits for your pause too, but it can’t think first.'
+                : 'Haru-4B hears you and talks at the same time, like a phone call, in the voice you pick. It’s only a conversation partner: no tools, no thinking, and not a source of facts.'}
           </span>
         </div>
         {mode === 'turns' && (
@@ -363,6 +415,45 @@ function Setup({ status, error, onInstall, onVoices }: { status: VoiceChatStatus
           <Button size="sm" variant="primary" className="mt-3" onClick={onInstall}>
             Download and set up · {gb(status.downloadBytes)}
           </Button>
+        </>
+      )}
+    </motion.div>
+  )
+}
+
+/** Haru's setup: its own Python, PyTorch and the 10.5 GB model — once, when the user asks. */
+function HaruSetup({ status, error, onInstall }: { status: HaruStatus; error?: string; onInstall: () => void }): React.JSX.Element {
+  const inst = status.installing
+  const pct = inst?.total ? (inst.received ?? 0) / inst.total : undefined
+  return (
+    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="glass hairline mt-6 w-full max-w-[440px] rounded-2xl p-4 text-[12.5px] text-fg-2">
+      {inst ? (
+        <div className="flex items-center gap-3">
+          <Loader className="size-8" />
+          <div className="min-w-0 flex-1">
+            <div className="font-medium text-fg">
+              {inst.label} <span className="text-fg-3">· step {inst.step} of {inst.steps}</span>
+            </div>
+            {inst.detail && <div className="mt-0.5 truncate text-[11.5px] text-fg-3">{inst.detail}</div>}
+            {pct !== undefined && <ProgressBar value={pct} className="mt-2" />}
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="text-fg">Talk with Haru — it listens and speaks at the same time.</p>
+          <p className="mt-1.5">
+            Haru-4B (higurashi-ai, Apache-2.0) is a full-duplex speech model: it hears you while it talks, answers in a few hundred milliseconds and speaks in the voice you pick. It runs on {status.gpu ? `the ${status.gpu.name}` : 'your GPU'} and needs about 12 GB of its memory during a call. It gets its own Python environment, and the model downloads once.
+          </p>
+          {!status.fits && status.why && <p className="mt-2 text-warning">{status.why}</p>}
+          {(error || status.error) && <p className="mt-2 text-danger">{error || status.error}</p>}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" disabled={!status.fits} onClick={onInstall}>
+              Download and set up · {gb(status.downloadBytes)}
+            </Button>
+            <Button size="sm" onClick={() => void useVoiceChat.getState().setMode('turns')}>
+              Use natural turns
+            </Button>
+          </div>
         </>
       )}
     </motion.div>

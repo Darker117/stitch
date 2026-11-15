@@ -23,6 +23,7 @@ import { engineDir, engineInstalled, engineUrl, ensureEngine, envProcessEnv, env
 import { KOKORO_VOICES, kokoroRequest } from './kokoro'
 import { LOCAL_SPEAKERS, qwenRequest, sizeFor } from './local'
 import { POCKET_VOICES, pocketRequest } from './pocket'
+import { setHaruRealtime } from './haru'
 
 const MB = 1024 * 1024
 const DOWNLOAD_BYTES = 680 * MB
@@ -351,19 +352,34 @@ async function start(voice?: CharacterVoice): Promise<VoiceChatSession> {
   // (engine removed, character's voice gone) falls back to the default voice.
   const saved = !voice ? getSettings().voiceChat?.voice : undefined
   const v = saved ? await resolvePick(saved).catch(() => resolveVoice(undefined)) : await resolveVoice(voice)
+  const { url } = await startServer(v.tts)
+  const { tts, ...info } = v
+  return { url, tts, voice: info }
+}
+
+/** The voice chat server running (the listening models and `tts`'s voice loading while the renderer connects). */
+async function startServer(tts: Record<string, unknown> | undefined): Promise<{ url: string }> {
   await ensureEngine()
   // Cloud voices' keys go to the voice server itself (every ElevenLabs account, so a voice picked mid-call works too).
   const secrets = Object.fromEntries(elevenConnectors().map((c) => [c.id, getSecret(c.id)!]))
-  // The server starts loading the listening models and this voice right away, while the renderer connects.
-  const res = await fetch(`${engineUrl()}/realtime/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tts: v.tts, secrets }), signal: AbortSignal.timeout(30_000) })
+  const res = await fetch(`${engineUrl()}/realtime/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(tts ? { tts } : {}), secrets }), signal: AbortSignal.timeout(30_000) })
   const body = (await res.json().catch(() => ({}))) as { port?: number; token?: string; error?: string }
   if (!res.ok || !body.port || !body.token) throw new Error(body.error ?? `The voice engine couldn't start voice chat (${res.status})`)
-  const { tts, ...info } = v
   upstream = { port: body.port, token: body.token }
-  return { url: `ws://127.0.0.1:${body.port}/?token=${encodeURIComponent(body.token)}`, tts, voice: info }
+  return { url: `ws://127.0.0.1:${body.port}/?token=${encodeURIComponent(body.token)}` }
+}
+
+/** What a Haru call lacks of voice chat (its listening writes the user's words into the chat), or null. */
+function haruMissing(): string | null {
+  const st = voiceChatStatus()
+  if (st.remote) return 'Voice chat needs the voice engine on this PC — its server is set to another machine (Connectors → Stitch Voice).'
+  if (!st.engine || !st.packages || !st.models) return 'Haru’s calls use voice chat’s listening (for the transcript) — set voice chat up first.'
+  return null
 }
 
 export function registerVoiceChat(): void {
+  // A Haru call's server: the listening half only (Haru speaks itself).
+  setHaruRealtime({ missing: haruMissing, start: () => startServer(undefined) })
   // Its packages stay when a voice engine is removed (the env is shared).
   setEnvExtras(() => {
     const m = readMarker()

@@ -396,14 +396,16 @@ const setVoiceChatVoice: AppTool = {
     name: 'set_voice_chat_voice',
     group: 'voices',
     description:
-      'Voice chat’s voice and how it talks (like the voice chip and the settings in the voice chat window). voice: a local engine preset ("Heart", "kokoro:af_heart", "pocket:alba", "qwen3:Ryan"), one of the user’s ElevenLabs voices (by name), one of the user’s characters (their own voice), "default" for the default voice, or "list" to see the choices. eleven_model: the ElevenLabs model its ElevenLabs voices speak with (eleven_v4_turbo = real time with audio tags, the default; eleven_flash_v2_5 = fastest, no tags; eleven_v4 / eleven_v3 = slower to start). patience: how long it waits through the user’s pauses before answering (quick | normal | patient). mode: turns (natural turns, the default) | micro (experimental micro-turns; a call in progress starts over). A call in progress switches the voice from its next sentence on (the old voice’s model is unloaded, the new one loads when the user next talks); everything is remembered for later calls.',
+      'Voice chat’s voice and how it talks (like the voice chip and the settings in the voice chat window). voice: a local engine preset ("Heart", "kokoro:af_heart", "pocket:alba", "qwen3:Ryan"), one of the user’s ElevenLabs voices (by name), one of the user’s characters (their own voice), "default" for the default voice, or "list" to see the choices. eleven_model: the ElevenLabs model its ElevenLabs voices speak with (eleven_v4_turbo = real time with audio tags, the default; eleven_flash_v2_5 = fastest, no tags; eleven_v4 / eleven_v3 = slower to start). patience: how long it waits through the user’s pauses before answering (quick | normal | patient). mode: turns (natural turns, the default) | micro (experimental micro-turns) | haru (Haru-4B, a full-duplex speech-to-speech model that hears and talks at the same time in the picked voice — a conversation partner only: no tools, no agent, not a source of facts; needs ~12 GB of one GPU); a call in progress starts over in the new style. haru: status | install (its own Python + PyTorch + the 10.5 GB model — only with the user’s yes: confirm: true) | remove (its environment and model — confirm: true). A call in progress switches the voice from its next sentence on (the old voice’s model is unloaded, the new one loads when the user next talks; a Haru call starts over with the new voice); everything is remembered for later calls.',
     parameters: {
       type: 'object',
       properties: {
         voice: { type: 'string', description: 'Voice name / "<engine>:<id>" / character name / "default" / "list".' },
         eleven_model: { type: 'string', description: 'ElevenLabs model id (eleven_v4_turbo, eleven_flash_v2_5, eleven_v4, eleven_v3…).' },
         patience: { type: 'string', enum: ['quick', 'normal', 'patient'] },
-        mode: { type: 'string', enum: ['turns', 'micro'] },
+        mode: { type: 'string', enum: ['turns', 'micro', 'haru'] },
+        haru: { type: 'string', enum: ['status', 'install', 'remove'], description: 'Haru-4B’s setup: what it needs, or install / remove it (confirm: true).' },
+        confirm: { type: 'boolean', description: 'The user said yes (installing or removing Haru).' },
         reactions: { type: 'boolean', description: 'Natural turns: react while the user talks — "mm-hm", a laugh, a real cut-in now and then (default on).' }
       }
     }
@@ -423,8 +425,32 @@ const setVoiceChatVoice: AppTool = {
       await vc.setElevenModel(str(args.eleven_model))
       changed.eleven_model = args.eleven_model
     }
-    if (args.mode && ['turns', 'micro'].includes(str(args.mode))) {
-      await vc.setMode(str(args.mode) as 'turns' | 'micro')
+    const haru = str(args.haru)
+    if (haru === 'status' || haru === 'install' || haru === 'remove') {
+      const st = await invoke('voice:haruStatus')
+      const view = (s: typeof st): Record<string, unknown> => ({
+        installed: s.installed,
+        model: s.model,
+        ready: s.ready,
+        state: s.state,
+        gpu: s.gpu ? `${s.gpu.name} (GPU ${s.gpu.index})` : undefined,
+        ...(s.fits ? {} : { cannot: s.why }),
+        ...(s.ready ? {} : { toDownload: `${(s.downloadBytes / 1024 ** 3).toFixed(1)} GB` }),
+        ...(s.installing ? { installing: `${s.installing.label}${s.installing.detail ? ` · ${s.installing.detail}` : ''}` } : {}),
+        ...(s.error ? { error: s.error } : {})
+      })
+      if (haru === 'status') return ok({ haru: view(st) })
+      // A 13 GB download or deleting it: always the user's own yes, whatever the approval mode.
+      if (args.confirm !== true)
+        return askYes(haru === 'install' ? 'Installing Haru' : 'Removing Haru', haru === 'install' ? `downloads about ${(st.downloadBytes / 1024 ** 3).toFixed(1)} GB (its own Python, PyTorch and the 10.5 GB model) and uses ~12 GB of the GPU during calls` : 'deletes its Python environment and the 10.5 GB model (they download again to use it)')
+      if (haru === 'remove') return ok({ haru: view(await invoke('voice:haruRemove')) })
+      if (st.ready) return ok({ haru: view(st), note: 'Already installed.' })
+      if (!st.fits) return fail(st.why ?? 'This PC has no GPU big enough for Haru.')
+      void invoke('voice:haruInstall').catch(() => undefined)
+      return ok({ haru: view(await invoke('voice:haruStatus')), note: 'Installing in the background — the voice chat window shows its progress. Ask with haru: "status" later.' })
+    }
+    if (args.mode && ['turns', 'micro', 'haru'].includes(str(args.mode))) {
+      await vc.setMode(str(args.mode) as 'turns' | 'micro' | 'haru')
       changed.mode = args.mode
     }
     if (typeof args.reactions === 'boolean') {

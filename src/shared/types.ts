@@ -796,7 +796,8 @@ export interface VoiceChatPick {
 export type VoicePatience = 'quick' | 'normal' | 'patient'
 
 /** Voice chat's conversation style: natural turns (the default) or the experimental duplex micro-turn loop. */
-export type VoiceChatMode = 'turns' | 'micro'
+/** Natural turns (the default), micro-turns (experimental) or Haru-4B speaking for itself (`@shared/haru`). */
+export type VoiceChatMode = 'turns' | 'micro' | 'haru'
 
 export interface CharacterVoice {
   connectorId?: ID
@@ -1605,7 +1606,7 @@ export interface ChatMessage {
    * Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking; `request`:
    * the voice handed these words to the agent (duplex agent mode).
    */
-  voice?: { interrupted?: boolean; request?: boolean; /** It cut in while they were talking ("Wait — what?"). */ interjected?: boolean }
+  voice?: { interrupted?: boolean; request?: boolean; /** It cut in while they were talking ("Wait — what?"). */ interjected?: boolean; /** Said by Haru-4B in a Haru call (`@shared/haru`), not by the chat's model. */ haru?: boolean }
   /** A note from Stitch itself, not the user (subagents finished…): shown as a small card; the model reads it as context. */
   note?: true
   /** Said (or done) on its own, with nobody asking — its mind chose to act on a moment of quiet (`@shared/mind/silence`). */

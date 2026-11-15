@@ -25,6 +25,13 @@ last committed one are decoded every tick and a word is committed once two decod
 speaker pauses), so each word goes out once. Nothing here decides when anyone's turn is over or stops the reply:
 the model's own `<listen>` does (the renderer cancels the reply then).
 
+Haru mode (`"mode":"haru"` + `"haru": {port, token, card, language, reference}` from Stitch's `voice:haruStart`): Haru-4B, a
+full-duplex speech-to-speech model, talks for itself. The microphone goes through to Stitch's Haru worker
+(haru_worker.py, in Haru's own Python environment) as it comes; every 133 ms frame of its voice comes back as an audio
+slice of the reply "haru" and its words as `haru_text`. No voice of the engine's is loaded and nothing is said with
+`say`. Listening goes on as in natural turns, so the user's words still arrive as `turn` events for the transcript (Haru's
+own words count as the reply for the echo check, so it leaking into the microphone isn't taken for theirs).
+
   client → server
     binary                                   PCM16 LE mono 16 kHz microphone audio (echo-cancelled by the client)
     {"type":"start", "tts":{…}, "turn":{…}, "mode"?: "duplex", "tick"?: 0.6, "frames"?: 2}  voice (a /tts request
@@ -62,6 +69,10 @@ the model's own `<listen>` does (the renderer cancels the reply then).
                                              failed) unless its reply was canceled. The id in every audio slice lets the
                                              client drop slices of a reply it already stopped (a client that didn't ask
                                              for frames 2 — an older phone app — gets [u8 1][u32 LE seq][PCM16 LE…])
+    {"type":"haru_ready", "prompt_ms", "device"}  Haru: its first frame came, the conversation is on
+    {"type":"haru_text", "text", "at"}       Haru: its words as it says them (`at` = the frame)
+    {"type":"haru_speaking", "speaking"}     Haru: its voice started / went quiet
+    {"type":"haru_stats", "step_ms", "behind", "dropped"?}  Haru: a frame's time on the GPU (under 133 ms keeps up)
     {"type":"error", "message"}
 """
 
@@ -462,6 +473,8 @@ class Conversation:
         self.d_flush = False  # the speaker paused: send everything now
         self.d_last_tick = 0.0
         self.d_ticker: Optional["asyncio.Task[None]"] = None
+        # Haru mode: the link to Stitch's Haru worker.
+        self.haru: Optional["HaruLink"] = None
 
     # ── output ──
     async def send(self, msg: Dict[str, Any]) -> None:
@@ -502,8 +515,14 @@ class Conversation:
                 self.tts = dict(m["tts"])
             # A client that reads audio slices with their reply's id says so (an older phone app reads kind 1 only).
             self.frame_kind = 2 if m.get("frames") == 2 else 1
-            self.warm()
             self.tune(m.get("turn") or {})
+            if m.get("mode") == "haru" and isinstance(m.get("haru"), dict):
+                # Haru speaks for itself: no voice of the engine's to load.
+                if self.haru is None:
+                    self.haru = HaruLink(self, m["haru"])
+                    asyncio.create_task(self.haru.open())
+                return
+            self.warm()
             if m.get("mode") == "duplex":
                 self.duplex = True
                 self.tick_s = min(2.0, max(0.2, float(m.get("tick") or TICK_S)))
@@ -582,6 +601,8 @@ class Conversation:
         self.rt.tts_pool.submit(run)
 
     def on_audio(self, b: bytes) -> None:
+        if self.haru is not None:
+            self.haru.feed(b)
         np = self.np
         x = np.frombuffer(b[: len(b) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
         self.pending = np.concatenate([self.pending, x]) if self.pending.size else x
@@ -655,7 +676,7 @@ class Conversation:
         # this is the same turn carrying on, and the reply that started goes.
         early_reply = self.playing and now - self.play_started < GRACE_S and now - self.last_turn_at < GRACE_TURN_S
         self.continues = bool(self.last_turn_text) and (now - self.last_turn_at < self.merge_s or early_reply)
-        if self.voice_cold:
+        if self.voice_cold and self.haru is None:
             self.warm()
         # Talking over the reply (or right after cutting it off): people cut in with bursts — "Wait, stop… make it
         # funnier." Answering quickly once the reply has finished is an ordinary turn (it waited 3.5× longer before).
@@ -1161,6 +1182,145 @@ class Conversation:
             eng.last_used[f"pocket-{lang}"] = time.time()
 
 
+# ─── Haru ────────────────────────────────────────────────────────────────────
+
+
+class HaruLink:
+    """One Haru-4B call: the microphone through to Stitch's Haru worker, its frames back to the client (see the
+    module docstring). Messages with the worker: [u8 kind][u32 LE length][payload] — 1 JSON, 2 audio (PCM16 16 kHz in,
+    frames out: [u32 index][u16 n][n bytes of text][PCM16 3200 samples at 24 kHz])."""
+
+    RID = "haru"
+    # A frame louder than this (RMS) is its voice; this many quiet frames in a row (~0.7 s) and it has stopped.
+    VOICE_RMS = 0.006
+    QUIET_FRAMES = 5
+    # One Haru frame of 16 kHz PCM16 (133 ms = 2133.3 samples).
+    FRAME_BYTES = 2134 * 2
+
+    def __init__(self, conv: "Conversation", cfg: Dict[str, Any]) -> None:
+        self.conv = conv
+        self.cfg = cfg
+        self.writer: Optional[asyncio.StreamWriter] = None
+        self.ready = False
+        self.closed = False
+        self.speaking = False
+        self.quiet = 0
+        self.phrase = ""
+        self.pending = b""
+
+    def _write(self, kind: int, payload: bytes) -> None:
+        if self.writer is not None and not self.writer.is_closing():
+            self.writer.write(struct.pack("<BI", kind, len(payload)) + payload)
+
+    async def open(self) -> None:
+        conv = self.conv
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", int(self.cfg.get("port") or 0))
+        except Exception as err:
+            await conv.send({"type": "error", "message": f"Couldn't reach Haru: {err}"})
+            return
+        self.writer = writer
+        hello = {
+            "type": "hello",
+            "token": str(self.cfg.get("token") or ""),
+            "card": self.cfg.get("card"),
+            "language": str(self.cfg.get("language") or "en"),
+            "reference": self.cfg.get("reference"),
+            "guidance": self.cfg.get("guidance"),
+            "temperature": self.cfg.get("temperature"),
+        }
+        self._write(1, json.dumps(hello).encode("utf-8"))
+        await writer.drain()
+        tag = self.RID.encode("utf-8")
+        header = struct.pack("<BIB", 2, 0, len(tag)) + tag if conv.frame_kind == 2 else struct.pack("<BI", 1, 0)
+        np = conv.np
+        try:
+            while not self.closed and not conv.closed:
+                head = await reader.readexactly(5)
+                kind, n = struct.unpack("<BI", head)
+                payload = await reader.readexactly(n)
+                if kind == 1:
+                    msg = json.loads(payload.decode("utf-8"))
+                    t = msg.get("type")
+                    if t == "ready":
+                        self.ready = True
+                        await conv.send({"type": "audio_start", "id": self.RID, "seq": 0, "sampleRate": 24000})
+                        await conv.send({"type": "haru_ready", "prompt_ms": msg.get("prompt_ms"), "device": msg.get("device")})
+                    elif t == "stats":
+                        await conv.send({"type": "haru_stats", "step_ms": msg.get("step_ms"), "behind": msg.get("behind", 0), "dropped": msg.get("dropped", 0)})
+                    elif t == "error":
+                        await conv.send({"type": "error", "message": str(msg.get("message") or "Haru stopped")})
+                    continue
+                if kind != 2 or n < 6:
+                    continue
+                index, tn = struct.unpack_from("<IH", payload, 0)
+                text = payload[6 : 6 + tn].decode("utf-8", "replace")
+                pcm = payload[6 + tn :]
+                await conv.send_bytes(header + pcm)
+                x = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+                loud = bool(x.size) and float(np.sqrt(np.mean(x * x))) > self.VOICE_RMS
+                self.voice(loud or bool(text.strip()))
+                if text:
+                    self.phrase += text
+                    if len(self.phrase) > 80 or re.search(r"[.!?…]\s*$", self.phrase):
+                        self.said()
+                    await conv.send({"type": "haru_text", "text": text, "at": index})
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        except Exception as err:
+            traceback.print_exception(err)
+        finally:
+            was = self.closed
+            self.close()
+            if not conv.closed and not was:
+                await conv.send({"type": "error", "message": "Haru stopped — the conversation can't go on."})
+
+    def voice(self, on: bool) -> None:
+        """Its voice in this frame: the listening half treats it like a reply playing (echo guard, `over_reply`)."""
+        conv = self.conv
+        if on:
+            self.quiet = 0
+            if not self.speaking:
+                self.speaking = True
+                conv.playing = True
+                conv.play_started = time.time()
+                conv.send_soon({"type": "haru_speaking", "speaking": True})
+            return
+        self.quiet += 1
+        if self.speaking and self.quiet >= self.QUIET_FRAMES:
+            self.speaking = False
+            conv.playing = False
+            conv.play_ended = time.time()
+            self.said()
+            conv.send_soon({"type": "haru_speaking", "speaking": False})
+
+    def said(self) -> None:
+        if self.phrase.strip():
+            self.conv.spoken.append((time.time(), self.phrase.strip()))
+        self.phrase = ""
+
+    def feed(self, b: bytes) -> None:
+        """The microphone in Haru's frame-sized pieces: it needs whole 133 ms frames anyway, and a worker woken 50 times a
+        second (20 ms chunks) loses its model's step time to Python's GIL (measured: 77 ms a frame alone, ~135 ms woken)."""
+        if not self.ready or self.closed:
+            return
+        self.pending += b
+        if len(self.pending) >= self.FRAME_BYTES:
+            self._write(2, self.pending)
+            self.pending = b""
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self._write(1, b'{"type":"bye"}')
+            if self.writer is not None:
+                self.writer.close()
+        except Exception:
+            pass
+
+
 # ─── Server ──────────────────────────────────────────────────────────────────
 
 
@@ -1289,6 +1449,8 @@ class Realtime:
             pass
         finally:
             conv.closed = True
+            if conv.haru is not None:
+                conv.haru.close()
             speaker.cancel()
             self.conversations -= 1
             log("Conversation ended")

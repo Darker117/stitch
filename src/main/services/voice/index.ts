@@ -43,6 +43,7 @@ import { LOCAL_SPEAKERS, designVoice, localProvider } from './local'
 import { openaiProvider } from './openai'
 import { POCKET_VOICES, pocketProvider } from './pocket'
 import { registerVoiceChat } from './realtime'
+import { registerHaru, stopHaru } from './haru'
 import { voicestudioProvider } from './voicestudio'
 import { installVoiceStudioNow, removeVoiceStudio, voiceStudioEngine } from '../voicestudio'
 
@@ -290,6 +291,7 @@ async function speak(req: SpeakRequest): Promise<Asset> {
 export function registerVoice(): void {
   seedEngineConnectors()
   registerVoiceChat()
+  registerHaru()
   setEnginesProvider(listEngines)
   initEngine()
 
@@ -369,5 +371,6 @@ export function registerVoice(): void {
 }
 
 export function shutdownVoice(): void {
+  stopHaru()
   shutdownEngine()
 }

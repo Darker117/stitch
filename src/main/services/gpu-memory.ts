@@ -24,6 +24,7 @@ import { lmStudioUnloadModel } from './llm/lmstudio'
 import { ollamaUnloadModel } from './llm/ollama'
 import { strataHolding, strataStatus, unloadStrataNow } from './strata'
 import { STRATA_CONNECTOR } from '@shared/strata'
+import { haruHolding, stopHaru } from './voice/haru'
 
 const run = promisify(execFile)
 const short = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
@@ -147,6 +148,13 @@ async function strataHolder(): Promise<GpuHolder | null> {
   }
 }
 
+/** Haru (voice chat's speech-to-speech model) while its worker holds the model: ~11 GB on one card. */
+function haruHolder(): GpuHolder | null {
+  const h = haruHolding()
+  if (!h) return null
+  return { id: 'haru', kind: 'haru', label: 'Haru (voice chat)', detail: [h.busy ? 'in a call' : 'ready for a call', h.gpu !== undefined ? `GPU ${h.gpu}` : ''].filter(Boolean).join(' · '), bytes: 11 * 1024 ** 3, busy: h.busy }
+}
+
 /** Dedicated GPU memory per process, from Windows' GPU counters (WMI class names aren't localized). */
 // Other programs' VRAM comes from a PowerShell WMI query (slow, a process each time): shared by callers at once and
 // reused for 20 s, so a panel left open, app_state and the subagent planner don't each start one.
@@ -197,7 +205,7 @@ export async function gpuMemory(): Promise<GpuMemory> {
     if (!l.online) continue
     for (const g of l.hw?.gpus ?? []) gpus.push({ key: `${l.id}:${g.index}`, label: short(g.name), pc: l.rec.name, used: g.memUsed, total: g.memTotal })
   }
-  const holders = [strata, llamaHolder(), voice, ...nodeVoice(), ...comfy, ...lms, ...oll].filter((h): h is GpuHolder => !!h)
+  const holders = [strata, llamaHolder(), voice, haruHolder(), ...nodeVoice(), ...comfy, ...lms, ...oll].filter((h): h is GpuHolder => !!h)
   return { gpus, holders, others }
 }
 
@@ -287,6 +295,10 @@ export async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: stri
       await unloadStrataNow()
       return { ok: true, note: 'It loads again on its next request (that takes a minute or so).' }
     }
+    case 'haru':
+      if (h.busy) return { ok: false, error: 'it’s in a call — end the call first' }
+      stopHaru()
+      return { ok: true, note: 'It loads again for the next Haru call.' }
     case 'llama':
       // Never under a reply: it would be cut off mid-sentence.
       if (modelUses({ kind: 'llamacpp' })) return { ok: false, error: 'it’s answering right now — free it when the reply is done' }

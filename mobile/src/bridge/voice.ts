@@ -5,10 +5,13 @@ import { useLink } from './connection'
 import { merge } from './router'
 
 export function installVoiceRelay(): void {
-  merge('voice:chatStart', (res) => {
+  const relay = (res: unknown): Record<string, unknown> => {
     const { endpoint, pairing } = useLink.getState()
     if (!endpoint || !pairing) throw new Error('Voice chat needs your PC — it isn’t connected right now.')
     const url = `${endpoint.replace(/^http/, 'ws').replace(/\/+$/, '')}/api/voice`
     return { ...(res as Record<string, unknown>), url, hello: { t: 'auth', token: pairing.token } }
-  })
+  }
+  merge('voice:chatStart', relay)
+  // A Haru call (`@shared/haru`) runs on the PC's GPU and talks through the same relay.
+  merge('voice:haruStart', relay)
 }

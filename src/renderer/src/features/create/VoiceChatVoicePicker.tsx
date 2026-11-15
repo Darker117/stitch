@@ -19,7 +19,7 @@ import { Avatar } from '@/components/ui/misc'
 import { Loader } from '@/components/ui/loader'
 import { useAssetIdNsfw } from '@/components/nsfw'
 
-const ENGINE_NAME = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS', elevenlabs: 'ElevenLabs', phone: 'This phone' } as const
+const ENGINE_NAME = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS', elevenlabs: 'ElevenLabs', phone: 'This phone', haru: 'Haru' } as const
 const GROUPS: { id: VoiceChatVoiceOption['group']; label: string }[] = [
   { id: 'yours', label: 'Your characters' },
   { id: 'phone', label: 'This phone · no PC needed' },

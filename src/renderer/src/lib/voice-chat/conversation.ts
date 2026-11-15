@@ -1,9 +1,12 @@
-// Voice chat — the call: the voice server's socket, the microphone, the player, the chat's copy. Two conversation
+// Voice chat — the call: the voice server's socket, the microphone, the player, the chat's copy. Three conversation
 // styles run on it (`settings.voiceChat.mode`):
 //
 // Natural turns (the default, `turns.ts`): the user's turn ends when they're done (Smart Turn after a pause, as patient
 // as the "Wait for me" setting says), the chat's agent answers it in one reply — thinking first when the chat's effort
 // says so — and the user can cut in at any time. One message per turn in the chat.
+//
+// Haru (`haru.ts`): Haru-4B, a full-duplex speech-to-speech model, listens and talks for itself — no turns, no agent;
+// the call only writes the conversation into the chat.
 //
 // Micro-turns (experimental, below): the model speaks and listens at the same time (`@shared/duplex`). There are no
 // turns. Every 0.6 s the voice server (`voice:chatStart` → realtime.py duplex mode) sends what the microphone heard in
@@ -43,6 +46,7 @@ import { audioInput, audioOutput, onAudioInput, onAudioOutput } from '@/lib/audi
 import { openMic, openPlayer, readAudioFrame, type MicHandle, type PlayerHandle } from './audio'
 import { speakable } from './clauses'
 import { turnBrain, type TurnBrain } from './turns'
+import { haruBrain } from './haru'
 import { setCallingChat } from '@/lib/mind-presence'
 import type { SilenceAct } from '@shared/mind/silence'
 
@@ -994,7 +998,8 @@ function onEvent(ev: VoiceChatEvent): void {
     case 'ready':
       debug('ready')
       listening = true
-      set({ phase: 'listening', error: undefined })
+      // Haru: listening once its first frame comes (`haru_ready`).
+      set({ phase: get().mode === 'haru' ? 'connecting' : 'listening', error: undefined })
       break
     case 'tick':
       serverTicks = true
@@ -1062,7 +1067,13 @@ function onAudio(data: ArrayBuffer): void {
 }
 
 function sendMic(pcm: ArrayBuffer): void {
-  if (listening && ws?.readyState === WebSocket.OPEN && !get().muted) ws.send(pcm)
+  if (!listening || ws?.readyState !== WebSocket.OPEN) return
+  // Haru steps one frame per frame of microphone: muted, it gets silence (it would stop talking otherwise).
+  if (get().muted) {
+    if (get().mode === 'haru') ws.send(new ArrayBuffer(pcm.byteLength))
+    return
+  }
+  ws.send(pcm)
 }
 
 async function switchMic(deviceId: string): Promise<void> {
@@ -1221,7 +1232,7 @@ export const useVoiceChat = create<State>(() => ({
     }
     if (stale()) return
     try {
-      const session = await invoke('voice:chatStart', opts.voice)
+      const session = style === 'haru' ? await invoke('voice:haruStart') : await invoke('voice:chatStart', opts.voice)
       if (stale()) return
       set({ voice: session.voice })
       pushed = 0
@@ -1245,6 +1256,7 @@ export const useVoiceChat = create<State>(() => ({
           if (session.hello) sock.send(JSON.stringify(session.hello))
           // (frames 2: audio slices carry their reply's id — `readAudioFrame`.)
           if (style === 'micro') sock.send(JSON.stringify({ type: 'start', mode: 'duplex', tick: TICK, tts: session.tts, frames: 2 }))
+          else if (style === 'haru') sock.send(JSON.stringify({ type: 'start', mode: 'haru', haru: session.haru, turn: VOICE_PATIENCE[voicePatience()], frames: 2 }))
           else sock.send(JSON.stringify({ type: 'start', tts: session.tts, turn: VOICE_PATIENCE[voicePatience()], frames: 2 }))
           resolve()
         }
@@ -1268,6 +1280,7 @@ export const useVoiceChat = create<State>(() => ({
       // Stitch's mind lives the quiet of this call (`lib/mind-presence`).
       setCallingChat(chatId)
       if (style === 'turns') brain = turnBrain(callCtx)
+      else if (style === 'haru') brain = haruBrain(callCtx)
       // Micro-turns: phrases go out as the voice is about to run dry, and the caption follows playback.
       else
         pumpTimer = setInterval(() => {
@@ -1325,6 +1338,13 @@ export const useVoiceChat = create<State>(() => ({
   },
   async setVoice(pick) {
     const next = await invoke('voice:chatVoice', pick)
+    // Haru reads its voice from a clip at the start of a call: a new voice is a new call (same chat).
+    if (get().mode === 'haru' && get().chatId && get().phase !== 'off') {
+      const chatId = get().chatId!
+      get().stop()
+      await get().start(chatId, { llm: llmChoice })
+      return
+    }
     // The old voice's model is let go now; the new one loads when they next start talking (ready for the reply).
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice', tts: next.tts, lazy: true }))
     if (get().phase !== 'off') set({ voice: next.voice })
@@ -1342,6 +1362,11 @@ export const useVoiceChat = create<State>(() => ({
   async setMode(m) {
     await useSettings.getState().update({ voiceChat: { mode: m } })
     const { chatId, phase } = get()
+    // Haru not set up yet: the call stops and the window shows its setup (it starts once Haru is ready).
+    if (m === 'haru' && chatId && phase !== 'off' && !(await invoke('voice:haruStatus').catch(() => null))?.ready) {
+      get().stop()
+      return
+    }
     // The call starts over in the new style (same chat, same voice).
     if (chatId && phase !== 'off' && get().mode !== m) {
       get().stop()
@@ -1363,7 +1388,7 @@ if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof wi
     if (harness) offLive = on('agents:live', onLive)
     const style = voiceMode()
     brain?.close()
-    brain = style === 'turns' ? turnBrain(callCtx) : null
+    brain = style === 'turns' ? turnBrain(callCtx) : style === 'haru' ? haruBrain(callCtx) : null
     if (style === 'micro') {
       system = chat ? await callSystem(chat) : ''
       loadContext = chat ? await callContext(chat) : null

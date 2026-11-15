@@ -41,6 +41,8 @@ const realGpu = Number(arg('--gpu') ?? 1)
 // A real text model for the steps that want one (info-real): an OpenAI-compatible server and the model's id there.
 const realLlm = arg('--real-llm') ?? ''
 const realLlmModel = arg('--real-llm-model') ?? ''
+// --haru <dir>: Haru's real folder (an install there, the model loaded on the GPU — only with the user's OK)
+const haruDir = arg('--haru') ? resolve(arg('--haru')) : ''
 if (shots) mkdirSync(shots, { recursive: true })
 const work = mkdtempSync(join(tmpdir(), 'stitch-e2e-'))
 const profile = join(work, 'profile')
@@ -242,6 +244,19 @@ async function main() {
     })
   )
 
+  // --only haru: voice chat's listening "installed" in the throwaway profile (marker files only — nothing runs), so the
+  // voice chat window shows Haru's own setup card. Haru itself lives in the run's folder (STITCH_HARU_DIR), never ~/.stitch.
+  const fakeVoice = !!only?.has('haru')
+  if (fakeVoice) {
+    const ve = join(profile, 'voice-engine')
+    for (const f of ['venv/Scripts/python.exe', 'realtime-models/parakeet/config.json', 'realtime-models/parakeet/vocab.txt', 'realtime-models/parakeet/nemo128.onnx', 'realtime-models/parakeet/decoder_joint-model.int8.onnx', 'realtime-models/parakeet/encoder-model.int8.onnx', 'realtime-models/smart-turn/smart-turn-v3.2-cpu.onnx', 'realtime-models/silero/onnx/model.onnx']) {
+      mkdirSync(dirname(join(ve, f)), { recursive: true })
+      writeFileSync(join(ve, f), '')
+    }
+    writeFileSync(join(ve, 'install.json'), JSON.stringify({ installedAt: now, torch: '0', engines: { kokoro: { version: '0', installedAt: now, packages: [] } } }))
+    writeFileSync(join(ve, 'voice-chat.json'), JSON.stringify({ packages: [], bytes: 0, versions: {}, installedAt: now }))
+  }
+
   if (!has('--skip-build') || !existsSync(join(BUILD, 'main', 'index.js'))) {
     log('building a development snapshot…')
     const b = spawnSync(process.execPath, [join(root, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js'), 'build', '--mode', 'development', '--outDir', BUILD], { cwd: root, env: { ...process.env, NODE_ENV: 'development' }, encoding: 'utf8', timeout: 600_000 })
@@ -254,7 +269,7 @@ async function main() {
   // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
   // The ChatGPT plan connector talks to a stand-in Codex, never the user's own or their account.
   writeFileSync(join(work, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${join(root, 'scripts', 'mock-codex.mjs')}" %*\r\n`)
-  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
+  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_HARU_DIR: slash(haruDir || join(work, 'haru')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
   delete env.ELECTRON_RUN_AS_NODE
   // --no-git: a PC without Git (ComfyUI Manager failed to load there, and Stitch's ComfyUI setup with it)
   if (has('--no-git')) {
@@ -1282,6 +1297,90 @@ async function main() {
     }
   }
 
+  if (want('haru')) {
+    console.log('\nHaru (speech-to-speech voice chat)')
+    try {
+      const st = await run(`return await window.stitch.invoke('voice:haruStatus')`)
+      if (!haruDir) check('Haru starts out not installed, in its own folder', !!st && !st.installed && !st.model && st.downloadBytes > 13e9, JSON.stringify(st))
+      if (!st?.ready) {
+        const start = await run(`try { await window.stitch.invoke('voice:haruStart'); return 'started' } catch (e) { return String(e?.message ?? e) }`)
+        check('a Haru call checks what it needs before loading anything', start !== 'started' && /set voice chat up|isn.t installed/i.test(start), start)
+      }
+      if (haruDir) {
+        // The real thing: the installer over what's there (quick when its Python and model are in place), then the
+        // model onto the GPU for a call (the call itself can't start here: voice chat's engine is a stand-in), Free
+        // GPU memory listing it, and letting it go.
+        const t = Date.now()
+        const inst = await run(`try { return await window.stitch.invoke('voice:haruInstall') } catch (e) { return { error: String(e?.message ?? e) } }`, 60 * 60_000)
+        check(`Haru set up by the installer (${Math.round((Date.now() - t) / 1000)} s)`, !!inst?.installed && !!inst?.model && !!inst?.ready, JSON.stringify(inst))
+        const t2 = Date.now()
+        const go = await run(`try { await window.stitch.invoke('voice:haruStart'); return 'started' } catch (e) { return String(e?.message ?? e) }`, 10 * 60_000)
+        const loaded = await run(`return await window.stitch.invoke('voice:haruStatus')`)
+        check(`Haru loaded on the ${loaded?.gpu?.name ?? 'GPU'} for a call (${Math.round((Date.now() - t2) / 1000)} s)`, loaded?.state === 'ready', `${go} · ${JSON.stringify(loaded)}`)
+        const mem = await run(`return (await window.stitch.invoke('gpu:memory')).holders.map((h) => h.id + ' ' + (h.detail ?? ''))`, 60_000)
+        check('Free GPU memory lists Haru', mem.some((h) => h.startsWith('haru')), JSON.stringify(mem))
+        const freed = await run(`return await window.stitch.invoke('gpu:free', ['haru'])`, 60_000)
+        const off = await until(`const s = await window.stitch.invoke('voice:haruStatus'); return s.state === 'off' ? s.state : false`, 'Haru letting go', 20_000).catch(() => false)
+        check('freeing it lets the GPU go', !!off && !!freed?.results?.[0]?.ok, JSON.stringify(freed))
+      }
+      const ask = await run(`return JSON.parse((await window.__agentTools.run('set_voice_chat_voice', { haru: 'install' }, {})).text)`)
+      check('installing Haru through an agent needs the user’s yes', ask?.needsConfirmation === true, JSON.stringify(ask))
+      const status = await run(`return JSON.parse((await window.__agentTools.run('set_voice_chat_voice', { haru: 'status' }, {})).text)`)
+      check('the tool says what Haru needs', status?.ok && (haruDir ? status.haru?.installed === true : status.haru?.installed === false && /GB/.test(status.haru?.toDownload ?? '')), JSON.stringify(status))
+      // The call writing the conversation, from the events realtime.py sends in Haru mode.
+      await run(`await window.stitch.invoke('settings:update', { voiceChat: { mode: 'haru' } }); return true`)
+      await until(`return window.__voiceChat ? true : false`, 'voice chat', 20_000)
+      const chat = await run(`const id = 'haru' + Date.now().toString(36); const now = Date.now(); await window.__stores.db.put('chats', { id, title: 'Voice chat', createdAt: now, updatedAt: now, askBeforeGenerating: false, messages: [] }); return id`)
+      await until(`return window.__voiceChat.getState ? true : false`, 'the call store', 10_000)
+      await run(`await window.__voiceChatAttach(${JSON.stringify(chat)}); return true`)
+      const ev = (e) => run(`window.__voiceChatEvent(${JSON.stringify(e)}); return true`)
+      for (const e of [
+        { type: 'haru_ready', prompt_ms: 900, device: 'RTX' },
+        { type: 'haru_speaking', speaking: true },
+        { type: 'haru_text', text: ' Hey', at: 3 },
+        { type: 'haru_text', text: ' Sam!', at: 4 },
+        { type: 'haru_speaking', speaking: false },
+        { type: 'vad', speaking: true },
+        { type: 'turn', text: 'Tell me a story.' },
+        { type: 'haru_speaking', speaking: true },
+        { type: 'haru_text', text: ' Once upon', at: 60 },
+        { type: 'haru_text', text: ' a time.', at: 61 },
+        { type: 'turn', text: 'Tell me a story about a dragon.', continues: true },
+        { type: 'haru_text', text: ' Later', at: 140 },
+        { type: 'haru_stats', step_ms: 160, behind: 3, dropped: 2 }
+      ])
+        await ev(e)
+      const msgs = await until(
+        `const c = window.__stores.db.get('chats', ${JSON.stringify(chat)}); return c && c.messages.length >= 4 ? c.messages.map((m) => ({ role: m.role, content: m.content, haru: !!m.voice?.haru })) : false`,
+        'the call’s messages',
+        15_000
+      )
+      check(
+        'Haru’s words and the user’s turns land in the chat in order',
+        JSON.stringify(msgs) === JSON.stringify([{ role: 'assistant', content: 'Hey Sam!', haru: true }, { role: 'user', content: 'Tell me a story about a dragon.', haru: false }, { role: 'assistant', content: 'Once upon a time.', haru: true }, { role: 'assistant', content: 'Later', haru: true }]),
+        JSON.stringify(msgs)
+      )
+      const slow = await run(`return window.__voiceChat.getState().error ?? ''`)
+      check('a GPU that can’t keep up is said', /can.t keep up/.test(slow), slow)
+      await run(`window.__voiceChat.getState().stop(); return true`)
+      // (an installed Haru would start a call here — the setup card is for one that isn't)
+      if (fakeVoice && !haruDir) {
+        await run(`location.hash = '#/chat/${chat}?voice=1'`)
+        const card = await until(`return /Talk with Haru/.test(document.body.innerText) ? true : false`, 'Haru’s setup card', 20_000).catch(() => false)
+        check('the voice chat window shows Haru’s setup card', !!card, card ? '' : await run(`return document.body.innerText.slice(0, 600)`))
+        if (shots) await shot('haru-setup')
+        await run(`document.querySelector('[aria-label^="How long it waits"]')?.click(); return true`)
+        await new Promise((r) => setTimeout(r, 700))
+        const pop = await run(`return /Haru-4B hears you/.test(document.body.innerText)`)
+        check('the call settings offer Haru', !!pop)
+        if (shots) await shot('haru-settings')
+      }
+      await run(`await window.stitch.invoke('settings:update', { voiceChat: { mode: 'turns' } }); location.hash = '#/'; return true`)
+    } catch (err) {
+      check('haru flow', false, err.message)
+    }
+  }
+
   if (want('story')) {
     console.log('\na story made, started and played')
     try {
@@ -2103,7 +2202,8 @@ async function main() {
 
   // ─── What went wrong along the way ──────────────────────────────────────────
   console.log('\nlogs')
-  const benign = /THREE\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools|insufficient system resources/i
+  // (the haru step starts a call on purpose before Haru — or voice chat — is installed)
+  const benign = new RegExp(`THREE\\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools|insufficient system resources|voice:haruStart failed: Haru(’s calls use voice chat’s listening| isn’t installed yet)${haruDir ? '|voice:haruStart failed' : ''}`, 'i')
   const errs = consoleErrors.filter((e) => e && !benign.test(e))
   check('no errors in the window’s console', !errs.length, errs.slice(0, 5).join(' | '))
   const mainLog = existsSync(join(profile, 'logs', 'main.log')) ? readFileSync(join(profile, 'logs', 'main.log'), 'utf8') : ''
