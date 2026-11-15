@@ -5,19 +5,20 @@
 // Stitch's Node → its model list read out of it), started once on a spare port to see it answer, and only then
 // switched to — the version before is kept for Rollback. A Python app gets its requirements again; an app that runs
 // is restarted once ComfyUI has nothing of it rendering. Node packs: the ones an app pins (Freefield's packs/*.json)
-// follow its pins; the rest follow their default branch, and one that fails to load after the restart goes back to
-// the commit before. An update that fails its test is remembered and not tried again; a network hiccup is.
+// follow its pins; the rest follow their default branch, and one that fails to load or stops ComfyUI from starting goes
+// back to the commit before (`watchPackStarts`). An update that fails its test is remembered and not tried again; a network hiccup is.
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { compareStudioVersions, STUDIO_APPS, studioApp, type StudioAppId, type StudioAppStatus, type StudioAppUpdate } from '@shared/studio-apps'
 import { getSettings } from '../../settings'
-import { allInstances, restartLocalComfyWhenIdle } from '../comfy'
-import { processLogs } from '../comfy/process'
+import { allInstances, relaunchCrashedComfy, restartLocalComfyWhenIdle } from '../comfy'
+import { onProcState, processState } from '../comfy/process'
 import { searchPacks, updatePack } from '../comfy/extensions'
 import { buildApp, fetchSource, fetchThumb, freefieldNodePins, packTgz, prune, readModels } from './build'
-import { appRoot, bundleManifest, cacheDir, currentFile, home, installedApp, nodesDir, readJson, writeJson, type InstalledApp } from './paths'
+import { appRoot, bundleManifest, cacheDir, currentFile, home, installedApp, nodesDir, packPrevRoot, packsState, readJson, writeJson, type InstalledApp } from './paths'
+import { importFailed, startCrashTargets, swapBack, unproven, type PackRecord } from './pack-copies'
 import { appStatus, changed, ensureNode, logLine, restartWhenIdle, savePacks, setupApp, setupDone } from './index'
 
 const EVERY = 6 * 3600_000
@@ -30,6 +31,7 @@ function set(id: StudioAppId, u: Partial<StudioAppUpdate>): void {
   changed()
 }
 
+const packsNow = (): Record<string, PackRecord> => readJson<Record<string, PackRecord>>(packsState()) ?? {}
 const failed = (): string[] => readJson<string[]>(failedFile()) ?? []
 function markFailed(key: string): void {
   writeJson(failedFile(), [...new Set([...failed(), key])].slice(-200))
@@ -230,29 +232,68 @@ async function updatePacks(): Promise<void> {
   // the apps that use them put the new commits in place (their setup), then ComfyUI restarts once it's idle
   for (const a of STUDIO_APPS) if (installedApp(a.id)) await setupApp(a.id).catch(() => undefined)
   restartLocalComfyWhenIdle()
-  setTimeout(checkPackImports, 4 * 60_000).unref()
 }
 
-/** After ComfyUI came back with updated packs: one that failed to import goes back to the commit before. */
-function checkPackImports(): void {
-  const rec = readJson<Record<string, { commit: string; prev?: string; at: number; reqs: boolean }>>(join(nodesDir(), '.stitch.json')) ?? {}
-  const logs = allInstances().flatMap((i) => processLogs(i.connector.id).slice(-600))
-  let back = false
-  for (const [folder, r] of Object.entries(rec)) {
-    if (!r.prev || !logs.some((l) => /IMPORT FAILED/i.test(l) && l.toLowerCase().includes(folder.toLowerCase()))) continue
-    const dir = join(nodesDir(), folder)
-    if (!existsSync(`${dir}.prev`)) continue
+/**
+ * A pack update has to prove itself in a ComfyUI: one whose import fails, or one that makes ComfyUI die while it
+ * starts (a traceback through it — or, when the traceback names no pack, every pack updated since one last started
+ * fine: two packs registering the same route die in ComfyUI's own code), goes back to the copy before
+ * (nodes-prev/<folder>, `pack-copies.ts`) and that commit isn't offered again. The ComfyUI that died is started again.
+ */
+export function watchPackStarts(): void {
+  onProcState((id, state, was, logs) => {
+    if (state === 'running') return void provePacks(logs)
+    if (state === 'crashed' && was === 'starting') rollBackAfterCrash(id, logs)
+  })
+}
+
+function rollBack(rec: Record<string, PackRecord>, folders: string[], why: string): string[] {
+  const back: string[] = []
+  for (const folder of folders) {
+    const r = rec[folder]
+    if (!r?.prev) continue
+    try {
+      if (!swapBack(nodesDir(), packPrevRoot(), folder)) continue
+    } catch (err) {
+      console.warn(`[studio-apps] couldn’t put ${folder} back:`, err instanceof Error ? err.message : err)
+      continue
+    }
     markFailed(`pack:${folder}@${r.commit}`)
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
-    renameSync(`${dir}.prev`, dir)
-    rec[folder] = { commit: r.prev, at: Date.now(), reqs: true }
-    back = true
-    console.warn(`[studio-apps] ${folder} ${r.commit.slice(0, 7)} failed to load — back to ${r.prev.slice(0, 7)}`)
+    rec[folder] = { commit: r.prev, at: Date.now(), reqs: true, ok: true }
+    back.push(folder)
+    console.warn(`[studio-apps] ${folder} ${r.commit.slice(0, 7)} ${why} — back to ${r.prev.slice(0, 7)}`)
   }
-  if (back) {
-    savePacks(rec)
-    restartLocalComfyWhenIdle()
-  }
+  if (back.length) savePacks(rec)
+  return back
+}
+
+function provePacks(logs: string[]): void {
+  const rec = packsNow()
+  const fresh = unproven(rec, packPrevRoot())
+  if (!fresh.length) return
+  const bad = importFailed(fresh, logs)
+  const good = fresh.filter((f) => !bad.includes(f))
+  for (const f of good) rec[f] = { ...rec[f], ok: true }
+  if (good.length) savePacks(rec)
+  if (rollBack(rec, bad, 'failed to load').length) restartLocalComfyWhenIdle()
+}
+
+// The ComfyUIs of this PC share the node folder, so they die together: after a rollback each one that died then
+// (also a moment later, finding nothing left to roll back) starts once more — once, so another fault can't loop it.
+let lastBack: { at: number; again: Set<string> } | undefined
+function startAgain(id: string): void {
+  if (!lastBack || Date.now() - lastBack.at > 60_000 || lastBack.again.has(id)) return
+  lastBack.again.add(id)
+  setTimeout(() => relaunchCrashedComfy(id), 1500).unref()
+}
+
+function rollBackAfterCrash(id: string, logs: string[]): void {
+  const rec = packsNow()
+  const fresh = unproven(rec, packPrevRoot())
+  if (!fresh.length || !rollBack(rec, startCrashTargets(fresh, logs), 'stopped ComfyUI from starting').length) return startAgain(id)
+  lastBack = { at: Date.now(), again: new Set() }
+  for (const inst of allInstances()) if (processState(inst.connector.id) === 'crashed') startAgain(inst.connector.id)
+  startAgain(id)
 }
 
 // ─── Running the checks ──────────────────────────────────────────────────────

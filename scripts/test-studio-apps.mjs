@@ -3,7 +3,7 @@
 // built), and Freefield's apps as recipes — every ready app's workflow filled the way Freefield's own runner fills it.
 //   node scripts/test-studio-apps.mjs
 import { build } from 'esbuild'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -40,6 +40,8 @@ const rs = await import(pathToFileURL(join(OUT, 'restyle.mjs')).href + `?t=${Dat
 const ff = await import(pathToFileURL(join(OUT, 'freefield.mjs')).href + `?t=${Date.now()}`)
 const mv = await import(pathToFileURL(join(OUT, 'variants.mjs')).href + `?t=${Date.now()}`)
 const gate = await import(pathToFileURL(join(OUT, 'gate.mjs')).href + `?t=${Date.now()}`)
+await build({ entryPoints: [join(ROOT, 'src/main/services/studio-apps/pack-copies.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(OUT, 'pack-copies.mjs'), logLevel: 'error' })
+const pc = await import(pathToFileURL(join(OUT, 'pack-copies.mjs')).href + `?t=${Date.now()}`)
 
 let failed = 0
 let passed = 0
@@ -217,6 +219,86 @@ section('models in another precision')
   check('WebSockets go through both ways', /101 Switching Protocols/.test(echoed) && /ping/.test(echoed), echoed.slice(0, 120))
   gate.stopGates()
   fake.close()
+}
+
+// ─── A pack's other copies stay out of ComfyUI's node folder (`pack-copies.ts`) ─
+// 0.54.0 kept `ComfyUI-Impact-Pack.prev` beside the pack: ComfyUI loaded it as a second copy, its routes were
+// registered twice and every Stitch-run ComfyUI died at start.
+section("pack copies outside ComfyUI's node folder")
+{
+  const root = join(OUT, 'copies')
+  rmSync(root, { recursive: true, force: true })
+  const nodes = join(root, 'nodes')
+  const prev = join(root, 'nodes-prev')
+  const pack = (dir, v) => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, '__init__.py'), `VERSION = "${v}"\n`)
+  }
+  const ver = (dir) => (existsSync(join(dir, '__init__.py')) ? readFileSync(join(dir, '__init__.py'), 'utf8').match(/"(.+)"/)?.[1] : undefined)
+  pack(join(nodes, 'ComfyUI-Impact-Pack'), 'new')
+  pack(join(nodes, 'ComfyUI-Impact-Pack.prev'), 'old')
+  pack(join(nodes, 'ComfyUI-KJNodes.new'), 'half')
+  pack(join(nodes, 'ComfyUI-KJNodes'), 'kj')
+  const moved = pc.tidyNodes(nodes, prev)
+  check('tidy: moves both leftovers', moved.length === 2, JSON.stringify(moved))
+  check('tidy: nothing but packs left in nodes/', JSON.stringify(readdirSync(nodes).sort()) === JSON.stringify(['ComfyUI-Impact-Pack', 'ComfyUI-KJNodes']), readdirSync(nodes).join(', '))
+  check('tidy: the copy before kept in nodes-prev/', ver(join(prev, 'ComfyUI-Impact-Pack')) === 'old')
+  check('tidy: packs untouched', ver(join(nodes, 'ComfyUI-Impact-Pack')) === 'new' && ver(join(nodes, 'ComfyUI-KJNodes')) === 'kj')
+  check('tidy: nothing to do the second time', pc.tidyNodes(nodes, prev).length === 0)
+  check('tidy: no nodes folder yet', pc.tidyNodes(join(root, 'nope'), prev).length === 0)
+
+  const staged = join(root, 'nodes-staging', 'ComfyUI-KJNodes')
+  pack(staged, 'kj2')
+  check('swap in: had a copy before', pc.swapIn(nodes, prev, 'ComfyUI-KJNodes', staged) === true)
+  check('swap in: new copy in place, old one in nodes-prev/', ver(join(nodes, 'ComfyUI-KJNodes')) === 'kj2' && ver(join(prev, 'ComfyUI-KJNodes')) === 'kj' && !existsSync(staged))
+  check('swap in: nodes/ holds packs only', readdirSync(nodes).every((n) => !/\.(prev|new)$/.test(n)))
+  const fresh = join(root, 'nodes-staging', 'SolarRenderer')
+  pack(fresh, 's1')
+  check('swap in: a new pack had none before', pc.swapIn(nodes, prev, 'SolarRenderer', fresh) === false && ver(join(nodes, 'SolarRenderer')) === 's1')
+  check('swap back: the copy before returns', pc.swapBack(nodes, prev, 'ComfyUI-KJNodes') === true && ver(join(nodes, 'ComfyUI-KJNodes')) === 'kj' && !existsSync(join(prev, 'ComfyUI-KJNodes')))
+  check('swap back: nothing to go back to', pc.swapBack(nodes, prev, 'SolarRenderer') === false && ver(join(nodes, 'SolarRenderer')) === 's1')
+
+  const rec = {
+    'ComfyUI-Impact-Pack': { commit: 'b', prev: 'a', at: 1, reqs: true },
+    'ComfyUI-KJNodes': { commit: 'k', at: 1, reqs: true },
+    SolarRenderer: { commit: 's', prev: 'r', at: 1, reqs: true },
+    Proven: { commit: 'p', prev: 'o', ok: true, at: 1, reqs: true }
+  }
+  check('unproven: updated, not loaded yet, copy before here', JSON.stringify(pc.unproven(rec, prev)) === JSON.stringify(['ComfyUI-Impact-Pack']), JSON.stringify(pc.unproven(rec, prev)))
+
+  // the user's crash (0.54.0): both copies loaded, then ComfyUI's own add_routes died
+  const clash = [
+    'Import times for custom nodes:',
+    '   0.0 seconds: C:\\Users\\x\\.stitch\\studio-apps\\nodes\\ComfyUI-Impact-Pack.prev',
+    '   0.3 seconds: C:\\Users\\x\\.stitch\\studio-apps\\nodes\\ComfyUI-Impact-Pack',
+    '   0.1 seconds: C:\\Users\\x\\.stitch\\studio-apps\\nodes\\ComfyUI-KJNodes',
+    'Traceback (most recent call last):',
+    '  File "C:\\Users\\x\\.stitch\\comfyui\\app\\0.45.0\\main.py", line 687, in <module>',
+    '  File "C:\\Users\\x\\.stitch\\comfyui\\app\\0.45.0\\server.py", line 1347, in add_routes',
+    '  File "C:\\Users\\x\\.stitch\\comfyui\\venv\\Lib\\site-packages\\aiohttp\\web_urldispatcher.py", line 352, in add_route',
+    'RuntimeError: Added route will never be executed, method HEAD is already registered',
+    '[ComfyUI-Manager] All startup tasks have been completed.',
+    '[stitch] ComfyUI exited with code 1'
+  ]
+  const cands = ['ComfyUI-Impact-Pack', 'ComfyUI-KJNodes']
+  check('start crash in ComfyUI’s own code: every updated pack', JSON.stringify(pc.startCrashTargets(cands, clash)) === JSON.stringify(cands), JSON.stringify(pc.startCrashTargets(cands, clash)))
+  const through = [...clash.slice(0, 5), '  File "C:\\Users\\x\\.stitch\\studio-apps\\nodes\\ComfyUI-KJNodes\\nodes.py", line 12, in <module>', 'ImportError: boom']
+  check('start crash through a pack: only that pack', JSON.stringify(pc.startCrashTargets(cands, through)) === JSON.stringify(['ComfyUI-KJNodes']))
+  const port = [...clash.slice(0, 5), "OSError: [Errno 10048] error while attempting to bind on address ('127.0.0.1', 8190)"]
+  check('start crash over its port: no pack', pc.startCrashTargets(cands, port).length === 0)
+  const early = ['Traceback (most recent call last):', '  File "main.py", line 3', 'RuntimeError: CUDA error: no kernel image is available']
+  check('start crash before the packs loaded: no pack', pc.startCrashTargets(cands, early).length === 0)
+  check('start crash without a traceback: no pack', pc.startCrashTargets(cands, ['Import times for custom nodes:', '[stitch] ComfyUI exited with code 3221225477']).length === 0)
+
+  const imp = ['   0.1 seconds (IMPORT FAILED): C:\\Users\\x\\.stitch\\studio-apps\\nodes\\ComfyUI-KJNodes', '   0.2 seconds: C:\\Users\\x\\.stitch\\studio-apps\\nodes\\ComfyUI-Impact-Pack']
+  check('import failed: that pack only', JSON.stringify(pc.importFailed([...cands, 'KJNodes'], imp)) === JSON.stringify(['ComfyUI-KJNodes']))
+
+  // the code that updates packs never stages or keeps a copy beside a pack again (an app's own `${dir}.new` is in apps/)
+  const ensure = readFileSync(join(ROOT, 'src/main/services/studio-apps/index.ts'), 'utf8').match(/async function ensurePacks[\s\S]*?\n}\n/)?.[0] ?? ''
+  const upd = readFileSync(join(ROOT, 'src/main/services/studio-apps/updates.ts'), 'utf8')
+  check('ensurePacks found', ensure.length > 200)
+  check('no copy kept beside a pack', !/\$\{dir\}\.(prev|new)/.test(ensure) && !/\$\{dir\}\.(prev|new)/.test(upd))
+  rmSync(root, { recursive: true, force: true })
 }
 
 // ─── The bundle ──────────────────────────────────────────────────────────────

@@ -23,9 +23,10 @@ import { comfyHome, processLogs, setExtraNodeDirs } from '../comfy/process'
 import { installPack, searchPacks } from '../comfy/extensions'
 import { McpClient } from '../craft/mcp'
 import { run, TAR, unpackTgz } from './build'
-import { appCode, appRoot, bundleManifest, cacheDir, currentFile, dataDir, home, installedApp, nodesDir, packsState, pythonDir, readJson, venvBin, venvDir, venvPython, writeJson, type InstalledApp } from './paths'
+import { appCode, appRoot, bundleManifest, cacheDir, currentFile, dataDir, home, installedApp, nodesDir, packPrevRoot, packsState, packStagingRoot, pythonDir, readJson, venvBin, venvDir, venvPython, writeJson, type InstalledApp } from './paths'
+import { swapIn, tidyNodes, type PackRecord } from './pack-copies'
 import { appModels, downloadModels } from './models'
-import { checkUpdates, rollbackApp, startUpdates, updateState, withoutPrevious } from './updates'
+import { checkUpdates, rollbackApp, startUpdates, updateState, watchPackStarts, withoutPrevious } from './updates'
 import { startOutputs } from './outputs'
 import { setAppTheme, startView, stopView } from './view-proxy'
 import { gateFor, setWantedModels, stopGates } from './model-gate'
@@ -95,15 +96,6 @@ function setStep(id: StudioAppId, step: StudioStep | undefined, label?: string, 
 
 // ─── Packs on this PC ────────────────────────────────────────────────────────
 
-interface PackRecord {
-  commit: string
-  at: number
-  /** Its Python packages are in ComfyUI's environment. */
-  reqs: boolean
-  error?: string
-  /** Kept to put back when an update of it fails to load. */
-  prev?: string
-}
 const packs = (): Record<string, PackRecord> => readJson<Record<string, PackRecord>>(packsState()) ?? {}
 export const savePacks = (v: Record<string, PackRecord>): void => writeJson(packsState(), v)
 
@@ -167,13 +159,11 @@ async function ensurePacks(id: StudioAppId, cur: InstalledApp, signal: AbortSign
     const have = rec[folder]
     setStep(id, 'packs', `ComfyUI node packs (${i + 1}/${list.length}): ${folder}`, i / list.length)
     if (have?.commit !== want.commit || !existsSync(dir)) {
-      const tmp = `${dir}.new`
+      // unpacked and kept outside nodes/: ComfyUI loads every folder in there (`pack-copies.ts`)
+      const tmp = join(packStagingRoot(), folder)
       await unpackTgz(want.tgz, tmp, signal)
-      const prev = `${dir}.prev`
-      rmSync(prev, { recursive: true, force: true, maxRetries: 3 })
-      if (existsSync(dir)) renameSync(dir, prev)
-      renameSync(tmp, dir)
-      rec[folder] = { commit: want.commit, at: Date.now(), reqs: false, ...(existsSync(prev) ? { prev: have?.commit } : {}) }
+      const had = swapIn(nodesDir(), packPrevRoot(), folder, tmp)
+      rec[folder] = { commit: want.commit, at: Date.now(), reqs: false, ...(had && have?.commit ? { prev: have.commit } : {}) }
       savePacks(rec)
       anyChanged = true
     }
@@ -777,7 +767,12 @@ const idOf = (id: string): StudioAppId => {
 }
 
 export function registerStudioApps(): void {
-  setExtraNodeDirs(() => [nodesDir()])
+  // before every launch: copies an older Stitch kept inside nodes/ out of it, or ComfyUI loads them as second copies
+  setExtraNodeDirs(() => {
+    for (const name of tidyNodes(nodesDir(), packPrevRoot())) console.warn(`[studio-apps] moved ${name} out of ComfyUI's node folder`)
+    return [nodesDir()]
+  })
+  watchPackStarts()
   // what the apps' own code asks for: the names the model gate may list as stand-ins (`model-gate.ts`)
   let wanted: { at: number; names: string[] } | undefined
   setWantedModels(() => {

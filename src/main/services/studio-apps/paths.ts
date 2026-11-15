@@ -6,6 +6,7 @@
 //     venvs/<name>/                   Python environments (uv): comfy-api-proxy, Backlot, ReAngle, OpenKatana
 //     python/                         the CPython uv installed for them
 //     nodes/<folder>/                 their ComfyUI node packs (a custom_nodes folder Stitch's ComfyUIs load) + nodes/.stitch.json
+//     nodes-prev/<folder>/            a pack's copy before its last update; nodes-staging/ = one being unpacked (never in nodes/)
 //     cache/                          downloads and npm's cache for updates
 //   <userData>/studio-apps/<id>/      each app's data in this profile (history, projects, outputs, the proxy's job state)
 import { app } from 'electron'
@@ -26,6 +27,9 @@ export const venvBin = (name: string, exe: string): string => join(venvDir(name)
 export const pythonDir = (): string => join(home(), 'python')
 export const nodesDir = (): string => join(home(), 'nodes')
 export const packsState = (): string => join(nodesDir(), '.stitch.json')
+/** A pack's copy before its last update (to roll back) and one being unpacked: never inside nodes/ (`pack-copies.ts`). */
+export const packPrevRoot = (): string => join(home(), 'nodes-prev')
+export const packStagingRoot = (): string => join(home(), 'nodes-staging')
 export const cacheDir = (): string => join(home(), 'cache')
 export const dataDir = (id: StudioAppId): string => join(app.getPath('userData'), 'studio-apps', id)
 

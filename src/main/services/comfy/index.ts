@@ -193,6 +193,15 @@ export function restartLocalComfyWhenIdle(): boolean {
   return true
 }
 
+/** Start a Stitch-run ComfyUI on this PC that crashed again — once what made it crash was put right. */
+export function relaunchCrashedComfy(id: string): boolean {
+  const c = instances.get(id)?.connector
+  if (!c || c.node || !c.managed || c.enabled === false || processState(id) !== 'crashed') return false
+  launchComfy(c, () => void poll())
+  void poll()
+  return true
+}
+
 export function allInstances(): Instance[] {
   return [...instances.values()]
 }

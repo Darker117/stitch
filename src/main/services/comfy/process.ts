@@ -32,6 +32,25 @@ export function processLogs(id: string): string[] {
   return procs.get(id)?.logs ?? []
 }
 
+type StateHook = (id: string, state: ProcState, was: ProcState, logs: string[]) => void
+const stateHooks: StateHook[] = []
+/**
+ * Hear a Stitch-run ComfyUI come up ('running') or exit ('crashed' / 'stopped'); `was` = 'starting' on a crash means
+ * it died while it started (the studio apps roll back a node pack update that does that).
+ */
+export function onProcState(fn: StateHook): void {
+  stateHooks.push(fn)
+}
+function told(id: string, state: ProcState, was: ProcState, logs: string[]): void {
+  for (const h of stateHooks) {
+    try {
+      h(id, state, was, logs)
+    } catch (err) {
+      console.warn('[comfy] process state hook', err instanceof Error ? err.message : err)
+    }
+  }
+}
+
 /** The ComfyUI Stitch runs: its own (`engine.ts`) once installed, else the one in Settings / Stability Matrix's. */
 export function comfyDir(): string | undefined {
   return bundledComfy()?.dir ?? externalComfyDir()
@@ -170,6 +189,7 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
       if (/To see the GUI go to|Starting server/i.test(line) && proc.state === 'starting') {
         proc.state = 'running'
         onState()
+        told(c.id, 'running', 'starting', proc.logs)
       }
     }
     if (proc.logs.length > MAX_LOG) proc.logs.splice(0, proc.logs.length - MAX_LOG)
@@ -197,9 +217,11 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
       }
       return
     }
+    const was = proc.state
     proc.state = code === 0 || proc.state === 'stopped' || proc.state === 'stopping' ? 'stopped' : 'crashed'
     proc.logs.push(`[stitch] ComfyUI exited with code ${code}`)
     onState()
+    if (procs.get(c.id) === proc) told(c.id, proc.state, was, proc.logs)
     const again = proc.relaunch
     proc.relaunch = undefined
     if (again && procs.get(c.id) === proc) {
