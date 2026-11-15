@@ -150,7 +150,7 @@ import { emit, handle, invokeHandler } from '../../ipc'
 import { db } from '../../store'
 import { getSettings, onSettingsChanged, updateSettings } from '../../settings'
 import { trashFolders } from '../trash'
-import { anyStreaming, askJson, askText, lookUp, mayRun, mindModel, modelName, rendering } from './think'
+import { anyStreaming, askJson, askText, chatModel, lookUp, mayRun, mindModel, modelHere, modelName, rendering } from './think'
 import { smallModel } from '@shared/duplex'
 import { layaAsk, layaChoose, layaControl, layaState, setLayaListener, shutdownLaya } from './laya'
 
@@ -418,7 +418,8 @@ async function askSeen(llm: NonNullable<ReturnType<typeof mindModel>>, image: st
         messages: [{ role: 'user', content: 'What do you see?', images: [image] }],
         maxTokens: 160,
         temperature: 0.4,
-        effort: 'off'
+        effort: 'off',
+        background: true
       },
       { text: () => {}, reasoning: () => {}, reset: () => {} },
       ac.signal
@@ -885,7 +886,8 @@ async function quietMoment(sil: Silence, now: number): Promise<void> {
     `${words} → ${picked === 'wait' ? 'kept waiting' : picked === 'speak' ? 'wanted to say something' : 'wanted to do something of its own'}`,
     now
   )
-  if (picked === 'wait') {
+  // Its turn would run on the chat's model: it doesn't load the text model for a moment nobody asked for.
+  if (picked === 'wait' || !modelHere(chatModel(sil.chatId))) {
     state = { ...state, silence: afterMoment(cur, 'waited', now, Math.random()) }
     save()
     return
@@ -978,6 +980,8 @@ async function pursue(llm: NonNullable<ReturnType<typeof mindModel>>, now: numbe
   } else if (st.step === 'tell' && st.text) {
     await share(llm, st.text, 'thought', { valence: state.affect.valence, arousal: 0.5 })
     result = 'Said it (if it was a good moment).'
+  } else if (st.step === 'help' && st.text && !modelHere(chatModel(ownChat()))) {
+    result = 'Wanted to do it in the app, but the text model isn’t loaded — later.'
   } else if (st.step === 'help' && st.text) {
     // Its hands: a turn of its own in its own chat, which the PC's window runs (unseen is fine); they see what it did.
     const chatId = ownChat()

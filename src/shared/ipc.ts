@@ -112,6 +112,12 @@ export interface LlmRequest extends LlmSamplers {
   /** How much to think (`@shared/llm-params` ThinkingEffort): mapped per backend, or budget-forced for on/off models. */
   effort?: import('./llm-params').ThinkingEffort
   /**
+   * Nobody asked for this one (Stitch's mind, a task resuming by itself): on Stitch's llama.cpp engine it never starts
+   * the engine or loads a model — only a model already loaded answers, unless Settings → Text engine → Start the text
+   * engine when Stitch opens is on (`llama/index.ts llamaMayServe`). It fails at once otherwise.
+   */
+  background?: boolean
+  /**
    * Thinking tokens instead of the level's own budget (`THINK_BUDGET` range): where thinking stops on budget-forced
    * models, Anthropic `budget_tokens`, OpenRouter `reasoning.max_tokens`. Unset = the level's.
    */

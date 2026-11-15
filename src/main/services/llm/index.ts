@@ -15,7 +15,7 @@ import { continuationRequest, fitNotes, llamaContinue, ThinkCounter } from './bu
 import { isOverflow, learnedCap } from './common'
 import { activityPhase, activityToken, withActivity } from './activity'
 import { holdModel, type ModelHold } from './inuse'
-import { ggufLoaded, llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
+import { ggufLoaded, llamaMayServe, llamaModelInfo, llamaModels, llamaReady, llamaState, NOT_LOADED } from '../llama'
 import { STRATA_CONNECTOR } from '@shared/strata'
 import { codexStatus, listCodexModels, refreshCodex, signInCodex, streamCodex } from './codex'
 import { chooseCodex, initCodexCli, onCodexCli, updateCodexCli } from '../agents/codex-cli'
@@ -171,6 +171,7 @@ function contextNeed(req: LlmRequest): number | undefined {
 export async function readyForRequest(req: LlmRequest, signal: AbortSignal): Promise<void> {
   const c = connector(req.connectorId)
   if (c.kind === 'llamacpp') {
+    if (req.background && !llamaMayServe(req.model)) throw new Error(NOT_LOADED)
     await ggufLoaded(req.model)
     await untilStopped(llamaReady({ model: req.model, contextLength: req.contextLength, need: contextNeed(req) }), signal)
   } else if (c.kind === 'lmstudio') await prepareLmStudio(c, getSecret(c.id), req, signal)
@@ -230,6 +231,8 @@ async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal,
   // Stitch's llama.cpp engine starts on demand (its port may change between runs)
   // with the requested model and at least the requested context.
   if (c.kind === 'llamacpp') {
+    // Work nobody asked for never starts the engine or loads a model (unless the user lets it start by itself).
+    if (req.background && !llamaMayServe(req.model)) throw new Error(NOT_LOADED)
     // Stop while it loads ends this request's wait only: the load itself is shared with other requests.
     await untilStopped(llamaReady({ model: req.model, contextLength: req.contextLength, need: contextNeed(req) }), signal)
     c = connector(req.connectorId)

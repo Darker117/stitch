@@ -209,6 +209,22 @@ export function llamaRunning(): boolean {
   return status.state === 'running' && !!proc
 }
 
+/**
+ * May work nobody asked for (Stitch's mind, a task resuming by itself — `LlmRequest.background`) use the text engine
+ * for `model` now? Only when it already holds that model, or when the user lets it start by itself (Settings → Text
+ * engine → Start the text engine when Stitch opens). The model loads when someone asks for it, not on its own: with the
+ * option off the mind had loaded a 26B model onto the GPUs after every start, and with no idle unload it stayed there.
+ */
+export function llamaMayServe(model?: string): boolean {
+  if (getSettings().llama.autoStart) return true
+  if (!loaded || !llamaRunning() || op) return false
+  const entry = model ? resolveModel(model) : undefined
+  return !entry || samePath(loaded.entry.path, entry.path)
+}
+
+/** Why a background request didn't run (its callers skip quietly). */
+export const NOT_LOADED = 'The text model isn’t loaded, and Stitch doesn’t load it for work nobody asked for (Settings → Text engine → Start the text engine when Stitch opens).'
+
 // ─── Devices ─────────────────────────────────────────────────────────────────
 
 const short = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')

@@ -11,7 +11,7 @@ import { getSettings } from '../../settings'
 import { invokeHandler } from '../../ipc'
 import { runLlm } from '../llm'
 import { modelUses } from '../llm/inuse'
-import { llamaState } from '../llama'
+import { llamaMayServe, llamaState } from '../llama'
 
 /** A text model: connector + model id. */
 export interface LlmChoice {
@@ -47,6 +47,8 @@ export const anyStreaming = (): boolean => KINDS.some((kind) => modelUses({ kind
  */
 export function mayRun(llm: LlmChoice, lastUserAt?: number): boolean {
   if (modelUses({ connectorId: llm.connectorId, model: llm.model }, true) > 0) return false
+  // Its work is nobody's request: it never loads the text model by itself (`llamaMayServe`).
+  if (!modelHere(llm)) return false
   const c = db('connectors').get(llm.connectorId)
   if (c?.category === 'llm' && c.kind === 'llamacpp') {
     const st = llamaState()
@@ -55,6 +57,23 @@ export function mayRun(llm: LlmChoice, lastUserAt?: number): boolean {
     if (other && (modelUses({ kind: 'llamacpp' }) > 0 || (lastUserAt && Date.now() - lastUserAt < 20 * MIN))) return false
   }
   return true
+}
+
+/**
+ * Can this model answer work nobody asked for without being loaded for it? Stitch's llama.cpp engine only when it
+ * already holds it (or may start by itself — `llamaMayServe`); other servers load their own models as they always did.
+ */
+export function modelHere(llm: LlmChoice | null | undefined): boolean {
+  if (!llm) return false
+  const c = db('connectors').get(llm.connectorId)
+  return !(c?.category === 'llm' && c.kind === 'llamacpp') || llamaMayServe(llm.model)
+}
+
+/** The model a chat's turns run on, as the window picks it: its own, else the chat area's, else the default. */
+export function chatModel(chatId: string): LlmChoice | null {
+  const c = db('chats').get(chatId)
+  const s = getSettings()
+  return c?.llm ?? s.areaLlm?.chat ?? s.defaultLlm ?? null
 }
 
 /** The first JSON object in a reply (code fences, prose around it). */
@@ -103,7 +122,8 @@ export async function askJson(llm: LlmChoice, system: string, prompt: string, ma
           temperature: opts.temperature ?? 0.55,
           json: true,
           ...(opts.schema ? { jsonSchema: opts.schema } : {}),
-          effort
+          effort,
+          background: true
         },
         { text: () => {}, reasoning: () => {}, reset: () => {} },
         ac.signal
@@ -123,7 +143,7 @@ export async function askText(llm: LlmChoice, system: string, prompt: string, ma
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), 6 * MIN)
   try {
-    const r = await runLlm({ connectorId: llm.connectorId, model: llm.model, system, messages: [{ role: 'user', content: prompt }], maxTokens, temperature: 0.8, effort }, { text: () => {}, reasoning: () => {}, reset: () => {} }, ac.signal)
+    const r = await runLlm({ connectorId: llm.connectorId, model: llm.model, system, messages: [{ role: 'user', content: prompt }], maxTokens, temperature: 0.8, effort, background: true }, { text: () => {}, reasoning: () => {}, reset: () => {} }, ac.signal)
     return r.text.trim()
   } finally {
     clearTimeout(timer)

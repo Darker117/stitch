@@ -238,6 +238,8 @@ async function main() {
       'voice-local': off('voice-local', 'Stitch Voice (Qwen3-TTS)', { category: 'voice', kind: 'local-qwen', baseUrl: 'http://127.0.0.1:7862', hasKey: false }),
       'voice-kokoro': off('voice-kokoro', 'Kokoro (local)', { category: 'voice', kind: 'local-kokoro', hasKey: false }),
       'voice-pocket': off('voice-pocket', 'Pocket TTS (local)', { category: 'voice', kind: 'local-pocket', hasKey: false }),
+      // Stitch's llama.cpp engine, with no model and no build (STITCH_LLAMA_NO_INSTALL): the textload step's
+      llamacpp: { id: 'llamacpp', name: 'llama.cpp', category: 'llm', kind: 'llamacpp', baseUrl: 'http://127.0.0.1:8480/v1', hasKey: true, enabled: true, createdAt: now, models: [] },
       ...(realLlm ? { 'real-llm': { id: 'real-llm', name: 'Real model', category: 'llm', kind: 'openai-compatible', baseUrl: realLlm, hasKey: false, enabled: true, createdAt: now, models: [{ id: realLlmModel, name: realLlmModel, contextLength: 32768 }] } } : {}),
       'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }, { id: 'mock-2', name: 'mock 2', contextLength: 32768 }] },
       ...(real ? {} : { 'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now } })
@@ -1375,9 +1377,25 @@ async function main() {
         check('the call settings offer Haru', !!pop)
         if (shots) await shot('haru-settings')
       }
-      await run(`await window.stitch.invoke('settings:update', { voiceChat: { mode: 'turns' } }); location.hash = '#/'; return true`)
+      // (away from the voice view first: back on natural turns there, it would start a call on the stand-in engine)
+      await run(`location.hash = '#/'; return true`)
+      await new Promise((r) => setTimeout(r, 800))
+      await run(`await window.stitch.invoke('settings:update', { voiceChat: { mode: 'turns' } }); return true`)
     } catch (err) {
       check('haru flow', false, err.message)
+    }
+  }
+
+  if (want('textload')) {
+    console.log('\nthe text model loads only when someone asks')
+    try {
+      // What the mind (and a task resuming by itself) sends: never starts Stitch's text engine on its own.
+      const r = await run(`try { await window.stitch.invoke('llm:complete', { connectorId: 'llamacpp', model: 'any', messages: [{ role: 'user', content: 'hi' }], maxTokens: 4, background: true }); return 'ran' } catch (e) { return String(e?.message ?? e) }`)
+      check('work nobody asked for doesn’t load the text model', /work nobody asked for/.test(r), r)
+      const st = await run(`return (await window.stitch.invoke('llama:status')).state`)
+      check('the text engine stays stopped', st !== 'running' && st !== 'starting', st)
+    } catch (err) {
+      check('textload flow', false, err.message)
     }
   }
 
@@ -2203,7 +2221,7 @@ async function main() {
   // ─── What went wrong along the way ──────────────────────────────────────────
   console.log('\nlogs')
   // (the haru step starts a call on purpose before Haru — or voice chat — is installed)
-  const benign = new RegExp(`THREE\\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools|insufficient system resources|voice:haruStart failed: Haru(’s calls use voice chat’s listening| isn’t installed yet)${haruDir ? '|voice:haruStart failed' : ''}`, 'i')
+  const benign = new RegExp(`THREE\\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools|insufficient system resources|voice:haruStart failed: Haru(’s calls use voice chat’s listening| isn’t installed yet)|llm:complete failed: The text model isn’t loaded, and Stitch doesn’t load it for work nobody asked for${haruDir ? '|voice:haruStart failed' : ''}`, 'i')
   const errs = consoleErrors.filter((e) => e && !benign.test(e))
   check('no errors in the window’s console', !errs.length, errs.slice(0, 5).join(' | '))
   const mainLog = existsSync(join(profile, 'logs', 'main.log')) ? readFileSync(join(profile, 'logs', 'main.log'), 'utf8') : ''

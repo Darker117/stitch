@@ -4,9 +4,9 @@ A tiny loopback server around Convai Innovations' Laya decision model (Apache-2.
 POST /decide {"state": str, "questions": {name: {type, instructions, criteria}}} answers every question in one
 forward pass and returns, per question, a probability for each option (normalised here from whatever shape the
 installed `laya` version reports). GET /health. A bearer token guards both; it binds 127.0.0.1 only and exits when
-its stdin closes (Stitch quit).
+Stitch (`--parent`) is gone.
 
-Run: python laya_server.py --port 3990 --token <t> [--device cpu|cuda] [--model convaiinnovations/laya]
+Run: python laya_server.py --port 3990 --token <t> --parent <Stitch's pid> [--device cpu|cuda] [--model convaiinnovations/laya]
 """
 
 import argparse
@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 router = None
@@ -109,13 +110,36 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"error": f"{type(e).__name__}: {e}"})
 
 
-def watch_stdin() -> None:
-    try:
-        while sys.stdin.read(1):
-            pass
-    except Exception:  # noqa: BLE001
-        pass
-    os._exit(0)
+def watch_parent(pid: int) -> None:
+    """Exit when Stitch (process `pid`) is gone, even if it crashed. Not by reading stdin until it closes: on Windows a
+    read left pending on a pipe blocks every other use of that handle, and a DLL loading later (PyTorch's, through
+    transformers) checks the standard handles while it holds the loader lock — the whole process froze, no thread
+    could start, and its HTTP server never answered."""
+
+    def alive() -> bool:
+        if sys.platform == "win32":
+            import ctypes
+
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not h:
+                return False
+            try:
+                return k.WaitForSingleObject(h, 0) == 0x102  # WAIT_TIMEOUT: still running
+            finally:
+                k.CloseHandle(h)
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def run() -> None:
+        while alive():
+            time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=run, daemon=True, name="parent-watch").start()
 
 
 def main() -> None:
@@ -124,9 +148,11 @@ def main() -> None:
     ap.add_argument("--token", required=True)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--model", default="")
+    ap.add_argument("--parent", type=int, default=0)
     a = ap.parse_args()
     Handler.token = a.token
-    threading.Thread(target=watch_stdin, daemon=True).start()
+    if a.parent:
+        watch_parent(a.parent)
     threading.Thread(target=load, args=(a.device, a.model), daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 

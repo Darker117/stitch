@@ -20,6 +20,7 @@ import { isUltra, ultraKindOf, ultraTurnNote } from '@shared/workflows'
 import { emit } from '../../ipc'
 import { db } from '../../store'
 import { getSettings } from '../../settings'
+import { llamaMayServe } from '../llama'
 import { AcpError, type AcpContent, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpToolCall, type AcpUpdate } from './acp'
 import { dshCompactRatio, presetFor, withPreset } from './dsh'
 import { Harness, scratchDir, type SessionInfo } from './harness'
@@ -1134,7 +1135,11 @@ export async function resumeInterrupted(allowed: boolean): Promise<number> {
     if (!run || turns.get(chat.id)) continue
     const resumed = (run.resumed ?? 0) + 1
     mutate(chat.id, (c) => (c.agent ? { ...c, agent: { ...c.agent, run: undefined } } : c))
-    if (!allowed || resumed > 2 || !chat.agent?.sessionId) {
+    // Its model would have to load for it: carrying on is the user's call then (`llamaMayServe`).
+    const llm = chat.llm ?? getSettings().areaLlm?.chat ?? getSettings().defaultLlm
+    const conn = llm ? db('connectors').get(llm.connectorId) : undefined
+    const wouldLoad = !!llm && conn?.category === 'llm' && conn.kind === 'llamacpp' && !llamaMayServe(llm.model)
+    if (!allowed || resumed > 2 || !chat.agent?.sessionId || wouldLoad) {
       mutate(chat.id, (c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'assistant', content: '⏸ Stitch closed while I was working on this. Say “continue” and I’ll pick up where I left off.', createdAt: Date.now() }] }))
       continue
     }

@@ -843,7 +843,7 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
         </span>
       </Card>
       <Card title="Choice (Laya)" icon={<Brain />}>
-        <p className="text-[12px] text-fg-2">Its fast, intuitive decisions — what to do with free time, what to bring up — from Laya, a small decision model (≈ 0.8 GB). It samples from Laya’s probabilities, so it really chooses.</p>
+        <p className="text-[12px] text-fg-2">Its fast, intuitive decisions — what to do with free time, what to bring up — from Laya, a small decision model (its three checkpoints, ≈ 2.4 GB, download the first time it starts). It samples from Laya’s probabilities, so it really chooses.</p>
         <Segmented value={m.laya?.device ?? 'cpu'} onChange={(v) => set({ laya: { ...m.laya, device: v } })} size="sm" items={[{ value: 'cpu', label: 'On the CPU' }, { value: 'gpu', label: 'On a GPU' }]} className="self-start" />
         <div className="flex flex-wrap items-center gap-2">
           {status.laya === 'missing' && (

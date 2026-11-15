@@ -9,7 +9,8 @@ microphone through; this process cuts it into Haru's 133 ms frames (24 kHz, 3200
 the model's next frame of voice and text. Input-driven like Haru's own demo server: each complete user frame is
 answered right away.
 
-  python -I haru_worker.py --model <dir with config.json, model.safetensors, tokenizer.json> --token <t> [--port 0]
+  python -I haru_worker.py --model <dir with config.json, model.safetensors, tokenizer.json> --parent <Stitch's pid> [--port 0]
+  (the token comes in STITCH_HARU_TOKEN; it exits when Stitch is gone)
   prints `@@ready {"port": N, "device": …}` once the model is loaded (`@@error {"message"}` if it can't be), and
   `@@call {"active": bool, "step_ms"?}` as calls begin and end
 
@@ -284,26 +285,59 @@ async def serve(worker: Worker, port: int) -> None:
     say("ready", {"port": bound, "device": worker.name, "load_s": round(worker.load_s, 1)})
     log(f"Haru on 127.0.0.1:{bound} ({worker.name}, loaded in {worker.load_s:.1f} s)")
 
-    # Stitch closes stdin when it lets go (or dies): stop then.
-    def watch() -> None:
-        try:
-            while sys.stdin.read(1):
-                pass
-        except Exception:
-            pass
-        os._exit(0)
-
-    threading.Thread(target=watch, daemon=True).start()
+    # It ends when Stitch is gone (Stitch ends it itself otherwise). Never by a read left pending on stdin: on Windows
+    # that blocks other uses of the handle, and a DLL loading meanwhile (Triton compiles kernels mid-call) can freeze
+    # the process — it froze Laya's loading (see watch_parent).
+    if PARENT:
+        watch_parent(PARENT)
     async with server:
         await server.serve_forever()
 
 
+def watch_parent(pid: int) -> None:
+    """Exit when Stitch (process `pid`) is gone, even if it crashed. Not by reading stdin until it closes: on Windows a
+    read left pending on a pipe blocks every other use of that handle, and a DLL loading later (PyTorch's, through
+    transformers) checks the standard handles while it holds the loader lock — the whole process froze, no thread
+    could start, and its HTTP server never answered."""
+
+    def alive() -> bool:
+        if sys.platform == "win32":
+            import ctypes
+
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not h:
+                return False
+            try:
+                return k.WaitForSingleObject(h, 0) == 0x102  # WAIT_TIMEOUT: still running
+            finally:
+                k.CloseHandle(h)
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def run() -> None:
+        while alive():
+            time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=run, daemon=True, name="parent-watch").start()
+
+
+PARENT = 0
+
+
 def main() -> None:
+    global PARENT
     p = argparse.ArgumentParser()
     p.add_argument("--model", required=True)
     p.add_argument("--token", default=os.environ.get("STITCH_HARU_TOKEN", ""))
     p.add_argument("--port", type=int, default=0)
+    p.add_argument("--parent", type=int, default=0)
     a = p.parse_args()
+    PARENT = a.parent
     if not a.token:
         say("error", {"message": "no token"})
         sys.exit(2)

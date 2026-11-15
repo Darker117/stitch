@@ -254,7 +254,7 @@ function ensureWorker(): Promise<void> {
     token = randomBytes(18).toString('hex')
     gpuIndex = g.index
     const env = { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: String(g.index), HF_HUB_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', STITCH_HARU_TOKEN: token }
-    const child = spawn(python(), ['-I', workerScript(), '--model', modelDir()], { cwd: root(), windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(python(), ['-I', workerScript(), '--model', modelDir(), '--parent', String(process.pid)], { cwd: root(), windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] })
     proc = child
     let err = ''
     child.stderr?.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-4000)))
@@ -349,12 +349,12 @@ export function stopHaru(): void {
   if (p) {
     try {
       p.stdin?.end()
+      // The venv's python.exe is a launcher with the real interpreter as its child: the whole tree goes.
+      if (p.pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      else p.kill()
     } catch {
       /* gone */
     }
-    setTimeout(() => {
-      if (p.exitCode === null) p.kill()
-    }, 1500)
     changed()
   }
 }

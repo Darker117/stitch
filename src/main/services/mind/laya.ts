@@ -1,7 +1,7 @@
 // Laya — the mind's System 1 (docs/MIND.md §15): Convai Innovations' decision model (Apache-2.0, ModernBERT-large,
 // 421M) in its own Python environment under `~/.stitch/laya` (shared by profiles), installed only when the user asks
 // on the Mind page. CPU by default (~0.2–0.5 s a question), the GPU when chosen (~33 ms). Its weights come from
-// Hugging Face on its first start (~0.8 GB). Runs `resources/mind/laya_server.py` on a loopback port with a token,
+// Hugging Face on its first start (~2.4 GB: all three of its checkpoints). Runs `resources/mind/laya_server.py` on a loopback port with a token,
 // started when a choice is needed and stopped after 30 idle minutes. An engine: removed at once, like model files.
 
 import { app } from 'electron'
@@ -120,11 +120,14 @@ function start(): Promise<boolean> {
   if (starting) return starting
   starting = (async () => {
     if (!existsSync(marker())) return false
+    // One Laya at a time: one that never got ready goes before another starts (they piled up, one every ~20 minutes).
+    if (proc) stopProc()
     setState('starting', { progress: 'Loading Laya' })
     port = await freePort()
     token = randomBytes(18).toString('hex')
     const env = { ...process.env, HF_HOME: join(root(), 'hf'), HF_HUB_DISABLE_TELEMETRY: '1', PYTHONIOENCODING: 'utf-8' }
-    proc = spawn(python(), [script(), '--port', String(port), '--token', token, '--device', device() === 'gpu' ? 'cuda' : 'cpu'], { cwd: root(), windowsHide: true, env, stdio: ['pipe', 'ignore', 'pipe'] })
+    // `--parent`: it ends itself when Stitch is gone (it used to wait for stdin to close, which froze its loading on Windows).
+    proc = spawn(python(), [script(), '--port', String(port), '--token', token, '--parent', String(process.pid), '--device', device() === 'gpu' ? 'cuda' : 'cpu'], { cwd: root(), windowsHide: true, env, stdio: ['pipe', 'ignore', 'pipe'] })
     let err = ''
     proc.stderr?.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-1500)))
     proc.on('close', () => {
@@ -146,6 +149,11 @@ function start(): Promise<boolean> {
       await new Promise((r) => setTimeout(r, 1500))
     }
     if (!proc) setState('error', { error: err.trim().split(/\r?\n/).slice(-2).join(' ') || 'Laya stopped while starting' })
+    else {
+      // Never got ready: it goes (the next question starts a fresh one).
+      stopProc()
+      setState('error', { error: 'Laya didn’t finish loading in 20 minutes.' })
+    }
     return false
   })().finally(() => {
     starting = null
