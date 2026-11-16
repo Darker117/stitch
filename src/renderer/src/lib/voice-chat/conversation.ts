@@ -47,6 +47,7 @@ import { openMic, openPlayer, readAudioFrame, type MicHandle, type PlayerHandle 
 import { speakable } from './clauses'
 import { turnBrain, type TurnBrain } from './turns'
 import { haruBrain } from './haru'
+import { HARU_HOLD } from '@shared/haru'
 import { setCallingChat } from '@/lib/mind-presence'
 import type { SilenceAct } from '@shared/mind/silence'
 
@@ -143,6 +144,8 @@ let callGen = 0
 let brain: TurnBrain | null = null
 
 const voicePatience = (): VoicePatience => useSettings.getState().settings?.voiceChat?.patience ?? 'normal'
+/** The server's turn-taking tuning for the patience; a Haru call also gets how hard Haru is held back (`HARU_HOLD`). */
+const turnTuning = (p: VoicePatience, haru = voiceMode() === 'haru'): Record<string, number> => ({ ...VOICE_PATIENCE[p], ...(haru ? { haruTalk: HARU_HOLD[p].talking, haruPause: HARU_HOLD[p].pause, haruNudge: HARU_HOLD[p].nudge } : {}) })
 // The phone's own voice chat (no PC) takes natural turns only: micro-turns need the PC's streaming recognizer.
 const voiceMode = (): VoiceChatMode => (useOffline.getState().phoneVoice ? 'turns' : (useSettings.getState().settings?.voiceChat?.mode ?? 'turns'))
 let pumpTimer: ReturnType<typeof setInterval> | null = null
@@ -1256,7 +1259,7 @@ export const useVoiceChat = create<State>(() => ({
           if (session.hello) sock.send(JSON.stringify(session.hello))
           // (frames 2: audio slices carry their reply's id — `readAudioFrame`.)
           if (style === 'micro') sock.send(JSON.stringify({ type: 'start', mode: 'duplex', tick: TICK, tts: session.tts, frames: 2 }))
-          else if (style === 'haru') sock.send(JSON.stringify({ type: 'start', mode: 'haru', haru: session.haru, turn: VOICE_PATIENCE[voicePatience()], frames: 2 }))
+          else if (style === 'haru') sock.send(JSON.stringify({ type: 'start', mode: 'haru', haru: session.haru, turn: turnTuning(voicePatience(), true), frames: 2 }))
           else sock.send(JSON.stringify({ type: 'start', tts: session.tts, turn: VOICE_PATIENCE[voicePatience()], frames: 2 }))
           resolve()
         }
@@ -1357,7 +1360,7 @@ export const useVoiceChat = create<State>(() => ({
   },
   async setPatience(p) {
     await useSettings.getState().update({ voiceChat: { patience: p } })
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'turn', turn: VOICE_PATIENCE[p] }))
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'turn', turn: turnTuning(p) }))
   },
   async setMode(m) {
     await useSettings.getState().update({ voiceChat: { mode: m } })

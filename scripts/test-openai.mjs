@@ -19,7 +19,7 @@ const STUBS = {
   store: `export const db = (name) => ({ get: (id) => (globalThis.__db[name] ?? {})[id], list: () => Object.values(globalThis.__db[name] ?? {}), put: () => {}, patch: () => {} })`,
   settings: `export const getSecret = () => 'sk-test'; export const getSettings = () => ({})`,
   ipc: `export const emit = () => {}; export const handle = () => {}`,
-  llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = () => undefined; export const llamaReady = async () => {}; export const llamaState = () => ({ state: 'stopped' })`,
+  llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = () => undefined; export const llamaReady = async () => {}; export const llamaState = () => ({ state: 'stopped' }); export const llamaMayServe = () => true; export const NOT_LOADED = 'not loaded'`,
   electron: `export const app = { getPath: () => globalThis.__tmp }; export const shell = {}`
 }
 await build({

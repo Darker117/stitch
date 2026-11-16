@@ -42,7 +42,7 @@ const STUBS = {
     export const emit = (ch, v) => globalThis.__events.push([ch, JSON.parse(JSON.stringify(v))])
     export const handle = (ch, fn) => { globalThis.__handlers[ch] = fn }`,
   hardware: `export const gpuStats = async () => globalThis.__gpus ?? []`,
-  llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = () => undefined; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }; export const stopLlama = () => { globalThis.__llamaStopped = true; return { state: 'stopped' } }`,
+  llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = () => undefined; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }; export const stopLlama = () => { globalThis.__llamaStopped = true; return { state: 'stopped' } }; export const llamaMayServe = () => true; export const NOT_LOADED = 'not loaded'`,
   lmstudio: `
     export const releaseIdleLmStudio = async () => 0
     export const listLmStudioModels = async () => null

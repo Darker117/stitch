@@ -29,7 +29,7 @@ const STUBS = {
   store: `export const db = (name) => ({ get: (id) => (globalThis.__db[name] ?? {})[id], list: () => Object.values(globalThis.__db[name] ?? {}), put: (d) => d, patch: () => {}, delete: () => {} })`,
   settings: `export const getSecret = () => undefined; export const getSettings = () => ({})`,
   ipc: `export const emit = (c, v) => { (globalThis.__events ??= []).push([c, v]) }; export const handle = () => {}`,
-  llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = () => undefined; export const llamaReady = async () => {}; export const llamaState = () => ({}); export const llamaContinue = async () => null; export const onLlamaStatus = () => {}`,
+  llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = () => undefined; export const llamaReady = async () => {}; export const llamaState = () => ({}); export const llamaContinue = async () => null; export const onLlamaStatus = () => {}; export const llamaMayServe = () => true; export const NOT_LOADED = 'not loaded'`,
   electron: `export const app = { isPackaged: false, getPath: () => globalThis.__tmp, getAppPath: () => globalThis.__tmp, getVersion: () => '0.0.0' }; export const shell = { openExternal: async (u) => { globalThis.__opened = u } }`
 }
 await build({

@@ -14,6 +14,7 @@ import { request as httpsRequest } from 'node:https'
 import { basename, dirname, extname, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import * as fsp from 'node:fs/promises'
 import { promisify } from 'node:util'
 import type { DetectResult, VoiceEngineId, VoiceEngineStatus } from '@shared/ipc'
 import type { Asset, VoiceConnector, VoiceKind } from '@shared/types'
@@ -176,13 +177,17 @@ const serverDest = (): string => join(engineDir(), 'server.py')
 const markerFile = (): string => join(engineDir(), 'install.json')
 const constraintsFile = (): string => join(engineDir(), 'constraints.txt')
 
+/** Where the build keeps server.py (found once a run: it doesn't move). */
+let sourceAt: string | undefined
 function serverSource(): string | undefined {
+  if (sourceAt) return sourceAt
   const candidates = [
     join(process.resourcesPath ?? '', 'voice-server', 'server.py'),
     join(app.getAppPath(), 'resources', 'voice-server', 'server.py'),
     join(__dirname, '../../resources/voice-server/server.py')
   ]
-  return candidates.find((p) => existsSync(p))
+  sourceAt = candidates.find((p) => existsSync(p))
+  return sourceAt
 }
 
 /** The server script next to the venv, refreshed from the build (voice servers a node runs for its mains use it too). */
@@ -213,6 +218,29 @@ function syncServer(): void {
     if (existsSync(to) && readFileSync(to).equals(code)) continue
     mkdirSync(engineDir(), { recursive: true })
     writeFileSync(to, code)
+  }
+}
+
+/**
+ * The same, without blocking the main thread: starting the engine ran it synchronously, and with the drive busy (a
+ * 10 GB model loading from it) its reads held the whole app for 17 s.
+ */
+async function syncServerAsync(): Promise<void> {
+  const src = serverSource()
+  if (!src) {
+    if (await fsp.stat(serverDest()).then(() => true, () => false)) return
+    throw new Error('Voice server script is missing from this build (resources/voice-server/server.py)')
+  }
+  for (const [from, to] of [
+    [src, serverDest()],
+    [join(dirname(src), 'realtime.py'), join(engineDir(), 'realtime.py')]
+  ]) {
+    const code = await fsp.readFile(from).catch(() => null)
+    if (!code) continue
+    const there = await fsp.readFile(to).catch(() => null)
+    if (there?.equals(code)) continue
+    await fsp.mkdir(engineDir(), { recursive: true })
+    await fsp.writeFile(to, code)
   }
 }
 
@@ -1472,7 +1500,7 @@ async function doStart(): Promise<void> {
   if (!isLocalUrl(url)) throw new Error(`The voice server at ${url} is not reachable`)
   if (st.busy === 'installing') throw new Error('A voice engine is still installing')
   if (!isInstalled()) throw new Error('No local voice engine is installed yet — install one in Generate → Voice (or Connectors → Stitch Voice).')
-  syncServer()
+  await syncServerAsync()
 
   const gpu = await plannedGpu()
   st.busy = 'starting'
@@ -1626,7 +1654,7 @@ async function doDownload(id: string, hfToken?: string): Promise<void> {
   if (!engineInstalled(model.engine)) throw new Error(`Install ${LOCAL_ENGINES[model.engine].name} first`)
   // An install or removal is changing the engine's folders: no download until it's done.
   if ([...opPending.keys()].some((k) => k.startsWith('install:') || k.startsWith('remove:'))) throw new Error('The voice engine is being installed or removed — download the model once that is done.')
-  syncServer()
+  await syncServerAsync()
   const prevBusy = st.busy
   if (prevBusy === 'idle') st.busy = 'loading-model'
   st.activity = { label: `Downloading ${model.label}`, model: id, progress: 0, engine: model.engine }

@@ -369,6 +369,27 @@ async function startServer(tts: Record<string, unknown> | undefined): Promise<{ 
   return { url: `ws://127.0.0.1:${body.port}/?token=${encodeURIComponent(body.token)}` }
 }
 
+/** For Haru's voice clip: the voice a pick (else the default voice) speaks with in voice chat. */
+async function clipVoice(pick: VoiceChatPick | undefined): Promise<{ engine: string; name: string; tts: Record<string, unknown> }> {
+  const v = pick ? await resolvePick(pick) : await resolveVoice(undefined)
+  return { engine: v.engine, name: v.name, tts: v.tts }
+}
+
+/** This PC's local voices, fastest engine first — what Haru's clip falls back to when the picked voice can't make one. */
+async function localVoices(): Promise<{ engine: string; name: string; tts: Record<string, unknown> }[]> {
+  const out: { engine: string; name: string; tts: Record<string, unknown> }[] = []
+  if (engineInstalled('kokoro')) {
+    const r = kokoroRequest({})
+    out.push({ engine: 'kokoro', name: KOKORO_VOICES.find((v) => v.id === r.body.voice)?.name ?? String(r.body.voice), tts: r.body })
+  }
+  if (engineInstalled('pocket')) out.push({ engine: 'pocket', name: 'Alba', tts: (await pocketRequest({})).body })
+  if (engineInstalled('qwen3')) {
+    const conn = (db('connectors').list() as VoiceConnector[]).find((x) => x.category === 'voice' && x.kind === 'local-qwen')
+    out.push({ engine: 'qwen3', name: 'Ryan', tts: (await qwenRequest({ voiceId: 'Ryan' }, sizeFor(conn?.model), undefined)).body })
+  }
+  return out
+}
+
 /** What a Haru call lacks of voice chat (its listening writes the user's words into the chat), or null. */
 function haruMissing(): string | null {
   const st = voiceChatStatus()
@@ -378,8 +399,9 @@ function haruMissing(): string | null {
 }
 
 export function registerVoiceChat(): void {
-  // A Haru call's server: the listening half only (Haru speaks itself).
-  setHaruRealtime({ missing: haruMissing, start: () => startServer(undefined) })
+  // A Haru call's server: the listening half only (Haru speaks itself). Its voice clip is read by the voice voice chat
+  // would speak with (else by one of this PC's local voices).
+  setHaruRealtime({ missing: haruMissing, start: () => startServer(undefined), voices: { pick: clipVoice, local: localVoices } })
   // Its packages stay when a voice engine is removed (the env is shared).
   setEnvExtras(() => {
     const m = readMarker()

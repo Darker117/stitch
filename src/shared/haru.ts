@@ -53,7 +53,7 @@ export interface HaruCard {
  * The card for a call: who it is (a character of the user's, else Stitch), who it's talking to, and how they know each
  * other. Its makers' example cards write the persona in the third person, a paragraph or two.
  */
-export function haruCard(input: { name?: string; persona?: string; userName?: string; gender?: 'female' | 'male' }): HaruCard {
+export function haruCard(input: { name?: string; persona?: string; userName?: string; gender?: 'female' | 'male'; backchannel?: HaruCard['backchannel'] }): HaruCard {
   const name = input.name?.trim() || 'Stitch'
   const user = input.userName?.trim() || undefined
   // Its makers' example cards are a couple of paragraphs of who the person is and how they talk: it holds a
@@ -67,11 +67,36 @@ Easygoing and a little playful, and enjoys some friendly teasing. Shares their o
     persona,
     name,
     ...(input.gender ? { gender: input.gender } : {}),
-    backchannel: 'mid',
+    backchannel: input.backchannel ?? 'mid',
     ...(user ? { other_name: user } : {}),
     relationship: user ? `${name} and ${user} know each other well and talk often.` : `${name} and the other person know each other well and talk often.`,
     situation: 'A relaxed voice call. There is no set topic: they catch up and talk about whatever comes up, with questions, quick reactions and some friendly teasing.'
   }
+}
+
+/**
+ * Haru decides on its own when to start talking (its "start speaking" token, EOP, against "stay quiet", PAD), and left to
+ * itself it jumps in at the first breath. Stitch's listening half knows better whether their turn is over (Smart Turn
+ * and the "Wait for me" setting), so while it isn't, the worker pushes the EOP logit down (`DuplexConfig.eop_bias`):
+ * `pause` while they've stopped mid-thought (it can't start), `talking` while they're speaking — a little, so its
+ * "mm-hm"s still come; on Patient it doesn't talk over them at all. Their turn over: `nudge` up for 1.5 s (left alone
+ * it sometimes waited seconds once the hold let go — measured), then 0; Haru already talking: 0.
+ */
+export const HARU_HOLD: Record<'quick' | 'normal' | 'patient', { talking: number; pause: number; nudge: number }> = {
+  quick: { talking: 0, pause: -40, nudge: 3 },
+  normal: { talking: -2.5, pause: -40, nudge: 2 },
+  patient: { talking: -8, pause: -40, nudge: 1.5 }
+}
+
+/** What Haru is doing while a call gets ready (`HaruStatus.step`), in the order it happens. */
+export type HaruStep = 'voice' | 'room' | 'load' | 'warm' | 'conversation'
+
+export const HARU_STEP_LABEL: Record<HaruStep, string> = {
+  voice: 'Making Haru’s voice clip',
+  room: 'Making room on the GPU',
+  load: 'Loading Haru onto the GPU',
+  warm: 'Getting Haru’s kernels ready',
+  conversation: 'Starting the conversation'
 }
 
 /** Haru's side of the voice chat (`voice:haruStatus`, event `voice:haru`). */
@@ -94,6 +119,8 @@ export interface HaruStatus {
   downloadBytes: number
   /** How long a frame takes on the GPU (ms, the last call's average; under 133 keeps up). */
   stepMs?: number
+  /** A call getting ready: what it's doing now, and since when (ms); `gpu` = where it loads. */
+  step?: { step: HaruStep; at: number; startedAt: number }
 }
 
 /** What a Haru call needs beside the realtime server's URL: where the worker is, the card and the voice clip. */

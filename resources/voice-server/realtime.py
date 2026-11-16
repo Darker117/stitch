@@ -40,7 +40,9 @@ own words count as the reply for the echo check, so it leaking into the micropho
     {"type":"turn", "turn":{…}}              new tuning mid-call — turn: {pauseMs, maxPauseMs, hardPauseMs, threshold,
                                              mergeMs} (how long a pause is before Smart Turn is asked, how long an
                                              unfinished thought may pause, the pause that always ends a turn, Smart
-                                             Turn's bar for "done", how soon speaking again carries the turn on)
+                                             Turn's bar for "done", how soon speaking again carries the turn on;
+                                             Haru calls also haruTalk / haruPause / haruNudge: its EOP bias while they
+                                             talk / pause mid-turn / just after their turn — `Conversation.haru_floor`)
     {"type":"voice", "tts":{…}, "lazy"?: bool}  speak with another voice from the next clause; the old voice's model is
                                              unloaded when it's another model, and `lazy` loads the new one only when
                                              the user starts talking (or a clause needs it)
@@ -111,6 +113,10 @@ PATIENCE = 3.5
 # were about to fill, so it goes and their words join the turn before (within this long of that turn's end).
 GRACE_S = 2.0
 GRACE_TURN_S = 12.0
+# A Haru call: they're still talking while their last voiced frame is this recent (else they've paused mid-turn).
+HARU_TALKING_MS = 100.0
+# … and once their turn is over, it's nudged to answer for this long (then left to itself).
+HARU_NUDGE_S = 1.5
 # A phrase that ends on one of these isn't a finished thought ("…and", "…because um"): the pause waits for more —
 # STRONG ones unless it's a question, WEAK ones only when the recognizer put no full stop after them ("I think so.").
 TRAILING_STRONG = {"and", "but", "or", "because", "cause", "plus", "um", "uh", "er", "erm", "uhm"}
@@ -403,6 +409,14 @@ class Conversation:
         self.hard_ms = 2600.0  # silence after which a turn always ends
         self.threshold = 0.5  # Smart Turn's probability at or above which the pause ends the turn
         self.merge_s = MERGE_S
+        # Haru calls: how hard Haru is held back from starting to talk while they speak / while they pause mid-turn
+        # (its EOP logit's bias — `@shared/haru HARU_HOLD`, by the "Wait for me" setting).
+        self.haru_talk = -2.5
+        self.haru_pause = -40.0
+        # … and once their turn is over, how much it's nudged to answer (left alone it sometimes waited seconds after
+        # the hold let go), for HARU_NUDGE_S.
+        self.haru_nudge = 2.0
+        self.haru_nudge_until = 0.0
         # The voice was switched with `lazy`: it loads when the user starts talking (or a clause needs it).
         self.voice_cold = False
         # VAD
@@ -566,8 +580,12 @@ class Conversation:
             self.hard_ms = max(self.max_ms, float(turn.get("hardPauseMs", self.hard_ms)))
             self.threshold = min(0.95, max(0.2, float(turn.get("threshold", self.threshold))))
             self.merge_s = min(4.0, max(0.0, float(turn.get("mergeMs", self.merge_s * 1000)) / 1000))
+            self.haru_talk = min(0.0, max(-60.0, float(turn.get("haruTalk", self.haru_talk))))
+            self.haru_pause = min(0.0, max(-60.0, float(turn.get("haruPause", self.haru_pause))))
+            self.haru_nudge = min(5.0, max(0.0, float(turn.get("haruNudge", self.haru_nudge))))
         except (TypeError, ValueError):
             pass
+        self.haru_floor()
         dbg(f"turn tuning: pause {self.cand_ms:.0f} / {self.max_ms:.0f} / {self.hard_ms:.0f} ms, done >= {self.threshold:.2f}, merge {self.merge_s:.1f} s")
 
     def switch_voice(self, tts: Dict[str, Any], lazy: bool) -> None:
@@ -609,6 +627,27 @@ class Conversation:
         while self.pending.size >= FRAME:
             frame, self.pending = self.pending[:FRAME], self.pending[FRAME:]
             self.on_frame(frame, self.vad(frame))
+            if self.haru is not None:
+                self.haru_floor()
+
+    def haru_floor(self) -> None:
+        """A Haru call: it may start talking only once their turn is over. Left to itself it takes the floor at their
+        first breath; this side knows better (Smart Turn, the "Wait for me" setting), so while their turn goes on its
+        "start speaking" token is pushed down — a little while they're talking (its "mm-hm"s still come), all the way
+        while they've paused mid-thought — and once the turn is decided it's nudged up for a moment (it's Haru's turn
+        now); 0 while Haru is already talking."""
+        h = self.haru
+        if h is None or not h.ready:
+            return
+        if h.speaking:
+            bias = 0.0
+        elif not self.speaking:
+            bias = self.haru_nudge if time.time() < self.haru_nudge_until else 0.0
+        elif self.silence * FRAME_MS < HARU_TALKING_MS:
+            bias = self.haru_talk
+        else:
+            bias = self.haru_pause
+        h.floor(bias)
 
     def vad(self, frame: Any) -> float:
         np = self.np
@@ -680,7 +719,9 @@ class Conversation:
             self.warm()
         # Talking over the reply (or right after cutting it off): people cut in with bursts — "Wait, stop… make it
         # funnier." Answering quickly once the reply has finished is an ordinary turn (it waited 3.5× longer before).
-        self.cut_in = self.playing or now - self.interrupted_at < 1.0
+        # (Not in a Haru call: Haru talks whenever it likes — a greeting as they start — and their turn is what decides
+        # when it may answer, so it's never held to the longer wait.)
+        self.cut_in = (self.playing or now - self.interrupted_at < 1.0) and self.haru is None
         self.over_reply = self.playing or now - self.play_ended < 0.35
         self.send_soon({"type": "vad", "speaking": True, "continues": self.continues})
 
@@ -826,6 +867,7 @@ class Conversation:
         pause_ms = self.silence * FRAME_MS  # how long they had been quiet when the turn ended
         barged, playing, voiced_ms = self.barge, self.playing, self.voiced * FRAME_MS
         self.speaking = False
+        self.haru_floor()
         self.frames = []
         self.run = 0
         self.gen += 1
@@ -840,6 +882,9 @@ class Conversation:
         text = f"{self.last_turn_text} {full}".strip() if self.continues else full
         self.last_turn_text = text
         self.last_turn_at = time.time()
+        if self.haru is not None:
+            self.haru_nudge_until = time.time() + HARU_NUDGE_S
+            self.haru_floor()
         self.send_soon({"type": "vad", "speaking": False})
         self.send_soon({"type": "turn", "text": text, "continues": self.continues, "timing": {"turn": t_turn, "stt": t_stt, "spoke": round((time.time() - self.started) * 1000), "prob": round(prob, 3), "pause": round(pause_ms)}})
 
@@ -1207,6 +1252,7 @@ class HaruLink:
         self.quiet = 0
         self.phrase = ""
         self.pending = b""
+        self.bias = 0.0
 
     def _write(self, kind: int, payload: bytes) -> None:
         if self.writer is not None and not self.writer.is_closing():
@@ -1285,6 +1331,7 @@ class HaruLink:
                 conv.playing = True
                 conv.play_started = time.time()
                 conv.send_soon({"type": "haru_speaking", "speaking": True})
+                conv.haru_floor()
             return
         self.quiet += 1
         if self.speaking and self.quiet >= self.QUIET_FRAMES:
@@ -1293,6 +1340,15 @@ class HaruLink:
             conv.play_ended = time.time()
             self.said()
             conv.send_soon({"type": "haru_speaking", "speaking": False})
+            conv.haru_floor()
+
+    def floor(self, bias: float) -> None:
+        """How hard the worker holds it back from starting to talk (Conversation.haru_floor) — sent when it changes."""
+        if self.closed or not self.ready or abs(bias - self.bias) < 0.01:
+            return
+        self.bias = bias
+        dbg(f"haru floor: eop bias {bias:g}")
+        self._write(1, json.dumps({"type": "floor", "eop_bias": bias}).encode("utf-8"))
 
     def said(self) -> None:
         if self.phrase.strip():

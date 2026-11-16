@@ -12,7 +12,7 @@ import { ChevronDown, Hourglass, Mic, MicOff, X } from 'lucide-react'
 import type { Chat, ID, VoiceChatMode, VoicePatience } from '@shared/types'
 import type { ThinkingEffort } from '@shared/llm-params'
 import { PATIENCE_LABEL, type VoiceChatStatus } from '@shared/voice-chat'
-import type { HaruStatus } from '@shared/haru'
+import { HARU_STEP_LABEL, type HaruStatus } from '@shared/haru'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
@@ -248,7 +248,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
                 <motion.p key="hint" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="text-center text-[12.5px] text-fg-3">
                   {phase === 'connecting'
                     ? mode === 'haru'
-                      ? 'Haru is getting ready…'
+                      ? <HaruStarting status={haruStatus} />
                       : 'Warming up the voice…'
                     : mode === 'haru'
                       ? muted
@@ -418,6 +418,26 @@ function Setup({ status, error, onInstall, onVoices }: { status: VoiceChatStatus
         </>
       )}
     </motion.div>
+  )
+}
+
+/** What a Haru call is doing while it gets ready (`HaruStatus.step`), and how long it's been at it. */
+function HaruStarting({ status }: { status?: HaruStatus }): React.JSX.Element {
+  const [, tick] = useState(0)
+  const step = status?.step
+  useEffect(() => {
+    if (!step) return
+    const t = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [step])
+  if (!step) return <>Haru is getting ready…</>
+  const gpu = status?.gpu?.name
+  const label = gpu && (step.step === 'room' || step.step === 'load') ? HARU_STEP_LABEL[step.step].replace('the GPU', `the ${gpu}`) : HARU_STEP_LABEL[step.step]
+  const secs = Math.max(0, Math.round((Date.now() - step.startedAt) / 1000))
+  return (
+    <>
+      {label}… <span className="tabular-nums">{secs} s</span>
+    </>
   )
 }
 

@@ -11,8 +11,9 @@ answered right away.
 
   python -I haru_worker.py --model <dir with config.json, model.safetensors, tokenizer.json> --parent <Stitch's pid> [--port 0]
   (the token comes in STITCH_HARU_TOKEN; it exits when Stitch is gone)
-  prints `@@ready {"port": N, "device": …}` once the model is loaded (`@@error {"message"}` if it can't be), and
-  `@@call {"active": bool, "step_ms"?}` as calls begin and end
+  prints `@@step {"step": "load" | "warm"}` while it loads, `@@ready {"port": N, "device": …, "load_s", "times"}` once the
+  model is loaded (`@@error {"message"}` if it can't be), and `@@call {"active": bool, "step_ms"?, "prompt_ms"?}` as
+  calls begin and end
 
 Messages both ways: [u8 kind][u32 LE length][payload].
   client → worker
@@ -20,6 +21,7 @@ Messages both ways: [u8 kind][u32 LE length][payload].
               situation?} (rendered with Haru's own template for "language") or a finished system prompt,
               "language"?: "en", "reference": <24 kHz WAV path> | null, "guidance"?: 1.5, "temperature"?: 0.7,
               "speak_first"?: false}
+              {"type":"floor", "eop_bias": x} how much to hold it back from starting to talk (see `floor`)
               → {"type":"bye"} ends the call
     2  PCM16 LE mono 16 kHz microphone audio (any length)
   worker → client
@@ -68,20 +70,78 @@ def pack(kind: int, payload: bytes) -> bytes:
     return struct.pack("<BI", kind, len(payload)) + payload
 
 
+def load_model(model_dir: str, times: dict) -> Any:
+    """Haru's own `haru.models.loaders.load_model` (haru-speech 0.1.1), with the weights going onto the GPU while the
+    rest of its code imports: PyTorch is in after ~2 s, transformers, flash-linear-attention and Haru take ~7 s more,
+    and the 10.5 GB of weights ~7 s — one after the other they were ~16 s, side by side ~10 s. Any surprise (another
+    package version) falls back to `HaruModel.from_pretrained`."""
+    import torch
+
+    times["torch"] = round(time.time() - STARTED, 1)
+    say("step", {"step": "load"})
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    box: dict = {}
+
+    def weights() -> None:
+        try:
+            from safetensors.torch import load_file
+
+            t = time.time()
+            box["state"] = load_file(os.path.join(model_dir, "model.safetensors"), device=str(device))
+            times["weights"] = round(time.time() - t, 1)
+        except BaseException as err:  # noqa: BLE001 — reported by falling back
+            box["error"] = err
+
+    loader = threading.Thread(target=weights, daemon=True, name="weights")
+    loader.start()
+    try:
+        from haru.config import HaruConfig
+        from haru.models.haru import HaruModel
+        from tokenizers import Tokenizer
+        from transformers.initialization import no_init_weights
+
+        times["imports"] = round(time.time() - STARTED, 1)
+        config = HaruConfig.from_file(os.path.join(model_dir, "config.json"))
+        with no_init_weights():
+            model = HaruModel(config)
+        loader.join()
+        if "error" in box:
+            raise box["error"]
+        model.load_state_dict(box.pop("state"), strict=True, assign=True)
+        model.to(device=device)
+        model.tokenizer = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json"))
+        return model.eval().requires_grad_(False)
+    except Exception as err:
+        log(f"loading side by side didn't work ({err}) — the package's own loader instead")
+        loader.join()
+        box.clear()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        from haru import HaruModel as Model
+
+        t = time.time()
+        model = Model.from_pretrained(model_dir)
+        times["weights"] = round(time.time() - t, 1)
+        return model
+
+
 class Worker:
     def __init__(self, model_dir: str, token: str) -> None:
+        self.token = token
+        self.times: dict = {}
+        self.model = load_model(model_dir, self.times)
         import torch
-        from haru import HaruModel
 
         self.torch = torch
-        self.token = token
-        t0 = time.time()
-        self.model = HaruModel.from_pretrained(model_dir)
+        self.times["loaded"] = round(time.time() - STARTED, 1)
         self.device = str(self.model.device)
         self.name = torch.cuda.get_device_name(self.model.device) if self.model.device.type == "cuda" else "CPU"
         self.busy = False
+        say("step", {"step": "warm"})
+        t = time.time()
         self.warm()
-        self.load_s = time.time() - t0
+        self.times["warm"] = round(time.time() - t, 1)
+        self.load_s = time.time() - STARTED
 
     def warm(self) -> None:
         """A few silent frames before the first call: Triton compiles its kernels (the codec's, flash-linear-attention's)
@@ -153,7 +213,7 @@ class Worker:
             self.busy = False
             return
         send_json({"type": "ready", "prompt_ms": prompt_ms, "device": self.name})
-        say("call", {"active": True})
+        say("call", {"active": True, "prompt_ms": prompt_ms})
         step_times: list = []
 
         def out(frame: Any) -> None:
@@ -207,10 +267,13 @@ class Worker:
                 kind, payload = msg
                 if kind == KIND_JSON:
                     try:
-                        if json.loads(payload.decode("utf-8")).get("type") == "bye":
-                            break
+                        m = json.loads(payload.decode("utf-8"))
                     except Exception:
-                        pass
+                        continue
+                    if m.get("type") == "bye":
+                        break
+                    if m.get("type") == "floor":
+                        floor(session, m.get("eop_bias"))
                     continue
                 if kind != KIND_AUDIO or not payload:
                     continue
@@ -279,17 +342,45 @@ class Worker:
         return session, first, round((time.time() - t0) * 1000)
 
 
+def floor(session: Any, bias: Any) -> None:
+    """Hold it back from starting to talk while the other person still has the floor. Haru picks each frame's text token
+    between PAD (stay quiet) and EOP (start speaking) — "often closer than the resolution of bfloat16" — and, left to
+    itself, starts at the first breath mid-sentence. Stitch's listening half knows better (Smart Turn and the user's
+    "Wait for me" setting): it sends a bias for the EOP logit — very negative while their turn isn't over, 0 once it is.
+    Read by the next frame (`DuplexSession._emit` reads its config every frame)."""
+    try:
+        x = float(bias)
+    except (TypeError, ValueError):
+        return
+    if x != x:  # NaN
+        return
+    session.config.eop_bias = min(5.0, max(-60.0, x))
+
+
+def prefetch(path: str) -> None:
+    """Read the weights once in the background while Python imports PyTorch and friends (~9 s): by the time the model
+    loads, they come from the OS file cache instead of the disk (10.5 GB, ~4 s at 2.5 GB/s on this kind of NVMe)."""
+
+    def run() -> None:
+        try:
+            with open(path, "rb", buffering=0) as f:
+                while f.read(64 << 20):
+                    pass
+        except OSError:
+            pass
+
+    threading.Thread(target=run, daemon=True, name="prefetch").start()
+
+
 async def serve(worker: Worker, port: int) -> None:
     server = await asyncio.start_server(worker.handle, "127.0.0.1", port)
     bound = server.sockets[0].getsockname()[1]
-    say("ready", {"port": bound, "device": worker.name, "load_s": round(worker.load_s, 1)})
+    say("ready", {"port": bound, "device": worker.name, "load_s": round(worker.load_s, 1), "times": worker.times})
     log(f"Haru on 127.0.0.1:{bound} ({worker.name}, loaded in {worker.load_s:.1f} s)")
 
-    # It ends when Stitch is gone (Stitch ends it itself otherwise). Never by a read left pending on stdin: on Windows
-    # that blocks other uses of the handle, and a DLL loading meanwhile (Triton compiles kernels mid-call) can freeze
-    # the process — it froze Laya's loading (see watch_parent).
-    if PARENT:
-        watch_parent(PARENT)
+    # It ends when Stitch is gone (watch_parent, started in main before the model loads; Stitch ends it itself
+    # otherwise). Never by a read left pending on stdin: on Windows that blocks other uses of the handle, and a DLL
+    # loading meanwhile (Triton compiles kernels mid-call) can freeze the process — it froze Laya's loading.
     async with server:
         await server.serve_forever()
 
@@ -327,6 +418,7 @@ def watch_parent(pid: int) -> None:
 
 
 PARENT = 0
+STARTED = time.time()
 
 
 def main() -> None:
@@ -341,6 +433,10 @@ def main() -> None:
     if not a.token:
         say("error", {"message": "no token"})
         sys.exit(2)
+    prefetch(os.path.join(a.model, "model.safetensors"))
+    # Stitch going away while it loads ends it too (not only once it serves).
+    if PARENT:
+        watch_parent(PARENT)
     try:
         worker = Worker(a.model, a.token)
     except Exception as err:

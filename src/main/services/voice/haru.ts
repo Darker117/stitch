@@ -3,21 +3,24 @@
 // transformers 5.x, the voice engine's Qwen3-TTS an older one. Installed only when the user asks (the voice chat window),
 // weights through the downloads manager at a pinned revision. `resources/voice-server/haru_worker.py` holds the model
 // on one GPU (the voice GPU when it's big enough) while calls want it: started for a call, stopped 10 minutes after the
-// last one ended, by Free GPU memory, or when Stitch quits (it watches its stdin).
+// last one ended, by Free GPU memory, or when Stitch quits (it watches Stitch's process: `--parent`).
 //
-// A call: `voice:haruStart` → the worker running + the realtime server started (no TTS voice: Haru speaks itself) →
-// the renderer connects to realtime.py and sends `start` with `mode: 'haru'` and this module's `HaruCall` (the worker's
-// port and token, the card, the voice clip) — realtime.py passes the microphone through and the frames back.
+// A call: `voice:haruStart` → the voice clip (made once per voice, before anything frees GPU memory: a local voice
+// makes it on the GPU), the worker loading and the realtime server starting side by side (no TTS voice: Haru speaks
+// itself), each step on `HaruStatus.step` → the renderer connects to realtime.py and sends `start` with `mode: 'haru'`
+// and this module's `HaruCall` (the worker's port and token, the card, the voice clip) — realtime.py passes the
+// microphone through, the frames back, and holds Haru back from talking until the user's turn is over.
 import { app } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, type WriteStream } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Character, CharacterVoice, VoiceChatPick } from '@shared/types'
 import type { VoiceChatSession } from '@shared/voice-chat'
-import { HARU_DOWNLOAD, HARU_FILES, HARU_MIN_GPU, HARU_NEED_FREE, HARU_PACKAGE, HARU_REPO, HARU_REVISION, haruCard, haruLanguage, type HaruCall, type HaruStatus } from '@shared/haru'
+import { HARU_DOWNLOAD, HARU_FILES, HARU_MIN_GPU, HARU_NEED_FREE, HARU_PACKAGE, HARU_REPO, HARU_REVISION, haruCard, haruLanguage, type HaruCall, type HaruStatus, type HaruStep } from '@shared/haru'
 import { emit, handle } from '../../ipc'
+import { log } from '../../log'
 import { getSettings } from '../../settings'
 import { db } from '../../store'
 import { gpuStats } from '../../cluster/hardware'
@@ -25,7 +28,7 @@ import { voiceGpu } from '../gpu'
 import { listDownloads, startHubFile } from '../models/downloads'
 import { ffmpeg, needFfmpeg } from '../music/ffmpeg'
 import { makeRoomForRender } from '../gpu-memory'
-import { fetchUv, LOCAL_ENGINES } from './engine'
+import { engineAudio, fetchUv, LOCAL_ENGINES, type LocalEngineId } from './engine'
 import { speakAudio } from './index'
 
 const MIN = 60_000
@@ -39,6 +42,8 @@ const modelDir = (): string => join(root(), 'model')
 const voicesDir = (): string => join(root(), 'voices')
 const marker = (): string => join(root(), 'installed.json')
 const constraints = (): string => join(root(), 'constraints.txt')
+/** Everything the worker printed on its last run (stderr), for when it stops without saying why. */
+const workerLog = (): string => join(root(), 'worker.log')
 
 interface Marker {
   at: number
@@ -88,6 +93,14 @@ let idleTimer: NodeJS.Timeout | null = null
 let stepMs: number | undefined
 let gpuInfo: HaruStatus['gpu']
 let fit: { fits: boolean; why?: string } = { fits: true }
+/** A call getting ready: the step it's on (`HaruStatus.step`). */
+let step: HaruStatus['step']
+
+function setStep(s: HaruStep | undefined): void {
+  const now = Date.now()
+  step = s ? { step: s, at: now, startedAt: step?.startedAt ?? now } : undefined
+  changed()
+}
 
 function changed(): void {
   emit('voice:haru', haruStatus())
@@ -97,7 +110,7 @@ export function haruStatus(): HaruStatus {
   const installed = !!readMarker() && existsSync(python())
   const model = modelThere()
   const left = HARU_FILES.reduce((n, f) => n + Math.max(0, f.size - Math.max(0, fileSize(join(modelDir(), f.path)))), 0) + (installed ? 0 : HARU_DOWNLOAD - HARU_FILES.reduce((n, f) => n + f.size, 0))
-  return { installed, model, ready: installed && model && fit.fits, state, gpu: gpuInfo, fits: fit.fits, why: fit.why, installing, error: lastError, downloadBytes: left, stepMs }
+  return { installed, model, ready: installed && model && fit.fits, state, gpu: gpuInfo, fits: fit.fits, why: fit.why, installing, error: lastError, downloadBytes: left, stepMs, step }
 }
 
 /** The GPU Haru runs on: the voice GPU when it's big enough, else the biggest that is. */
@@ -243,7 +256,7 @@ function ensureWorker(): Promise<void> {
     if (!g) throw new Error(fit.why)
     state = 'loading'
     lastError = undefined
-    changed()
+    setStep('room')
     // Stitch's own idle models on that card let go (the text engine, the voice engine's, ComfyUI caches).
     await makeRoomForRender([g.index], '').catch(() => [])
     const now = (await gpuStats().catch(() => [])).find((x) => x.index === g.index)
@@ -254,10 +267,23 @@ function ensureWorker(): Promise<void> {
     token = randomBytes(18).toString('hex')
     gpuIndex = g.index
     const env = { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: String(g.index), HF_HUB_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', STITCH_HARU_TOKEN: token }
+    setStep('load')
+    const began = Date.now()
     const child = spawn(python(), ['-I', workerScript(), '--model', modelDir(), '--parent', String(process.pid)], { cwd: root(), windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] })
     proc = child
     let err = ''
-    child.stderr?.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-4000)))
+    let file: WriteStream | null = null
+    try {
+      file = createWriteStream(workerLog())
+      file.on('error', () => (file = null))
+    } catch {
+      file = null
+    }
+    child.stderr?.on('data', (d: Buffer) => {
+      err = (err + d.toString()).slice(-8000)
+      file?.write(d)
+    })
+    child.on('close', () => file?.end())
     await new Promise<void>((resolve, reject) => {
       let buf = ''
       const timer = setTimeout(() => reject(new Error('Haru took too long to load (over 5 minutes).')), 5 * MIN)
@@ -275,10 +301,13 @@ function ensureWorker(): Promise<void> {
           } catch {
             /* a line we don't read */
           }
-          if (m[1] === 'ready') {
+          if (m[1] === 'step') {
+            if (body.step === 'load' || body.step === 'warm') setStep(body.step)
+          } else if (m[1] === 'ready') {
             clearTimeout(timer)
             port = Number(body.port)
             state = 'ready'
+            log('info', 'haru', `loaded on ${String(body.device ?? 'the GPU')} in ${((Date.now() - began) / 1000).toFixed(1)} s`, JSON.stringify(body.times ?? {}))
             // Let go of the GPU even if no call ever comes (the call that wanted it failed to start).
             armIdle()
             changed()
@@ -287,7 +316,7 @@ function ensureWorker(): Promise<void> {
             clearTimeout(timer)
             reject(new Error(String(body.message ?? 'Haru didn’t load')))
           } else if (m[1] === 'call') {
-            onCall(!!body.active, typeof body.step_ms === 'number' ? body.step_ms : undefined)
+            onCall(!!body.active, typeof body.step_ms === 'number' ? body.step_ms : undefined, typeof body.prompt_ms === 'number' ? body.prompt_ms : undefined)
           }
         }
       })
@@ -302,8 +331,9 @@ function ensureWorker(): Promise<void> {
           port = 0
           if (state !== 'off') {
             if (state === 'loading' || state === 'call') {
-              lastError = (err.trim().split(/\r?\n/).filter((l) => !l.startsWith('[haru]')).slice(-2).join(' · ') || `Haru stopped (exit ${code})`).slice(0, 400)
-              console.warn('[haru] worker stopped:', lastError)
+              lastError = stopReason(err, code)
+              const tail = err.trim().split(/\r?\n/).slice(-12).join('\n')
+              console.warn(`[haru] worker stopped (exit ${code}) while ${state === 'loading' ? 'loading' : 'in a call'}: ${lastError}\n${tail}`)
             }
             state = 'off'
             changed()
@@ -324,13 +354,34 @@ function ensureWorker(): Promise<void> {
   })
 }
 
+/** Lines every run prints that never explain anything (PyTorch's and transformers' warnings). */
+const NOISE = /Redirects are currently not supported|causal_conv1d|^\s*warnings\.warn|FutureWarning|UserWarning/
+
+/** Why the worker stopped, in a line: the error it printed, else what its exit code means. */
+function stopReason(err: string, code: number | null): string {
+  const lines = err
+    .trim()
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !l.startsWith('[haru]') && !NOISE.test(l))
+  const said = lines.slice(-2).join(' · ')
+  if (said) return said.slice(0, 400)
+  // Windows' NTSTATUS codes of a native crash (an access violation in a CUDA / Triton library, a stack overflow…).
+  if (code !== null && code >= 0xc0000000) return `Haru crashed (code 0x${code.toString(16)}). Its log: ${workerLog()}`
+  if (code === null) return 'Haru was stopped from outside (its process was ended).'
+  return `Haru stopped without saying why (exit ${code}). Its log: ${workerLog()}`
+}
+
 function armIdle(): void {
   if (idleTimer) clearTimeout(idleTimer)
   idleTimer = setTimeout(() => stopHaru(), KEEP_AFTER_CALL)
 }
 
-function onCall(active: boolean, ms?: number): void {
+function onCall(active: boolean, ms?: number, promptMs?: number): void {
   if (ms !== undefined) stepMs = ms
+  if (active) {
+    if (step) log('info', 'haru', `call ready ${((Date.now() - step.startedAt) / 1000).toFixed(1)} s after it was asked for (its prompt: ${promptMs ?? '?'} ms)`)
+    step = undefined
+  } else if (ms !== undefined) log('info', 'haru', `call ended: ${ms} ms a frame`)
   if (idleTimer) clearTimeout(idleTimer)
   idleTimer = null
   if (proc) state = active ? 'call' : 'ready'
@@ -346,6 +397,7 @@ export function stopHaru(): void {
   proc = null
   port = 0
   state = 'off'
+  step = undefined
   if (p) {
     try {
       p.stdin?.end()
@@ -375,67 +427,150 @@ async function toWav(input: string, out: string): Promise<void> {
   await ffmpeg(ff, ['-y', '-i', input, '-ac', '1', '-ar', '24000', '-t', '90', out])
 }
 
-/**
- * A 24 kHz WAV of the voice a call speaks with: a character's own sample when it has one, else that voice (or the
- * default voice) reading a short passage once — any voice Stitch can speak becomes Haru's. Cached per voice.
- */
-async function referenceFor(pick: VoiceChatPick | undefined): Promise<{ path?: string; name?: string; character?: Character }> {
-  mkdirSync(voicesDir(), { recursive: true })
+const sha = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 16)
+
+/** A voice as voice chat speaks with it (`realtime.ts`): its engine, name and the voice server's request. */
+export interface ClipVoice {
+  engine: string
+  name: string
+  tts: Record<string, unknown>
+}
+
+/** Where a call's clip is (or will be): a character's own sample, else the voice reading the passage, cached per voice. */
+interface ClipPlan {
+  /** The WAV Haru gets. */
+  out?: string
+  /** A character's own sample (converted, not spoken). */
+  sample?: string
+  character?: Character
+  name?: string
+}
+
+function clipPlan(pick: VoiceChatPick | undefined): ClipPlan {
   const character = pick?.key.startsWith('char:') ? (db('characters').get(pick.key.slice(5)) as Character | undefined) : undefined
   const sample = character?.voice?.sampleAssetId ? db('assets').get(character.voice.sampleAssetId) : undefined
-  if (sample?.path && existsSync(sample.path)) {
-    const key = createHash('sha1').update(`${sample.path}|${statSync(sample.path).mtimeMs}`).digest('hex').slice(0, 16)
-    const out = join(voicesDir(), `${key}.wav`)
-    if (!existsSync(out)) await toWav(sample.path, out)
-    return { path: out, name: character?.name, character }
-  }
-  // Any other voice: it reads the passage once (a local engine's, or the account's for ElevenLabs).
+  if (sample?.path && existsSync(sample.path)) return { out: join(voicesDir(), `${sha(`${sample.path}|${statSync(sample.path).mtimeMs}`)}.wav`), sample: sample.path, character, name: character?.name }
+  // The same key as before (clips made by earlier versions are found again).
   let voice: CharacterVoice | undefined
   if (pick) {
     const engine = pick.engine === 'elevenlabs' || pick.engine === 'phone' ? undefined : LOCAL_ENGINES[pick.engine]
     voice = { ...pick.voice, ...(engine && !pick.voice.connectorId ? { connectorId: engine.connectorId } : {}) }
   } else voice = (getSettings().defaultVoice as CharacterVoice | undefined) ?? undefined
-  if (!voice) return {}
-  const key = createHash('sha1').update(JSON.stringify(voice)).digest('hex').slice(0, 16)
-  const out = join(voicesDir(), `${key}.wav`)
-  if (!existsSync(out)) {
-    const { bytes, mime } = await speakAudio(SAMPLE_TEXT, voice)
-    const tmp = join(voicesDir(), `${key}.src.${mime === 'audio/mpeg' ? 'mp3' : 'wav'}`)
-    writeFileSync(tmp, bytes)
+  return { out: voice ? join(voicesDir(), `${sha(JSON.stringify(voice))}.wav`) : undefined, character, name: character?.name ?? pick?.name }
+}
+
+/** That voice reading the passage, as a 24 kHz WAV at `out`: ElevenLabs through its connector, a local voice through the voice server. */
+async function speakClip(v: ClipVoice, out: string): Promise<void> {
+  let bytes: Uint8Array
+  let mp3 = false
+  if (v.engine === 'elevenlabs') {
+    const r = await speakAudio(SAMPLE_TEXT, { connectorId: String(v.tts.key ?? ''), voiceId: String(v.tts.voice ?? '') })
+    bytes = r.bytes
+    mp3 = r.mime === 'audio/mpeg'
+  } else {
+    // Exactly the request voice chat speaks with (a preset goes to its own engine — never to whatever voice connector
+    // happens to be the default: a Qwen3-TTS speaker reached ElevenLabs that way).
+    const { text: _drop, realtime: _rt, ...body } = v.tts
+    bytes = (await engineAudio('/tts', { ...body, text: SAMPLE_TEXT }, undefined, v.engine as LocalEngineId)).bytes
+  }
+  const tmp = `${out}.src.${mp3 ? 'mp3' : 'wav'}`
+  writeFileSync(tmp, bytes)
+  try {
+    await toWav(tmp, out)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
+
+const short = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, ' ').slice(0, 160)
+
+/**
+ * The call's voice clip: a character's own sample, else the picked voice (or the default voice) reading a short passage
+ * once. When that voice can't make one (an ElevenLabs account that's refusing, an engine on another PC that's off,
+ * a voice that's gone), a voice this PC can make stands in — Kokoro, Pocket TTS, then Qwen3-TTS — and the call says
+ * so; with none, Haru speaks in a voice of its own. Never fails the call.
+ */
+async function referenceFor(pick: VoiceChatPick | undefined, plan: ClipPlan, voices: HaruVoices): Promise<{ path?: string; name?: string; character?: Character; note?: string }> {
+  mkdirSync(voicesDir(), { recursive: true })
+  const { out, character, name } = plan
+  if (out && existsSync(out)) return { path: out, name, character }
+  let why = 'no voice picked'
+  let failed: string | undefined
+  if (out) {
     try {
-      await toWav(tmp, out)
-    } finally {
-      rmSync(tmp, { force: true })
+      if (plan.sample) await toWav(plan.sample, out)
+      else {
+        const v = await voices.pick(pick)
+        failed = v.engine
+        await speakClip(v, out)
+      }
+      return { path: out, name, character }
+    } catch (e) {
+      why = short(e)
+      console.warn(`[haru] the voice clip for ${name ?? 'the default voice'} failed: ${why}`)
     }
   }
-  return { path: out, name: character?.name ?? pick?.name, character }
+  for (const v of await voices.local().catch(() => [])) {
+    if (v.engine === failed) continue
+    const alt = join(voicesDir(), `local-${sha(JSON.stringify(v.tts))}.wav`)
+    try {
+      if (!existsSync(alt)) await speakClip(v, alt)
+      return { path: alt, name: v.name, character, note: `${name ?? 'The voice'} couldn’t be used (${why}) — Haru speaks as ${v.name} for now.` }
+    } catch (e) {
+      console.warn(`[haru] the stand-in voice ${v.name} failed too: ${short(e)}`)
+    }
+  }
+  return { character, note: `No voice clip (${why}) — Haru speaks in a voice of its own.` }
 }
 
 // ─── A call ──────────────────────────────────────────────────────────────────
 
 /**
  * What a Haru call needs: the worker loaded, the realtime server running (for the microphone and the listening half
- * that writes the user's words into the chat), the card and the voice clip.
+ * that writes the user's words into the chat), the card and the voice clip. The realtime server starts at once, beside
+ * the rest; the worker loads beside the clip when the clip is already there, else after it (a local voice makes it on
+ * the GPU, and loading Haru frees that GPU's idle models — the voice engine's among them — first).
  */
 async function startCall(rt: HaruRealtime): Promise<VoiceChatSession> {
   // Before 11 GB go onto the GPU: the call needs voice chat's listening too.
   const missing = rt.missing()
   if (missing) throw new Error(missing)
-  const pick = getSettings().voiceChat?.voice ?? undefined
-  const [ref] = await Promise.all([referenceFor(pick).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }) as { error: string }), ensureWorker()])
-  if ('error' in ref) throw new Error(`Haru couldn’t get its voice ready: ${ref.error}`)
-  const c = 'character' in ref ? ref.character : undefined
+  step = undefined
   const settings = getSettings()
-  const card = haruCard({ name: c?.name ?? 'Stitch', persona: c?.description || undefined, userName: settings.userName })
-  const haru: HaruCall = { port, token, card, language: haruLanguage(c?.voice?.language ?? pick?.voice.language), reference: 'path' in ref ? ref.path : undefined, name: card.name }
-  const { url } = await rt.start()
-  return { url, tts: {}, voice: { engine: 'haru', name: card.name, note: ref.path ? undefined : 'No voice clip — Haru speaks in a voice of its own.' }, haru }
+  const pick = settings.voiceChat?.voice ?? undefined
+  const server = rt.start()
+  server.catch(() => {})
+  try {
+    const plan = clipPlan(pick)
+    const cached = !!plan.out && existsSync(plan.out)
+    if (!cached) setStep('voice')
+    const clip = referenceFor(pick, plan, rt.voices)
+    const worker = cached ? ensureWorker() : clip.then(() => ensureWorker())
+    const [ref] = await Promise.all([clip, worker])
+    const c = ref.character
+    const card = haruCard({ name: c?.name ?? 'Stitch', persona: c?.description || undefined, userName: settings.userName, backchannel: settings.voiceChat?.patience === 'patient' ? 'low' : 'mid' })
+    const haru: HaruCall = { port, token, card, language: haruLanguage(c?.voice?.language ?? pick?.voice.language), reference: ref.path, name: card.name }
+    const { url } = await server
+    setStep('conversation')
+    return { url, tts: {}, voice: { engine: 'haru', name: card.name, note: ref.note }, haru }
+  } catch (e) {
+    step = undefined
+    changed()
+    throw e
+  }
 }
 
-/** realtime.ts hands over what voice chat lacks for a Haru call (or null) and how it starts its server (the listening half only). */
+/** Voices as voice chat speaks with them (`realtime.ts`): the picked one (else the default voice), and this PC's local ones. */
+interface HaruVoices {
+  pick: (pick: VoiceChatPick | undefined) => Promise<ClipVoice>
+  local: () => Promise<ClipVoice[]>
+}
+
+/** realtime.ts hands over what voice chat lacks for a Haru call (or null), how it starts its server (the listening half only) and its voices. */
 interface HaruRealtime {
   missing: () => string | null
   start: () => Promise<Pick<VoiceChatSession, 'url'>>
+  voices: HaruVoices
 }
 let realtime: HaruRealtime | null = null
 export function setHaruRealtime(rt: HaruRealtime): void {
