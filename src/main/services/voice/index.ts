@@ -290,7 +290,7 @@ async function speak(req: SpeakRequest): Promise<Asset> {
 
 export function registerVoice(): void {
   seedEngineConnectors()
-  registerVoiceChat()
+  registerVoiceChat({ installEngine: install })
   registerHaru()
   setEnginesProvider(listEngines)
   initEngine()

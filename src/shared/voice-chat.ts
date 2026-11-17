@@ -44,7 +44,12 @@ export function asksSomething(text: string): boolean {
   if (/\?\s*["”')]*$/.test(t)) return true
   // The last sentence (the one that ends the turn).
   const last = t.split(/(?<=[.!?])\s+/).filter(Boolean).pop() ?? t
-  return /^(please |ok(ay)?,? |so,? |hey,? |and )?(what|why|how|when|where|who|whom|whose|which|can|could|would|will|should|shall|do|does|did|is|are|was|were|am|have|has|tell me|show me|give me|let me|let's|help|make|write|play|find|open|turn|set|stop|start|go|read|explain|describe|remind|add|create|generate|draw|paint|change|put|take|send|call|search|look)\b/.test(last)
+  if (/^(please |ok(ay)?,? |so,? |hey,? |and )?(what|why|how|when|where|who|whom|whose|which|can|could|would|will|should|shall|do|does|did|is|are|was|were|am|have|has|tell me|show me|give me|let me|let's|help|make|write|play|find|open|turn|set|stop|start|go|read|explain|describe|remind|add|create|generate|draw|paint|change|put|take|send|call|search|look)\b/.test(last)) return true
+  // … or its last clause: a recognizer often writes a question tacked onto a statement with a comma and a full stop
+  // ("I have never ridden in traffic before, is that scary."). Words that also start relative clauses ("which", "who",
+  // "when", "where") don't count here.
+  const clause = last.split(/,\s*/).pop() ?? ''
+  return last.includes(',') && clause.split(/\s+/).length >= 3 && /^(and |but |so )?(what|why|how|can|could|would|will|should|do|does|did|is|are|was|were|am|have|has)\b/.test(clause)
 }
 
 /** Does this turn stop mid-thought (on "and", "um", "the"…)? The voice server waits for more after those too. */
@@ -55,7 +60,8 @@ export function trailsOff(text: string): boolean {
   const last = w?.[w.length - 1]
   if (!last) return false
   if (/^(and|but|or|because|cause|plus|um|uh|er|erm|uhm)$/.test(last)) return true
-  return /^(so|like|the|a|an|to|of|with|if|then|my|your|our|their|his|her|for|in|on|at|about|which)$/.test(last) && !/[.!]\s*$/.test(t)
+  // (Keep in step with realtime.py's TRAILING_WEAK.)
+  return /^(so|like|the|a|an|to|of|with|if|then|my|your|our|their|his|her|for|in|on|at|about|which|is|are|was|were|am|be|that|whether|than|from|by|into|as|i'm|it's|that's|there's|we're|they're|you're)$/.test(last) && !/[.!]\s*$/.test(t)
 }
 
 /**
@@ -68,7 +74,9 @@ export function speakAfter(patience: VoicePatience, text: string, opts: { prob?:
   const sure = (opts.prob ?? 1) >= 0.8
   let quiet: number
   if (trailsOff(text)) quiet = base + STATEMENT_EXTRA[patience] + 600
-  else if (asksSomething(text) && sure) quiet = base * 0.7
+  // A question hands the turn over by what it says: one Smart Turn wasn't sure of waits the plain wait, not a statement's
+  // (it used to: "What would you get?" at 0.68 was answered 2.1 s after their last word).
+  else if (asksSomething(text)) quiet = sure ? base * 0.7 : base
   else quiet = base + STATEMENT_EXTRA[patience] + (sure ? 0 : 300)
   return Math.round(quiet + Math.max(0, opts.learned ?? 0))
 }
@@ -97,6 +105,23 @@ export interface VoiceChatStatus {
   error?: string
   /** What the install downloads (bytes, about). */
   downloadBytes: number
+  /**
+   * Setting it up also installs Kokoro: no voice on this PC answers in real time yet (Kokoro and Pocket TTS do;
+   * Qwen3-TTS makes each clause whole before a sound comes out). `runtime` = the voice engine's Python and PyTorch
+   * come with it (nothing of the voice engine is here yet).
+   */
+  adds?: { voice: 'kokoro'; bytes: number; runtime?: number }
+}
+
+/** A local voice engine as voice chat's voice picker offers it when it isn't installed (`voice:chatAddVoice` installs it). */
+export interface VoiceChatEngineOffer {
+  id: 'kokoro' | 'pocket' | 'qwen3'
+  name: string
+  /** "Fastest · 54 voices in 9 languages". */
+  hint: string
+  installed: boolean
+  /** About what installing it downloads (bytes). */
+  downloadBytes: number
 }
 
 /** A started conversation: where the renderer connects and the voice it speaks with. */
@@ -117,6 +142,8 @@ export interface VoiceChatVoice {
   engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs' | 'phone' | 'haru'
   name: string
   note?: string
+  /** This voice is slow to answer and a real-time one isn't installed: the call offers to get it (`voice:chatAddVoice`). */
+  offer?: { engine: 'kokoro'; bytes: number }
   tags?: boolean
   /** ElevenLabs: the model it speaks with. */
   model?: string

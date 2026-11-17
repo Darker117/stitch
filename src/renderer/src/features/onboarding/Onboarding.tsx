@@ -209,7 +209,11 @@ export function Onboarding(): React.JSX.Element | null {
       }
       if (on('images')) for (const id of styles) void invoke('styles:install', id).catch((err) => toast.error('Couldn’t download a style', errorText(err)))
       if (on('voice') && studio) void invoke('voicestudio:install').catch((err) => toast.error('Voice studio setup stopped', errorText(err)))
-      if (on('voice') && storyVoices) void invoke('voice:installEngine', 'qwen3').catch((err) => toast.error('Voice engine setup stopped', errorText(err)))
+      if (on('voice') && storyVoices) {
+        // Kokoro first (small, and the voice voice chat answers with in real time), then Qwen3-TTS (clones, designs).
+        void invoke('voice:installEngine', 'kokoro').catch((err) => toast.error('Kokoro setup stopped', errorText(err)))
+        void invoke('voice:installEngine', 'qwen3').catch((err) => toast.error('Voice engine setup stopped', errorText(err)))
+      }
       const m = SETUP_TEXT_MODELS.find((x) => x.id === text)
       if (on('text') && m) {
         void invoke('llama:download', m.repo, m.file).catch((err) => toast.error('Couldn’t download the text model', errorText(err)))
@@ -590,12 +594,13 @@ function SetupProgress({
     )
   if (packs.has('voice') && storyVoices) {
     const qwen = voice?.engines?.find((e) => e.id === 'qwen3')
+    const kokoro = voice?.engines?.find((e) => e.id === 'kokoro')
     items.push(
-      qwen?.installed
-        ? { key: 'voice', title: 'Voices for stories', state: 'done', detail: 'Qwen3-TTS · ready' }
-        : voice?.busy === 'installing' && voice.installing === 'qwen3'
+      qwen?.installed && kokoro?.installed
+        ? { key: 'voice', title: 'Voices for stories and voice chat', state: 'done', detail: 'Kokoro and Qwen3-TTS · ready' }
+        : voice?.busy === 'installing' && (voice.installing === 'qwen3' || voice.installing === 'kokoro')
           ? { key: 'voice', title: 'Voices for stories', state: 'working', detail: voice.activity?.label ?? 'Installing…', progress: voice.activity?.steps ? ((voice.activity.step ?? 1) - 1 + (voice.activity.progress ?? 0.4)) / voice.activity.steps : undefined }
-          : { key: 'voice', title: 'Voices for stories', state: started ? 'working' : 'waiting', detail: 'Qwen3-TTS: clone and design character voices' }
+          : { key: 'voice', title: 'Voices for stories', state: started ? 'working' : 'waiting', detail: 'Kokoro for voice chat, Qwen3-TTS to clone and design character voices' }
     )
   }
   const m = SETUP_TEXT_MODELS.find((x) => x.id === text)

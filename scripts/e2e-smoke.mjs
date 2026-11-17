@@ -5,7 +5,7 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,canvas,canvas-ui,video,scene,chat,plan,story,info,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,canvas,canvas-ui,video,scene,chat,voice,plan,story,info,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 //   --real-llm <OpenAI-compatible base URL> --real-llm-model <id> --only info-real  — a story played on a real text model
 //   with the INFO box (the narrator keeping it, then Stitch), every box printed for a person to judge
@@ -251,7 +251,8 @@ async function main() {
   const fakeVoice = !!only?.has('haru')
   if (fakeVoice) {
     const ve = join(profile, 'voice-engine')
-    for (const f of ['venv/Scripts/python.exe', 'realtime-models/parakeet/config.json', 'realtime-models/parakeet/vocab.txt', 'realtime-models/parakeet/nemo128.onnx', 'realtime-models/parakeet/decoder_joint-model.int8.onnx', 'realtime-models/parakeet/encoder-model.int8.onnx', 'realtime-models/smart-turn/smart-turn-v3.2-cpu.onnx', 'realtime-models/silero/onnx/model.onnx']) {
+    // (venv/Lib/site-packages/onnxruntime: the listening tools count as there only with the recognizer's runtime)
+    for (const f of ['venv/Scripts/python.exe', 'venv/Lib/site-packages/onnxruntime/__init__.py', 'realtime-models/parakeet/config.json', 'realtime-models/parakeet/vocab.txt', 'realtime-models/parakeet/nemo128.onnx', 'realtime-models/parakeet/decoder_joint-model.int8.onnx', 'realtime-models/parakeet/encoder-model.int8.onnx', 'realtime-models/smart-turn/smart-turn-v3.2-cpu.onnx', 'realtime-models/silero/onnx/model.onnx']) {
       mkdirSync(dirname(join(ve, f)), { recursive: true })
       writeFileSync(join(ve, f), '')
     }
@@ -1296,6 +1297,42 @@ async function main() {
       await run(`location.hash = '#/'`)
     } catch (err) {
       check('memory flow', false, err.message)
+    }
+  }
+
+  if (want('voice')) {
+    console.log('\nVoice chat (its voices, stopping it by hand, holding the floor)')
+    try {
+      const st = await run(`return await window.stitch.invoke('voice:chatStatus')`)
+      // (--only haru marks Kokoro installed in the profile; otherwise nothing of the voice engine is here)
+      if (!fakeVoice) check('setting voice chat up brings Kokoro when no voice answers in real time', st?.adds?.voice === 'kokoro' && st.downloadBytes > st.adds.bytes && !st.ready, JSON.stringify(st))
+      const picker = await run(`return await window.stitch.invoke('voice:chatVoices')`)
+      const engines = picker?.engines ?? []
+      check(
+        'the picker gets every local engine, installed or not, with its size',
+        engines.length === 3 && engines.every((e) => e.downloadBytes > 1e8 && e.hint && e.name) && (fakeVoice ? engines.find((e) => e.id === 'kokoro')?.installed === true : engines.every((e) => !e.installed)),
+        JSON.stringify(engines)
+      )
+      const listed = await run(`return JSON.parse((await window.__agentTools.run('set_voice_chat_voice', { voice: 'list' }, {})).text)`)
+      check('the tool lists the engines that aren’t installed', listed?.ok && Array.isArray(listed.notInstalled) && listed.notInstalled.length >= 2 && /add_voice/.test(listed.toInstall ?? ''), JSON.stringify(listed).slice(0, 300))
+      const ask = await run(`return JSON.parse((await window.__agentTools.run('set_voice_chat_voice', { add_voice: 'pocket' }, {})).text)`)
+      check('installing a voice asks first', ask?.needsConfirmation === true && /MB/.test(ask.error ?? ''), JSON.stringify(ask))
+      // A call without audio (natural turns): a reply being thought of is stopped by hand; the floor is held and let go.
+      await run(`await window.stitch.invoke('settings:update', { voiceChat: { mode: 'turns' } }); return true`)
+      await until(`return window.__voiceChat?.getState ? true : false`, 'the call store', 20_000)
+      const chat = await run(`const id = 'vc' + Date.now().toString(36); const now = Date.now(); await window.__stores.db.put('chats', { id, title: 'Voice chat', createdAt: now, updatedAt: now, askBeforeGenerating: false, messages: [] }); return id`)
+      await run(`await window.__voiceChatAttach(${JSON.stringify(chat)}); return true`)
+      await run(`window.__voiceChatTurn('Tell me something about lighthouses.'); return true`)
+      await until(`const s = window.__voiceChat.getState(); return s.phase === 'thinking' || s.phase === 'speaking' ? s.phase : false`, 'a reply under way', 20_000)
+      const stopped = await run(`window.__voiceChat.getState().interrupt(); await new Promise((r) => setTimeout(r, 300)); const s = window.__voiceChat.getState(); return { phase: s.phase, said: s.said }`)
+      check('a tap stops the reply and the call goes on listening', stopped?.phase === 'listening' && !stopped.said, JSON.stringify(stopped))
+      const held = await run(`const v = window.__voiceChat.getState(); v.hold(true); const on = window.__voiceChat.getState().holding; v.hold(false); return { on, off: window.__voiceChat.getState().holding }`)
+      check('the floor is held and let go', held?.on === true && held.off === false, JSON.stringify(held))
+      const msgs = await run(`const c = window.__stores.db.get('chats', ${JSON.stringify(chat)}); return (c?.messages ?? []).map((m) => m.role + ':' + m.content)`)
+      check('their turn is in the chat', Array.isArray(msgs) && msgs[0] === 'user:Tell me something about lighthouses.', JSON.stringify(msgs))
+      await run(`window.__voiceChat.getState().stop(); return true`)
+    } catch (err) {
+      check('voice chat flow', false, err.message)
     }
   }
 

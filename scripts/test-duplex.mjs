@@ -148,6 +148,14 @@ check('normal statement waits past a 1.3 s pause (the test recording)', s > 1400
 check('patient waits longer than normal', vc.speakAfter('patient', "Hey, I'm cleaning.", {}) > s)
 check('quick answers a question at once', vc.speakAfter('quick', 'What time is it?', { prob: 0.9 }) === 0)
 check('what it learned adds on', vc.speakAfter('normal', 'Hello there.', { learned: 900 }) === vc.speakAfter('normal', 'Hello there.') + 900)
+// From real calls (2026-11-17): a question tacked onto a statement, sentences that stop mid-way, an unsure question.
+check('a question after a comma asks', vc.asksSomething('One more thing, I have never ridden in traffic before, is that scary.'))
+check('a relative clause after a comma doesn’t', !vc.asksSomething('I went to the lake, which was nice.'))
+check("'…want to know is' trails off", vc.trailsOff('So what I really want to know is'))
+check("'I know where it is.' doesn't", !vc.trailsOff('I know where it is.'))
+check("'whether' trails off", vc.trailsOff('I was wondering whether'))
+const unsure = vc.speakAfter('normal', 'What would you get?', { prob: 0.68 })
+check('a question Smart Turn wasn’t sure of waits the plain wait, not a statement’s', unsure === 1150 && unsure < s, String(unsure))
 check('an unsure end waits a little more', vc.speakAfter('normal', 'Hello there.', { prob: 0.6 }) > vc.speakAfter('normal', 'Hello there.', { prob: 0.9 }))
 
 console.log('\nwhose turn (gateReply — measured on Gemma 4 E4B: 0 eager / 0 missed / 0 echoes with it)')

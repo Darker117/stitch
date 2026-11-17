@@ -13,17 +13,18 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Character, CharacterVoice, VoiceChatPick, VoiceConnector } from '@shared/types'
-import type { VoiceChatElevenModels, VoiceChatSession, VoiceChatStatus, VoiceChatVoiceOption } from '@shared/voice-chat'
+import type { VoiceChatElevenModels, VoiceChatEngineOffer, VoiceChatSession, VoiceChatStatus, VoiceChatVoiceOption } from '@shared/voice-chat'
 import { tagModel } from '@shared/audio-tags'
 import { emit, handle } from '../../ipc'
 import { getSecret, getSettings, updateSettings } from '../../settings'
 import { db } from '../../store'
 import { elevenBase, elevenModels, elevenVoices } from './elevenlabs'
-import { engineDir, engineInstalled, engineUrl, ensureEngine, envProcessEnv, envPython, installEnvExtra, isLocalUrl, serverScript, setEnvExtras } from './engine'
+import { downloadModel, engineDir, engineInstalled, engineStatus, engineUrl, ensureEngine, envProcessEnv, envPython, installEnvExtra, isLocalUrl, LOCAL_ENGINES, localEngineRunning, modelDownloaded, onEngineChange, runtimeInstalled, serverScript, setEnvExtras } from './engine'
 import { KOKORO_VOICES, kokoroRequest } from './kokoro'
 import { LOCAL_SPEAKERS, qwenRequest, sizeFor } from './local'
 import { POCKET_VOICES, pocketRequest } from './pocket'
 import { setHaruRealtime } from './haru'
+import { detectGpus } from '../system'
 
 const MB = 1024 * 1024
 const DOWNLOAD_BYTES = 680 * MB
@@ -38,7 +39,11 @@ const FILES: [string, string][] = [
   ['smart-turn', 'smart-turn-v3.2-cpu.onnx'],
   ['silero', 'onnx/model.onnx']
 ]
-const SPECS = ['websockets>=13', 'onnx-asr>=0.12']
+// onnxruntime and soxr are named outright: onnx-asr doesn't depend on a runtime (it's an extra) and they had only ever
+// been there because Qwen3-TTS brings them — on a PC with Kokoro or Pocket TTS alone the setup failed at its check
+// ("No module named 'onnxruntime'"), and removing Qwen3-TTS took them away from under a working voice chat.
+const SPECS = ['websockets>=13', 'onnx-asr>=0.12', 'onnxruntime>=1.20', 'soxr>=0.5']
+const MODULES = ['websockets', 'onnx_asr', 'onnxruntime', 'soxr']
 
 const modelsDir = (): string => join(engineDir(), 'realtime-models')
 const markerFile = (): string => join(engineDir(), 'voice-chat.json')
@@ -58,6 +63,16 @@ function readMarker(): Marker | undefined {
   }
 }
 
+/**
+ * The listening tools are really there: set up, and the speech recognizer's runtime still in the environment (it used
+ * to come only with Qwen3-TTS — removing that engine left voice chat "installed" and unable to start).
+ */
+function toolsReady(): boolean {
+  if (!readMarker()) return false
+  if (process.platform !== 'win32') return true
+  return existsSync(join(engineDir(), 'venv', 'Lib', 'site-packages', 'onnxruntime'))
+}
+
 let installing: VoiceChatStatus['installing']
 /** The voice chat server the last session got (the phone relay connects to it). */
 let upstream: { port: number; token: string } | undefined
@@ -72,47 +87,155 @@ function anyEngine(): boolean {
   return engineInstalled('kokoro') || engineInstalled('pocket') || engineInstalled('qwen3')
 }
 
+/**
+ * The local voices that answer in real time: Kokoro (on a GPU or the processor) and Pocket TTS stream as they speak.
+ * Qwen3-TTS makes each clause whole before a sound comes out — seconds of silence a turn. A PC set up with only
+ * Qwen3-TTS (the setup intro's voice pack was just that) had voice chat talking through it, with nothing in the voice
+ * picker but its nine speakers: voice chat's own setup now brings Kokoro, and the picker offers what isn't installed.
+ */
+const fastVoice = (): boolean => engineInstalled('kokoro') || engineInstalled('pocket')
+
+/** About what the voice engine's Python + PyTorch download when nothing of it is here yet. */
+const RUNTIME_BYTES = { gpu: 3000 * MB, cpu: 300 * MB }
+/** This PC has an NVIDIA GPU (the runtime is the CUDA build then) — looked up once, for the setup card's size. */
+let nvidia = true
+
+/** What setting voice chat up adds when no voice here answers in real time: Kokoro (and the runtime under it). */
+function adds(): VoiceChatStatus['adds'] {
+  if (fastVoice()) return undefined
+  return { voice: 'kokoro', bytes: LOCAL_ENGINES.kokoro.downloadBytes, runtime: runtimeInstalled() ? undefined : RUNTIME_BYTES[nvidia ? 'gpu' : 'cpu'] }
+}
+
 export function voiceChatStatus(): VoiceChatStatus {
-  const packages = !!readMarker()
+  const packages = toolsReady()
   const models = FILES.every(([dir, f]) => existsSync(join(modelsDir(), dir, ...f.split('/'))))
   const remote = !isLocalUrl(engineUrl())
   const engine = anyEngine()
-  return { engine, packages, models, ready: engine && packages && models && !remote, remote: remote || undefined, installing, error: lastError, downloadBytes: DOWNLOAD_BYTES }
+  const ready = engine && packages && models && !remote
+  // Once voice chat works, a missing real-time voice is an offer in the call, not a setup step.
+  const more = ready ? undefined : adds()
+  const downloadBytes = (models ? 0 : DOWNLOAD_BYTES) + (more ? more.bytes + (more.runtime ?? 0) : 0)
+  return { engine, packages, models, ready, remote: remote || undefined, installing, error: lastError, downloadBytes, adds: more }
 }
 
 function changed(): void {
   emit('voice:chat', voiceChatStatus())
 }
 
-/** Install the listening tools and download the models (nothing happens silently: the user starts this). */
+/** The first weights of an engine, fetched with it so the first call doesn't wait on a download (Qwen3-TTS: on first use). */
+const FIRST_MODEL: Partial<Record<LocalEngine, string>> = { kokoro: 'kokoro-82m', pocket: 'pocket-english' }
+
+/** What `registerVoiceChat` is given: installing an engine the way Generate → Voice does (with its connector). */
+let installLocal: (id: LocalEngine) => Promise<void> = async () => {
+  throw new Error('The voice engine isn’t ready yet.')
+}
+/** The step shown while an engine installs: the engine's own progress fills in its detail. */
+let engineStep: { label: string; step: number; steps: number } | undefined
+
+function showEngineStep(): void {
+  if (!engineStep) return
+  const a = engineStatus().activity
+  const detail = a ? `${a.label}${a.progress ? ` · ${Math.round(a.progress * 100)}%` : ''}` : undefined
+  if (installing?.label === engineStep.label && installing.detail === detail) return
+  installing = { ...engineStep, detail }
+  changed()
+}
+
+/** A local voice engine and its first voices, as one step of an install. */
+async function installVoice(id: LocalEngine, step: number, steps: number): Promise<void> {
+  const name = ENGINE_LABEL[id]
+  engineStep = { label: `Installing ${name}`, step, steps }
+  showEngineStep()
+  try {
+    if (!engineInstalled(id)) await installLocal(id)
+    const model = FIRST_MODEL[id]
+    if (model && !modelDownloaded(model)) {
+      engineStep = { label: `Downloading ${name}’s voices`, step, steps }
+      showEngineStep()
+      await downloadModel(model)
+    }
+  } finally {
+    engineStep = undefined
+  }
+}
+
+/** The preset an engine speaks with when nothing else is picked. */
+async function firstPick(id: LocalEngine): Promise<VoiceChatPick> {
+  if (id === 'kokoro') {
+    const voice = String(kokoroRequest({}).body.voice)
+    const v = KOKORO_VOICES.find((x) => x.id === voice) ?? KOKORO_VOICES[0]
+    return { key: `kokoro:${v.id}`, engine: 'kokoro', voice: { voiceId: v.id }, name: v.name }
+  }
+  if (id === 'pocket') {
+    const voice = String((await pocketRequest({})).body.voice ?? '')
+    const v = POCKET_VOICES.find((x) => x.id === voice) ?? POCKET_VOICES[0]
+    return { key: `pocket:${v.id}`, engine: 'pocket', voice: { voiceId: v.id }, name: v.name }
+  }
+  const v = LOCAL_SPEAKERS.find((x) => x.id === 'Ryan') ?? LOCAL_SPEAKERS[0]
+  return { key: `qwen3:${v.id}`, engine: 'qwen3', voice: { voiceId: v.id }, name: v.name }
+}
+
+/**
+ * Set voice chat up (nothing happens silently: the user starts this): Kokoro when no voice here answers in real time
+ * (with the voice engine's Python and PyTorch when nothing of it is installed), the listening tools, the listening models.
+ */
 async function install(): Promise<VoiceChatStatus> {
   if (installing) return voiceChatStatus()
   lastError = undefined
-  const steps = 2
+  const voice = adds()
+  const first = voice ? 1 : 0
+  const steps = first + 2
   try {
-    if (!readMarker()) {
-      installing = { label: 'Installing the listening tools', step: 1, steps }
+    if (voice) {
+      await installVoice(voice.voice, 1, steps)
+      // Voice chat speaks with it unless they picked a voice themselves (a default voice on Qwen3-TTS would stay the slow one).
+      if (!getSettings().voiceChat?.voice) updateSettings({ voiceChat: { voice: await firstPick(voice.voice) } })
+    }
+    if (!toolsReady()) {
+      installing = { label: 'Installing the listening tools', step: first + 1, steps }
       changed()
       const r = await installEnvExtra('voice-chat', {
         label: 'Voice chat',
         specs: SPECS,
-        modules: ['websockets', 'onnx_asr'],
+        modules: MODULES,
         dists: ['websockets', 'onnx-asr'],
         onStep: (label) => {
-          installing = { label: 'Installing the listening tools', step: 1, steps, detail: label }
+          installing = { label: 'Installing the listening tools', step: first + 1, steps, detail: label }
           changed()
         }
       })
       writeFileSync(markerFile(), JSON.stringify({ packages: r.packages, bytes: r.bytes, versions: r.versions, installedAt: Date.now() } satisfies Marker, null, 2))
     }
     if (!voiceChatStatus().models) {
-      installing = { label: 'Downloading the listening models', step: 2, steps, detail: '≈ 680 MB' }
+      installing = { label: 'Downloading the listening models', step: first + 2, steps, detail: '≈ 680 MB' }
       changed()
       await downloadModels((line) => {
-        installing = { label: 'Downloading the listening models', step: 2, steps, detail: line }
+        installing = { label: 'Downloading the listening models', step: first + 2, steps, detail: line }
         changed()
       })
     }
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : String(err)
+    throw err
+  } finally {
+    installing = undefined
+    changed()
+  }
+  return voiceChatStatus()
+}
+
+/**
+ * Add a local voice engine from the voice chat window (the picker's rows for engines that aren't installed, the call's
+ * "Get Kokoro" offer) and make it voice chat's voice. The voice engine stops for the install, so the window ends its
+ * call first and starts it again when this is done.
+ */
+async function addVoice(id: LocalEngine): Promise<VoiceChatStatus> {
+  if (!(id in ENGINE_KIND)) throw new Error(`Unknown voice engine '${id}'`)
+  if (installing) return voiceChatStatus()
+  lastError = undefined
+  try {
+    await installVoice(id, 1, 1)
+    updateSettings({ voiceChat: { voice: await firstPick(id) } })
   } catch (err) {
     lastError = err instanceof Error ? err.message : String(err)
     throw err
@@ -182,9 +305,13 @@ async function elevenChoice(c: VoiceConnector): Promise<VoiceChatElevenModels> {
 /** Give the voice server this connector's key (voice chat speaks with it); quiet when voice chat isn't running yet. */
 async function shareKey(c: VoiceConnector): Promise<void> {
   const key = getSecret(c.id)
-  if (!key || !upstream) return
+  // No voice chat server up (never started, or the engine stopped since the last call): the next call's start hands
+  // every key over. This used to go by `upstream` alone, which outlived the engine — picking an ElevenLabs voice after
+  // the engine had stopped failed with "the voice engine is older than this Stitch".
+  if (!key || !upstream || !localEngineRunning()) return
   const res = await fetch(`${engineUrl()}/realtime/secret`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id, key }), signal: AbortSignal.timeout(10_000) }).catch(() => null)
-  if (!res?.ok) throw new Error('The voice engine is older than this Stitch — stop it once (Generate → Voice) so voice chat can use ElevenLabs.')
+  if (!res) return
+  if (!res.ok) throw new Error('The voice engine is older than this Stitch — stop it once (Generate → Voice) so voice chat can use ElevenLabs.')
 }
 
 async function elevenVoice(c: VoiceConnector, voiceId: string, name: string): Promise<Resolved> {
@@ -216,7 +343,7 @@ async function resolveVoice(voice?: CharacterVoice): Promise<Resolved> {
   if (kind === 'local-qwen' && engineInstalled('qwen3')) {
     const r = await qwenRequest(want, sizeFor(conn?.model), undefined)
     const name = r.sampleId ? 'Cloned voice' : r.body.design ? 'Designed voice' : (LOCAL_SPEAKERS.find((s) => s.id === r.body.speaker)?.name ?? 'Ryan')
-    return { engine: 'qwen3', name, note: 'Qwen3-TTS speaks clause by clause — Kokoro and Pocket TTS answer faster.', tts: r.body }
+    return { engine: 'qwen3', name, ...slowVoice(), tts: r.body }
   }
   if (use('kokoro')) {
     const r = kokoroRequest(kind === 'local-kokoro' ? want : {})
@@ -229,9 +356,19 @@ async function resolveVoice(voice?: CharacterVoice): Promise<Resolved> {
   }
   if (engineInstalled('qwen3')) {
     const r = await qwenRequest({ voiceId: 'Ryan' }, '1.7B', undefined)
-    return { engine: 'qwen3', name: 'Ryan', note, tts: r.body }
+    const slow = slowVoice()
+    return { engine: 'qwen3', name: 'Ryan', ...slow, note: note ?? slow.note, tts: r.body }
   }
   throw new Error('Voice chat needs a local voice — install Kokoro (fastest), Pocket TTS or Qwen3-TTS in Generate → Voice.')
+}
+
+/**
+ * What a call on Qwen3-TTS says about its voice: it speaks clause by clause, and when no real-time voice is installed
+ * the call offers Kokoro right there.
+ */
+function slowVoice(): Pick<Resolved, 'note' | 'offer'> {
+  if (fastVoice()) return { note: 'Qwen3-TTS speaks clause by clause — Kokoro and Pocket TTS answer faster.' }
+  return { note: 'Qwen3-TTS makes each sentence whole before you hear it, so replies start late.', offer: { engine: 'kokoro', bytes: LOCAL_ENGINES.kokoro.downloadBytes } }
 }
 
 // ─── Picking the voice in the voice chat window ──────────────────────────────
@@ -260,7 +397,24 @@ function characterPick(c: Character): VoiceChatPick | null {
   return null
 }
 
-async function chatVoiceOptions(): Promise<{ options: VoiceChatVoiceOption[]; current?: string; eleven?: VoiceChatElevenModels }> {
+/** What each local engine is, in the picker's words (its row when it isn't installed). */
+const ENGINE_HINT: Record<LocalEngine, string> = {
+  kokoro: `Fastest · ${KOKORO_VOICES.length} voices`,
+  pocket: 'Fast on the processor · clones',
+  qwen3: 'Clones and designs · slower'
+}
+
+function engineOffers(): VoiceChatEngineOffer[] {
+  return (['kokoro', 'pocket', 'qwen3'] as LocalEngine[]).map((id) => ({
+    id,
+    name: ENGINE_LABEL[id],
+    hint: ENGINE_HINT[id],
+    installed: engineInstalled(id),
+    downloadBytes: LOCAL_ENGINES[id].downloadBytes + (runtimeInstalled() ? 0 : RUNTIME_BYTES[nvidia ? 'gpu' : 'cpu'])
+  }))
+}
+
+async function chatVoiceOptions(): Promise<{ options: VoiceChatVoiceOption[]; current?: string; eleven?: VoiceChatElevenModels; engines: VoiceChatEngineOffer[] }> {
   const options: VoiceChatVoiceOption[] = []
   for (const c of db('characters').list() as Character[]) {
     if (c.fromStory) continue
@@ -286,7 +440,7 @@ async function chatVoiceOptions(): Promise<{ options: VoiceChatVoiceOption[]; cu
     }
     eleven ??= await elevenChoice(c)
   }
-  return { options, current: getSettings().voiceChat?.voice?.key ?? undefined, eleven }
+  return { options, current: getSettings().voiceChat?.voice?.key ?? undefined, eleven, engines: engineOffers() }
 }
 
 /** A picked voice → the voice server request it speaks with (a character's pick is re-read, so edits to them count). */
@@ -318,7 +472,7 @@ async function resolvePick(pick: VoiceChatPick): Promise<VoiceChatSession['voice
   }
   const conn = (db('connectors').list() as VoiceConnector[]).find((x) => x.category === 'voice' && x.kind === 'local-qwen')
   const r = await qwenRequest(p.voice, sizeFor(conn?.model), undefined)
-  return { engine: 'qwen3', name, note: 'Qwen3-TTS speaks clause by clause — Kokoro and Pocket TTS answer faster.', tts: r.body }
+  return { engine: 'qwen3', name, ...slowVoice(), tts: r.body }
 }
 
 /** Switch (and remember) voice chat's voice; null = back to the default voice. */
@@ -398,7 +552,18 @@ function haruMissing(): string | null {
   return null
 }
 
-export function registerVoiceChat(): void {
+export function registerVoiceChat(hooks: { installEngine: (id: 'kokoro' | 'pocket' | 'qwen3') => Promise<void> }): void {
+  installLocal = hooks.installEngine
+  // An engine installing as a step of voice chat's setup: its own steps and download progress show in the card.
+  onEngineChange(showEngineStep)
+  // The voice chat server goes with the engine: nothing connects to (or shares keys with) one that has stopped.
+  onEngineChange(() => {
+    if (upstream && !localEngineRunning()) upstream = undefined
+  })
+  void detectGpus().then(
+    (list) => (nvidia = list.length > 0),
+    () => {}
+  )
   // A Haru call's server: the listening half only (Haru speaks itself). Its voice clip is read by the voice voice chat
   // would speak with (else by one of this PC's local voices).
   setHaruRealtime({ missing: haruMissing, start: () => startServer(undefined), voices: { pick: clipVoice, local: localVoices } })
@@ -411,6 +576,7 @@ export function registerVoiceChat(): void {
   handle('voice:chatInstall', () => install())
   handle('voice:chatStart', (voice) => start(voice))
   handle('voice:chatVoices', () => chatVoiceOptions())
+  handle('voice:chatAddVoice', (engine) => addVoice(engine))
   handle('voice:chatVoice', (pick) => chooseVoice(pick ?? null))
   handle('voice:chatElevenModel', (model) => chooseElevenModel(model))
 }

@@ -1,7 +1,8 @@
 // Voice mode for a chat: the orb, live captions and the call controls over the conversation. Collapsed (the chevron,
 // or leaving the chat) it becomes the floating capsule (`components/shell/voice-float.tsx`) and the call goes on. The
 // conversation itself is `lib/voice-chat` — this only shows it, sets it up the first time (the listening models) and
-// starts / ends it. The header has the voice (picker), how much the model thinks (the chat's effort), the call's
+// starts / ends it. The orb is a control too: a tap (or Space) stops what it's saying, held down it keeps the floor for
+// you — nothing ends your turn until you let go. The header has the voice (picker), how much the model thinks (the chat's effort), the call's
 // settings (how long it waits through pauses, the conversation style), the context ring and the audio devices. In a Haru
 // call (`@shared/haru`) the model is Haru itself: no effort or context, and its own setup card (`HaruSetup`).
 import { useEffect, useState } from 'react'
@@ -71,13 +72,15 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const [status, refresh] = useChatStatus()
   const [installErr, setInstallErr] = useState<string>()
   const phase = useVoiceChat((s) => (s.chatId === chat.id ? s.phase : 'off'))
-  const { muted, heard, said, voice, error, latency, working, tickMs, thinkingSince, lastTurn, mode } = useVoiceChat()
+  const { muted, heard, said, voice, error, latency, working, tickMs, thinkingSince, lastTurn, mode, holding } = useVoiceChat()
   const style = useSettings((s) => (useOffline.getState().phoneVoice ? 'turns' : (s.settings?.voiceChat?.mode ?? 'turns')))
   const haru = style === 'haru'
   const [haruStatus, refreshHaru] = useHaruStatus(haru)
   const [haruErr, setHaruErr] = useState<string>()
+  // A voice being added from the call (the picker's "Get", the Kokoro offer): the voice engine is busy installing it.
+  const adding = !!status?.ready && !!status.installing
   // Haru calls need voice chat's listening (the transcript) and Haru itself.
-  const ready = !!status?.ready && (!haru || !!haruStatus?.ready)
+  const ready = !!status?.ready && !adding && (!haru || !!haruStatus?.ready)
   // A harness agent with a model of its own keeps its own limits.
   const ownModel = engineFor(chat) !== 'stitch' && !usesChatModel(useAgent(chat.agent?.agentId ?? 'stitch'))
   const llm = ownModel ? undefined : (chat.llm ?? areaLlm('chat'))
@@ -103,19 +106,40 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
 
   const end = endVoiceChat
   const toggleMute = (): void => useVoiceChat.getState().setMuted(!useVoiceChat.getState().muted)
+  // The orb / Space: down = stop what it's saying and hold the floor, up = let go (a tap just stops it).
+  const press = (down: boolean): void => useVoiceChat.getState().hold(down)
 
   useEffect(() => {
+    // Not while typing, on a control, or inside a popover / menu / dialog (Esc closes those, Space presses buttons).
+    const elsewhere = (e: KeyboardEvent, controls = false): boolean =>
+      e.target instanceof HTMLElement && !!e.target.closest(`input, textarea, select, [contenteditable], [role="dialog"], [role="menu"], [role="listbox"]${controls ? ', button, a, [role="button"]' : ''}`)
     const key = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || e.repeat) return
-      // Not while typing, and not inside a popover / menu / dialog (Esc closes those).
-      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable], [role="dialog"], [role="menu"], [role="listbox"]')) return
+      if (e.defaultPrevented) return
+      if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey && ready && !elsewhere(e, true)) {
+        e.preventDefault()
+        if (!e.repeat) press(true)
+        return
+      }
+      if (e.repeat || elsewhere(e)) return
       if (e.key === 'Escape') {
         e.preventDefault()
         end()
       } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey && ready) toggleMute()
     }
+    const up = (e: KeyboardEvent): void => {
+      if (e.code === 'Space') press(false)
+    }
+    // Letting go outside the window still lets go.
+    const blur = (): void => press(false)
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    window.addEventListener('keyup', up)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', blur)
+      press(false)
+    }
   }, [ready])
 
   const install = async (): Promise<void> => {
@@ -144,13 +168,19 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const asked = mode === 'turns' && lastTurn && (phase === 'thinking' || phase === 'speaking') && caption?.who !== 'you' ? lastTurn : ''
   const statusLine = !status
     ? ''
-    : !ready
-      ? haru && status.ready
-        ? 'Set up Haru'
-        : 'Set up voice chat'
-      : muted && phase !== 'error'
-        ? 'Muted'
-        : VOICE_LABEL[phase]
+    : adding
+      ? 'Adding a voice'
+      : !ready
+        ? haru && status.ready
+          ? 'Set up Haru'
+          : 'Set up voice chat'
+        : muted && phase !== 'error'
+          ? 'Muted'
+          : holding
+            ? 'Take your time'
+            : VOICE_LABEL[phase]
+  /** Natural turns and micro-turns can be stopped by hand; holding the floor is natural turns'. */
+  const stoppable = ready && mode !== 'haru' && phase !== 'error' && phase !== 'connecting'
 
   return (
     <motion.div
@@ -165,7 +195,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
           <ChevronDown className="size-4.5" />
         </IconButton>
         {/* The voice it speaks with — click to pick another (switches mid-call). */}
-        <AnimatePresence>{voice && <VoiceChatVoicePicker />}</AnimatePresence>
+        <AnimatePresence>{voice && ready && <VoiceChatVoicePicker />}</AnimatePresence>
         <div className="flex items-center gap-1">
           {/* How much the model thinks before it answers (models that think). */}
           {llm && ready && !haru && <EffortPill value={chat.effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} voice className="h-9" />}
@@ -177,7 +207,29 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
       </div>
 
       <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-center px-6 max-md:px-4">
-        <motion.div initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ ...springSoft, opacity: { duration: 0.6, ease } }}>
+        {/* The orb is the call's big button: a tap stops what it's saying, held down it keeps the floor for you. */}
+        <motion.div
+          initial={{ scale: 0.6, opacity: 0 }}
+          animate={{ scale: holding ? 0.94 : 1, opacity: 1 }}
+          transition={{ ...springSoft, opacity: { duration: 0.6, ease } }}
+          role={stoppable ? 'button' : undefined}
+          tabIndex={-1}
+          aria-label={stoppable ? (mode === 'turns' ? 'Stop it talking — hold to keep talking without being answered' : 'Stop it talking') : undefined}
+          aria-pressed={stoppable && mode === 'turns' ? holding : undefined}
+          onPointerDown={
+            stoppable
+              ? (e) => {
+                  if (e.button !== 0) return
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                  if (mode === 'turns') press(true)
+                  else useVoiceChat.getState().interrupt()
+                }
+              : undefined
+          }
+          onPointerUp={stoppable ? () => press(false) : undefined}
+          onPointerCancel={stoppable ? () => press(false) : undefined}
+          className={cn('rounded-full outline-none select-none', stoppable && 'cursor-pointer touch-none')}
+        >
           <VoiceOrb size={compact ? 300 : 420} phase={orbPhase} levels={voiceLevels} muted={muted} className="-my-10 max-md:-my-6" />
         </motion.div>
 
@@ -254,13 +306,19 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
                       ? muted
                         ? 'Unmute to talk'
                         : 'Just talk — Haru listens and talks at the same time'
-                      : phase === 'speaking' || phase === 'thinking'
-                        ? 'It hears you while it talks — just cut in'
-                        : muted
-                          ? 'Unmute to talk'
-                          : mode === 'turns'
-                            ? 'Just start talking — it waits until you’re done'
-                            : 'Just start talking'}
+                      : holding
+                        ? 'It won’t answer until you let go'
+                        : phase === 'speaking' || phase === 'thinking'
+                          ? compact
+                            ? 'It hears you while it talks — cut in, or tap the orb'
+                            : 'It hears you while it talks — cut in, or press Space to stop it'
+                          : muted
+                            ? 'Unmute to talk'
+                            : mode === 'turns'
+                              ? compact
+                                ? 'Just start talking — hold the orb to take your time'
+                                : 'Just start talking — hold Space to take your time'
+                              : 'Just start talking'}
                 </motion.p>
               )}
             </AnimatePresence>
@@ -278,6 +336,24 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
           )}
         </AnimatePresence>
         {voice?.note && ready && <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">{voice.note}</div>}
+        {/* A slow voice and no real-time one on this PC: get Kokoro from here (the call picks up again with it). */}
+        {voice?.offer && ready && mode !== 'haru' && (
+          <Button
+            size="sm"
+            className="mt-2"
+            onClick={() =>
+              void useVoiceChat
+                .getState()
+                .addVoice(voice.offer!.engine)
+                .then(
+                  () => toast.success('Kokoro is installed', 'Voice chat speaks with it now.'),
+                  (err) => toast.error("Couldn't install Kokoro", errorText(err))
+                )
+            }
+          >
+            Get Kokoro — answers in real time · {gb(voice.offer.bytes)}
+          </Button>
+        )}
         {mode === 'haru' && ready && phase !== 'error' && <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">Haru is a conversation model: it talks with you, but can’t do things in the app or look anything up.</div>}
         {/* Duplex asks the model every 0.6 s: a model that takes much longer makes the call slow to react. */}
         {mode === 'micro' && tickMs !== undefined && tickMs > 1500 && ready && phase !== 'error' && (
@@ -388,13 +464,6 @@ function Setup({ status, error, onInstall, onVoices }: { status: VoiceChatStatus
             </Button>
           )}
         </>
-      ) : !status.engine ? (
-        <>
-          <p>Voice chat speaks with a local voice. Install Kokoro (the fastest), Pocket TTS or Qwen3-TTS first.</p>
-          <Button size="sm" className="mt-3" onClick={onVoices}>
-            Open voices
-          </Button>
-        </>
       ) : inst ? (
         <div className="flex items-center gap-3">
           <Loader className="size-8" />
@@ -409,12 +478,24 @@ function Setup({ status, error, onInstall, onVoices }: { status: VoiceChatStatus
         <>
           <p className="text-fg">Talk with the chat's model, out loud.</p>
           <p className="mt-1.5">
-            Voice chat listens on this PC while it talks: every moment the model hears what you just said and decides whether to speak or listen — so it can go “mm-hm”, wait while you think, and stop when you cut in. Ask it to do things in the app and it gets on with them while you keep talking. The listening models download once ({gb(status.downloadBytes)}) and run on the processor.
+            Voice chat listens on this PC while it talks: it waits until you’re done, answers in a voice, goes “mm-hm” while you talk and stops the moment you talk over it. Ask it to do things in the app and it gets on with them while you keep talking.
+          </p>
+          <p className="mt-1.5">
+            {status.adds
+              ? `This sets up Kokoro, the voice that answers in real time (${gb(status.adds.bytes)})${status.adds.runtime ? `, the voice engine it runs in (${gb(status.adds.runtime)})` : ''} and the listening models, which run on the processor.`
+              : 'The listening models download once and run on the processor.'}
           </p>
           {(error || status.error) && <p className="mt-2 text-danger">{error || status.error}</p>}
-          <Button size="sm" variant="primary" className="mt-3" onClick={onInstall}>
-            Download and set up · {gb(status.downloadBytes)}
-          </Button>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="primary" onClick={onInstall}>
+              Download and set up · {gb(status.downloadBytes)}
+            </Button>
+            {status.adds && (
+              <Button size="sm" onClick={onVoices}>
+                Other voices
+              </Button>
+            )}
+          </div>
         </>
       )}
     </motion.div>

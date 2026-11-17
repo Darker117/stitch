@@ -1023,7 +1023,9 @@ export interface IpcInvoke {
   'voice:chatInstall': [[], import('./voice-chat').VoiceChatStatus]
   'voice:chatStart': [[voice?: CharacterVoice], import('./voice-chat').VoiceChatSession]
   /** Voices voice chat can speak with (installed local engines' voices + your characters'), and the one in use. */
-  'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string; eleven?: import('./voice-chat').VoiceChatElevenModels }]
+  'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string; eleven?: import('./voice-chat').VoiceChatElevenModels; engines?: import('./voice-chat').VoiceChatEngineOffer[] }]
+  /** Install a local voice engine from the voice chat window (with its first voices) and make it voice chat's voice. The voice engine restarts: a call in progress ends first. */
+  'voice:chatAddVoice': [[engine: 'kokoro' | 'pocket' | 'qwen3'], import('./voice-chat').VoiceChatStatus]
   /** Switch voice chat to this voice (null = back to the default voice) and remember it; → what to send the call. */
   'voice:chatVoice': [[pick: import('./types').VoiceChatPick | null], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'>]
   /** The ElevenLabs model voice chat speaks with (remembered); → what to send the call when its voice is an ElevenLabs one. */

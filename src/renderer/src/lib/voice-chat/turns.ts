@@ -74,6 +74,8 @@ export interface TurnBrain {
   typed(text: string, attachments: ID[]): void
   /** Something finished in the background: told at the next real pause. False = the caller writes it into the chat. */
   announce(note: string): boolean
+  /** Say a ready-made line now (a newly picked voice saying hello). False = something is being said or heard. */
+  say?(text: string): boolean
   /**
    * Its mind chose to act on the quiet (`@shared/mind/silence`): at the next real pause the agent gets the inner note
    * and decides what, if anything, it says or does. Dropped ('waited') if they start talking first.
@@ -143,6 +145,29 @@ export function turnBrain(ctx: CallContext): TurnBrain {
   let reactSt: ReactState = { startedAt: 0, seen: 0 }
   let reactMind: ReactMind | undefined
   let reacting: { id: string; rate: number } | null = null
+  /** They're talking over the reply: it's turned down at once, and nearly off if they're still talking a moment later. */
+  let deepDuck: ReturnType<typeof setTimeout> | null = null
+  const DUCK = 0.28
+  const DEEP_DUCK = 0.07
+  const DEEP_AFTER = 260
+  function unduck(): void {
+    if (deepDuck) clearTimeout(deepDuck)
+    deepDuck = null
+    ctx.player()?.duck(1)
+    if (reply?.firstSound) ctx.debug('back to full volume')
+  }
+  function duckUnder(): void {
+    const player = ctx.player()
+    player?.duck(DUCK)
+    ctx.debug('they are talking over it — turned down')
+    if (deepDuck) clearTimeout(deepDuck)
+    deepDuck = setTimeout(() => {
+      deepDuck = null
+      if (!userTalking || !reply?.firstSound) return
+      ctx.player()?.duck(DEEP_DUCK)
+      ctx.debug('still talking — turned right down')
+    }, DEEP_AFTER)
+  }
   const reactionsOn = (): boolean => useSettings.getState().settings?.voiceChat?.reactions !== false
   const timer = setInterval(tick, 300)
 
@@ -152,6 +177,8 @@ export function turnBrain(ctx: CallContext): TurnBrain {
    * call has learned.
    */
   function holdFor(text: string, timing?: Record<string, number>): number {
+    // They held the floor and let go: the turn is theirs to hand over — nothing to be sure of.
+    if (timing?.released) return 0
     const p = useSettings.getState().settings?.voiceChat?.patience ?? 'normal'
     const quiet = speakAfter(p, text, { prob: timing?.prob, learned })
     return Math.max(0, quiet - (timing?.pause ?? VOICE_PATIENCE[p].pauseMs))
@@ -255,6 +282,8 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     r.canceled = true
     r.run?.abort()
     ctx.send({ type: 'cancel', id: r.id })
+    if (deepDuck) clearTimeout(deepDuck)
+    deepDuck = null
     lastCut = { at: performance.now(), audible: !!r.firstSound && !r.lines }
     const parts = heardParts(r)
     ctx.debug('cut reply', r.id, keepText ? `kept “${heardText(r)}”` : 'dropped')
@@ -642,14 +671,14 @@ export function turnBrain(ctx: CallContext): TurnBrain {
           // How it feels right now (its mind, when on) for reacting while they talk.
           if (reactionsOn()) void invoke('mind:react').then((m) => (reactMind = m ?? undefined)).catch(() => {})
           carrying = !!ev.continues
-          if (reply?.firstSound) player?.duck(0.28)
+          if (reply?.firstSound) duckUnder()
           else ctx.set({ phase: 'hearing' })
           // Picking up right after a turn (or right after its reply began): that reply is premature — hold it down
           // until the turn is clear (it goes when their words carry the turn on).
           if (ev.continues && reply) player?.duck(0.1)
         } else {
           userTalking = false
-          player?.duck(1)
+          unduck()
           // Held audio waits no longer than the hold (a sound that wasn't a turn — a cough — doesn't keep it back); after
           // speech that carried their turn on, a moment more for the turn that follows (it drops this reply).
           if (held.length && !holdTimer) holdTimer = setTimeout(releaseHeld, Math.max(holdUntil - performance.now(), carrying ? 400 : 0))
@@ -736,8 +765,9 @@ export function turnBrain(ctx: CallContext): TurnBrain {
       r.firstSound = performance.now()
       const latency = Math.round(r.firstSound - lastTurnAt)
       ctx.debug('first sound', latency, 'ms after the turn')
-      ctx.set({ ...(userTalking ? {} : { phase: 'speaking' as const }), ...(lastTurnAt && latency < 60_000 ? { latency } : {}) })
-      if (userTalking) player.duck(0.28)
+      // (Ready-made lines — a newly picked voice saying hello — answer no turn: no latency to show.)
+      ctx.set({ ...(userTalking ? {} : { phase: 'speaking' as const }), ...(lastTurnAt && latency < 60_000 && !r.lines ? { latency } : {}) })
+      if (userTalking) duckUnder()
       ctx.send({ type: 'playback', playing: true })
     }
   }
@@ -749,6 +779,11 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     cut,
     typed,
     announce,
+    say(text) {
+      if (reply || userTalking || ctx.get().phase !== 'listening') return false
+      speakLines([text])
+      return true
+    },
     urge(note) {
       return new Promise<SilenceAct>((resolve) => urges.push({ note, resolve }))
     },
@@ -764,6 +799,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     },
     close() {
       clearInterval(timer)
+      if (deepDuck) clearTimeout(deepDuck)
       dropHeld()
       cut(true)
       notes.length = lines.length = 0

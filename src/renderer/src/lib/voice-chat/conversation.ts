@@ -76,9 +76,23 @@ interface State {
   lastTurn?: string
   /** The call's conversation style. */
   mode: VoiceChatMode
+  /** They're holding the floor (Space or the orb held down): it won't take the turn until they let go. */
+  holding: boolean
   start: (chatId: ID, opts?: { voice?: CharacterVoice; llm?: LlmChoice }) => Promise<void>
   stop: () => void
   setMuted: (m: boolean) => void
+  /** Stop what it's saying or thinking of now (a tap on the orb, Space) — the call goes on, listening. */
+  interrupt: () => void
+  /**
+   * Hold the floor (natural turns): it stops talking, and no pause of theirs ends their turn until `hold(false)` —
+   * then it answers at once.
+   */
+  hold: (on: boolean) => void
+  /**
+   * Install a local voice engine from the call (the picker's rows for engines that aren't on this PC, the "Get Kokoro"
+   * offer) and speak with it: the call ends while the voice engine installs and the window starts it again after.
+   */
+  addVoice: (engine: 'kokoro' | 'pocket' | 'qwen3') => Promise<void>
   /**
    * Speak with another voice (null = the default voice): remembered for voice chat, and a call in progress switches
    * from its next phrase on (the voice server loads it right away).
@@ -110,6 +124,10 @@ export interface CallContext {
 }
 
 const debug = (...args: unknown[]): void => console.debug('[voice-chat]', ...args)
+
+/** What a voice says when it's picked mid-call, so they hear it before they go on. */
+const VOICE_HELLO = ['Okay — this is how I sound now.', 'Here’s this voice. How’s that?', 'Switched. This is me now.']
+let helloAt = 0
 
 // ─── live levels (per frame, outside React) ──────────────────────────────────
 
@@ -1207,6 +1225,7 @@ export const useVoiceChat = create<State>(() => ({
   heard: '',
   said: '',
   mode: 'turns',
+  holding: false,
   async start(chatId, opts = {}) {
     if (get().phase !== 'off') get().stop()
     const gen = ++callGen
@@ -1279,6 +1298,7 @@ export const useVoiceChat = create<State>(() => ({
         return
       }
       mic = input
+      debug('microphone open')
       if (get().muted) mic.setMuted(true)
       // Stitch's mind lives the quiet of this call (`lib/mind-presence`).
       setCallingChat(chatId)
@@ -1333,11 +1353,38 @@ export const useVoiceChat = create<State>(() => ({
     doc = null
     levels.input = levels.output = 0
     setCallingChat(null)
-    set({ phase: 'off', chatId: undefined, heard: '', said: '', working: undefined, thinkingSince: undefined, lastTurn: undefined })
+    set({ phase: 'off', chatId: undefined, heard: '', said: '', working: undefined, thinkingSince: undefined, lastTurn: undefined, holding: false })
   },
   setMuted(m) {
     mic?.setMuted(m)
     set({ muted: m })
+  },
+  interrupt() {
+    const { phase, mode } = get()
+    // Haru talks for itself: talking over it is what stops it.
+    if (mode === 'haru' || (phase !== 'speaking' && phase !== 'thinking')) return
+    debug('stopped by hand')
+    if (brain) brain.cut(true)
+    else {
+      cutReply(true)
+      // Micro-turns: the model is told, or its next moment would carry on where it was stopped.
+      appLines.push('They stopped you mid-sentence. Listen.')
+    }
+    set({ phase: userTalking ? 'hearing' : 'listening', said: '', thinkingSince: undefined })
+  },
+  hold(on) {
+    const { phase, mode, holding } = get()
+    if (on === holding) return
+    if (on && (mode !== 'turns' || phase === 'off' || phase === 'error' || phase === 'connecting')) return
+    if (on) get().interrupt()
+    set({ holding: on })
+    send({ type: 'hold', on })
+    debug(on ? 'holding the floor' : 'let go of the floor')
+  },
+  async addVoice(engine) {
+    // The voice engine stops for the install: the call ends here (the window starts it again once it's in).
+    if (get().phase !== 'off') get().stop()
+    await invoke('voice:chatAddVoice', engine)
   },
   async setVoice(pick) {
     const next = await invoke('voice:chatVoice', pick)
@@ -1348,9 +1395,11 @@ export const useVoiceChat = create<State>(() => ({
       await get().start(chatId, { llm: llmChoice })
       return
     }
-    // The old voice's model is let go now; the new one loads when they next start talking (ready for the reply).
+    // The old voice's model is let go now; the new one loads when they next start talking (ready for the reply) —
+    // or right away for the line it says so they hear what they picked (nothing playing, nobody talking).
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice', tts: next.tts, lazy: true }))
     if (get().phase !== 'off') set({ voice: next.voice })
+    if (pick && get().phase === 'listening') brain?.say?.(VOICE_HELLO[helloAt++ % VOICE_HELLO.length])
   },
   async setElevenModel(model) {
     const next = await invoke('voice:chatElevenModel', model)

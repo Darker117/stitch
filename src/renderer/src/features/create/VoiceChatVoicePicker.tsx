@@ -1,12 +1,13 @@
 // The voice chip at the top of voice mode: which voice the conversation speaks with, and a picker to change it — your
 // characters' voices, the presets of the installed local engines and your ElevenLabs account's voices (with the model
 // they speak with: Eleven v4 Turbo performs audio tags in real time). Picking one switches the call from its next clause
-// on — the old voice's model is let go, the new one loads when you next start talking — and is remembered for voice
-// chat (`voice:chatVoice`).
+// on — the old voice's model is let go, the new one says a line so you hear it — and is remembered for voice chat
+// (`voice:chatVoice`). Local engines that aren't on this PC yet are listed too, with a button that installs them
+// (`voice:chatAddVoice`): a PC set up with Qwen3-TTS alone showed nothing but its nine speakers here.
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, ChevronDown, RotateCcw } from 'lucide-react'
-import type { VoiceChatElevenModels, VoiceChatVoiceOption } from '@shared/voice-chat'
+import { AudioLines, Check, ChevronDown, Download, RotateCcw } from 'lucide-react'
+import type { VoiceChatElevenModels, VoiceChatEngineOffer, VoiceChatVoiceOption } from '@shared/voice-chat'
 import { errorText, invoke, fileUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
@@ -14,6 +15,7 @@ import { useDoc } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { useVoiceChat } from '@/lib/voice-chat/conversation'
 import { Popover, Select } from '@/components/ui/overlay'
+import { Button } from '@/components/ui/button'
 import { SearchField } from '@/components/ui/input'
 import { Avatar } from '@/components/ui/misc'
 import { Loader } from '@/components/ui/loader'
@@ -29,17 +31,45 @@ const GROUPS: { id: VoiceChatVoiceOption['group']; label: string }[] = [
   { id: 'qwen3', label: 'Qwen3-TTS' }
 ]
 
+const size = (bytes: number): string => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`)
+
 function CharacterAvatar({ assetId, name }: { assetId?: string; name: string }): React.JSX.Element {
   const asset = useDoc('assets', assetId)
   const nsfw = useAssetIdNsfw(assetId)
   return <Avatar src={asset ? fileUrl(asset.path) : undefined} name={name} size={22} blur={nsfw.blur} />
 }
 
+/** Voices this PC doesn't have yet: one click installs the engine and switches the call to it. */
+function Offers({ offers, busy, onAdd }: { offers: VoiceChatEngineOffer[]; busy: boolean; onAdd: (e: VoiceChatEngineOffer) => void }): React.JSX.Element | null {
+  if (!offers.length) return null
+  return (
+    <div className="pb-1">
+      <div className="px-2 pt-2 pb-1 text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">More voices · not installed yet</div>
+      {offers.map((e) => (
+        <div key={e.id} className="flex items-center gap-2.5 rounded-xl px-2 py-1.5">
+          <span className="grid size-[22px] shrink-0 place-items-center rounded-full bg-white/[0.06] text-fg-3 [&>svg]:size-3">
+            <Download />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[12.5px] font-medium text-fg-2">{e.name}</span>
+            <span className="block truncate text-[11px] text-fg-3" title={e.hint}>
+              {e.hint}
+            </span>
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => onAdd(e)} title={`Install ${e.name} (about ${size(e.downloadBytes)}) and speak with it — the call pauses while it installs`}>
+            Get · {size(e.downloadBytes)}
+          </Button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function VoiceChatVoicePicker(): React.JSX.Element | null {
   const voice = useVoiceChat((s) => s.voice)
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
-  const [list, setList] = useState<{ options: VoiceChatVoiceOption[]; current?: string; eleven?: VoiceChatElevenModels }>()
+  const [list, setList] = useState<{ options: VoiceChatVoiceOption[]; current?: string; eleven?: VoiceChatElevenModels; engines?: VoiceChatEngineOffer[] }>()
   const [busy, setBusy] = useState<string>()
 
   useEffect(() => {
@@ -53,7 +83,25 @@ export function VoiceChatVoicePicker(): React.JSX.Element | null {
     return GROUPS.map((g) => ({ ...g, items: (list?.options ?? []).filter((o) => o.group === g.id && hit(o)) })).filter((g) => g.items.length)
   }, [list, q])
 
+  // Local engines that aren't on this PC yet (a search looks through voices, not these). With no real-time voice
+  // installed they lead the list — Kokoro is what the person opening this is looking for — else they close it.
+  const offers = q.trim() ? [] : (list?.engines ?? []).filter((e) => !e.installed)
+  const offersFirst = offers.some((e) => e.id === 'kokoro') && !(list?.engines ?? []).some((e) => e.installed && e.id === 'pocket')
+
   if (!voice) return null
+
+  /** Install an engine and speak with it: the call ends while the voice engine installs, then starts again. */
+  const add = (e: VoiceChatEngineOffer): void => {
+    setOpen(false)
+    setQ('')
+    void useVoiceChat
+      .getState()
+      .addVoice(e.id)
+      .then(
+        () => toast.success(`${e.name} is installed`, 'Voice chat speaks with it now.'),
+        (err) => toast.error(`Couldn't install ${e.name}`, errorText(err))
+      )
+  }
 
   const choose = async (o: VoiceChatVoiceOption | null): Promise<void> => {
     setBusy(o?.key ?? 'default')
@@ -107,11 +155,12 @@ export function VoiceChatVoicePicker(): React.JSX.Element | null {
           <SearchField value={q} onChange={setQ} placeholder="Search voices" autoFocus />
         </div>
         <div className="max-h-[min(380px,60vh)] overflow-y-auto px-1.5 pb-1.5">
+          {list && offersFirst && <Offers offers={offers} busy={!!busy} onAdd={add} />}
           {!list ? (
             <div className="grid h-24 place-items-center">
               <Loader className="size-5" />
             </div>
-          ) : !groups.length ? (
+          ) : !groups.length && !offers.length ? (
             <p className="px-3 py-6 text-center text-[12px] text-fg-3">{q ? `No voice matches “${q}”.` : 'No voice can talk in real time yet — add Kokoro, Pocket TTS or Qwen3-TTS in Generate → Voice, or connect ElevenLabs.'}</p>
           ) : (
             groups.map((g) => (
@@ -153,6 +202,7 @@ export function VoiceChatVoicePicker(): React.JSX.Element | null {
               </div>
             ))
           )}
+          {list && !offersFirst && <Offers offers={offers} busy={!!busy} onAdd={add} />}
         </div>
         {/* ElevenLabs voices speak with one model; v4 Turbo answers fastest and performs audio tags. */}
         {list?.eleven && list.eleven.models.length > 0 && (

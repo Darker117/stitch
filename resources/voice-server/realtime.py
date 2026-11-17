@@ -48,6 +48,8 @@ own words count as the reply for the echo check, so it leaking into the micropho
                                              unloaded when it's another model, and `lazy` loads the new one only when
                                              the user starts talking (or a clause needs it)
     {"type":"playback", "playing": bool}     the reply is (not) being heard — interruption rules apply while it is
+    {"type":"hold", "on": bool}              natural turns: they hold the floor (hold-to-talk) — while on, no pause ends
+                                             their turn; letting go ends it at their next breath (`timing.released`)
     {"type":"say", "id", "seq", "text"}      one clause of the reply, in order ("over": true = a reaction said over
                                              the user — "mm-hm", a laugh, "Wait—"; the client doesn't report its
                                              playback, so their speech is never taken as cutting it off)
@@ -108,11 +110,31 @@ FILES: Dict[str, Tuple[str, List[str]]] = {
 
 # Speech that starts this soon after a turn ended carries that turn on (it ended too early) — the default; `turn.mergeMs` tunes it.
 MERGE_S = 1.2
-# A turn that cut into the reply waits this many times longer before asking whether it's over.
-PATIENCE = 3.5
+# Smart Turn judges by sound, and now and then hears a plainly finished question as unfinished ("What would you get?"
+# scored 0.03 — measured on a synthetic voice): when the words are a whole question that doesn't trail off, the turn
+# ends this long after the pause was first judged instead of waiting out the unfinished-thought pause (2.2 s on Normal).
+QUESTION_WAIT_MS = 450.0
+# … and a pause after words that already read as a whole question is judged this early (when the setting's own pause is
+# longer): the answer to "What would you get?" starts a quarter second sooner on Normal, more on Patient. Smart Turn still
+# has to hear it as finished — when it doesn't, the wait above applies.
+QUESTION_PAUSE_MS = 420.0
+# Talking over the reply (or right after cutting it off): the pause that asks whether their turn is over is at least this
+# long — people cut in with bursts ("Wait, stop… make it funnier."). It used to be 3.5× the normal pause, which was
+# 0.9 s when that pause was a quarter second and became 2.4 s on Normal (3.9 s on Patient): after cutting in, they waited
+# over three seconds for an answer (measured: 3.4 s from their last word to its first sound; 1.9 s with this).
+CUT_IN_PAUSE_MS = 900.0
+# A sound under the reply that wasn't an interruption ("mm-hm", a cough, the reply's own echo): once they've been quiet
+# this long it's settled, and the reply goes back to full volume. (It used to wait for the cut-in pause above: a "yeah"
+# of 0.4 s kept the reply turned down for 2.6 s — measured.)
+OVER_QUIET_MS = 280.0
+# Clear voice over the reply for this long with no words recognized yet (mumbled, another language, a first word the
+# recognizer missed): still them — the reply stops.
+NO_WORDS_MS = 550.0
 # Speech this soon after the reply began playing carries the user's turn on too: the reply started into a pause they
 # were about to fill, so it goes and their words join the turn before (within this long of that turn's end).
 GRACE_S = 2.0
+# Holding the floor (hold-to-talk) for longer than this lets go by itself.
+HOLD_MAX_S = 120.0
 GRACE_TURN_S = 12.0
 # A Haru call: they're still talking while their last voiced frame is this recent (else they've paused mid-turn).
 HARU_TALKING_MS = 100.0
@@ -130,7 +152,11 @@ HARU_TALKOVER_S = 1.2
 # A phrase that ends on one of these isn't a finished thought ("…and", "…because um"): the pause waits for more —
 # STRONG ones unless it's a question, WEAK ones only when the recognizer put no full stop after them ("I think so.").
 TRAILING_STRONG = {"and", "but", "or", "because", "cause", "plus", "um", "uh", "er", "erm", "uhm"}
-TRAILING_WEAK = {"so", "like", "the", "a", "an", "to", "of", "with", "if", "then", "my", "your", "our", "their", "his", "her", "for", "in", "on", "at", "about", "which"}
+TRAILING_WEAK = {
+    "so", "like", "the", "a", "an", "to", "of", "with", "if", "then", "my", "your", "our", "their", "his", "her", "for", "in", "on", "at", "about", "which",
+    # "So what I really want to know is —" (Smart Turn heard that as finished, 0.97, and the reply talked into the pause)
+    "is", "are", "was", "were", "am", "be", "that", "whether", "than", "from", "by", "into", "as", "i'm", "it's", "that's", "there's", "we're", "they're", "you're",
+}  # fmt: skip
 
 
 def trails_off(text: str) -> bool:
@@ -155,7 +181,21 @@ MAX_UTTERANCE_S = 14.0
 RUN_UP_S = 0.35
 
 # Short replies that keep the speaker talking rather than take the turn ("mm-hm" while the assistant speaks).
-BACKCHANNEL = {"mm", "mhm", "mmhm", "hmm", "hm", "uh", "huh", "uhhuh", "uh-huh", "yeah", "yep", "yes", "ok", "okay", "right", "sure", "ah", "oh", "aha", "i see", "got it"}
+BACKCHANNEL = {"mm", "mhm", "mmhm", "hmm", "hm", "uh", "huh", "uhhuh", "uh-huh", "yeah", "yep", "yup", "yes", "ok", "okay", "right", "sure", "ah", "oh", "aha", "i", "see", "got", "it", "wow", "nice", "cool"}
+# … and the ways a recognizer writes a hum: "M.", "Mm.", "Hmm", "Mhm", "Uh", "Ah" (an "mm-hm" heard as "M." stopped a story).
+HUM = re.compile(r"[hm]+|u+h+|a+h+|o+h+|u+m+")
+
+
+def backchannel(text_or_words: Any) -> bool:
+    """Only listening sounds — "mm-hm", "yeah", "I see", "oh wow" — nothing that asks for the floor."""
+    w = words(text_or_words) if isinstance(text_or_words, str) else list(text_or_words)
+    if not w or len(w) > 3:
+        return False
+    if not all(x in BACKCHANNEL or HUM.fullmatch(x) for x in w):
+        return False
+    # "I", "see", "got", "it" only as "I see" / "got it" (alone they're the start of something).
+    loose = [x for x in w if x in ("i", "see", "got", "it")]
+    return not loose or " ".join(w) in ("i see", "got it", "oh i see", "ah i see", "okay got it", "ok got it")
 
 
 def log(msg: str) -> None:
@@ -184,12 +224,26 @@ def models_ready() -> bool:
     return all(os.path.isfile(model_path(n, f)) for n, (_, files) in FILES.items() for f in files)
 
 
+_PACKAGES_LOCK = threading.Lock()
+
+
 def packages_ready() -> bool:
     import importlib
     import importlib.util
+    import sys
 
-    importlib.invalidate_caches()
-    return all(importlib.util.find_spec(m) is not None for m in ("websockets", "onnx_asr", "onnxruntime"))
+    mods = ("websockets", "onnx_asr", "onnxruntime")
+    if all(m in sys.modules for m in mods):
+        return True
+    # One look at a time, and the import caches cleared only when something isn't found (see server.engine_available).
+    with _PACKAGES_LOCK:
+        try:
+            if all(importlib.util.find_spec(m) is not None for m in mods):
+                return True
+            importlib.invalidate_caches()
+            return all(importlib.util.find_spec(m) is not None for m in mods)
+        except Exception:
+            return False
 
 
 def download_models(progress: Callable[[str], None] = log) -> None:
@@ -435,6 +489,9 @@ class Conversation:
         self.haru_turn_at = 0.0
         # The voice was switched with `lazy`: it loads when the user starts talking (or a clause needs it).
         self.voice_cold = False
+        # Hold-to-talk: they hold the floor (no pause ends their turn) / they just let go (it ends at their next breath).
+        self.held = False
+        self.released = False
         # VAD
         self.pending = np.zeros(0, dtype=np.float32)
         self.vstate = np.zeros((2, 1, 128), dtype=np.float32)
@@ -459,6 +516,10 @@ class Conversation:
         self.evaluating = False
         self.spec: Optional[Tuple[int, int, int, Any]] = None  # (gen, commit_at, end, future): transcription started early in a pause
         self.incomplete = False
+        # How long an unfinished thought may pause before the turn ends anyway (max_ms; shorter after a whole question).
+        self.wait_ms = self.max_ms
+        # This pause was already judged early (its words read as a whole question).
+        self.asked_early = False
         self.last_partial = 0.0
         self.partial_busy = False
         # Talking over the reply
@@ -583,6 +644,8 @@ class Conversation:
             await self.queue.put((rid, seq, text))
         elif t == "cancel":
             self.canceled.add(str(m.get("id") or ""))
+        elif t == "hold":
+            self.hold(bool(m.get("on")))
         elif t == "turn" and isinstance(m.get("turn"), dict):
             self.tune(m["turn"])
         elif t == "voice" and isinstance(m.get("tts"), dict):
@@ -604,6 +667,21 @@ class Conversation:
             pass
         self.haru_floor()
         dbg(f"turn tuning: pause {self.cand_ms:.0f} / {self.max_ms:.0f} / {self.hard_ms:.0f} ms, done >= {self.threshold:.2f}, merge {self.merge_s:.1f} s")
+
+    def hold(self, on: bool) -> None:
+        """Hold-to-talk (natural turns): while they hold the floor nothing ends their turn — they can stop and think
+        for as long as they like — and letting go hands it over: their turn ends at their next breath (at once when
+        they'd already stopped). Phrases are still read at each pause, so the captions keep up."""
+        if self.duplex or self.haru is not None or on == self.held:
+            return
+        self.held = on
+        dbg(f"floor {'held' if on else 'let go'}")
+        if on:
+            self.released = False
+        elif self.speaking:
+            self.released = True
+            if not self.evaluating and self.silence >= 4:
+                self.evaluate(force=True)
 
     def switch_voice(self, tts: Dict[str, Any], lazy: bool) -> None:
         """Another voice from the next clause on. The old one's model goes when the new voice runs on another model (a
@@ -716,6 +794,8 @@ class Conversation:
             if self.silence:
                 self.silence = 0
                 self.incomplete = False
+                self.wait_ms = self.max_ms
+                self.asked_early = False
                 self.spec = None
         elif prob < 0.35:
             self.silence += 1
@@ -724,16 +804,50 @@ class Conversation:
                 x = self.audio()
                 self.spec = (self.gen, self.commit_at, x.size, self.rt.stt_pool.submit(self.rt.ears.transcribe, x[self.commit_at :]))
         pause = self.silence * FRAME_MS
-        if self.playing and self.barge is None and self.voiced * FRAME_MS >= 220 and time.time() - self.barge_at > 0.2 and self.haru_may_cut():
+        # A sound under the reply that has stopped is settled once (below) — not looked at again and again: with nothing
+        # new to hear, those looks only kept the recognizer busy, and one always being in flight put the settling off
+        # until the turn's own pause ran out (a "yeah" left the reply turned down for over two seconds).
+        settling = self.playing and self.over_reply and self.haru is None and not self.held and pause >= OVER_QUIET_MS
+        if self.playing and self.barge is None and not settling and self.voiced * FRAME_MS >= 220 and time.time() - self.barge_at > 0.2 and self.haru_may_cut():
             self.check_barge()
         if self.evaluating:
             return
-        if self.silence == int(self.cand_ms * (PATIENCE if self.cut_in else 1) / FRAME_MS):
+        if settling and self.barge in (None, "no", "echo"):
+            self.settle_over()
+            if not self.speaking:
+                return
+        if self.released:
+            # They let go of the floor: their turn ends at the first breath.
+            if self.silence >= 4:
+                self.evaluate(force=True)
+            return
+        if self.held and self.samples() > HOLD_MAX_S * SR:
+            self.held = False
+            self.released = True
+            return
+        cand = max(self.cand_ms, CUT_IN_PAUSE_MS) if self.cut_in else self.cand_ms
+        if not self.asked_early and not self.held and QUESTION_PAUSE_MS <= pause < cand - FRAME_MS and self.asked_already():
+            # (Any frame from the early pause on: the phrase's transcription isn't always in by the first one.)
+            self.asked_early = True
             self.evaluate(force=False)
-        elif (self.incomplete and pause >= self.max_ms) or pause >= self.hard_ms:
+        elif self.silence == int(cand / FRAME_MS) and not self.asked_early:
+            self.evaluate(force=False)
+        elif not self.held and ((self.incomplete and pause >= self.wait_ms) or pause >= self.hard_ms):
             self.evaluate(force=True)
         elif not self.silence and time.time() - self.last_partial > 1.2 and not self.partial_busy and self.samples() - self.commit_at > SR:
             self.partial()
+
+    def asked_already(self) -> bool:
+        """The phrase being read in this pause (the transcription that started ~100 ms into it) is in, and it's a whole
+        question — "What would you get?" — not one that trails off ("What do you think about…")."""
+        spec = self.spec
+        if not spec or spec[0] != self.gen or spec[1] != self.commit_at or not spec[3].done():
+            return False
+        try:
+            text = f"{self.committed} {spec[3].result()}".strip()
+        except Exception:
+            return False
+        return text.endswith("?") and not trails_off(text[:-1])
 
     def begin(self) -> None:
         self.speaking = True
@@ -748,6 +862,9 @@ class Conversation:
         self.incomplete = False
         self.barge = None
         self.barge_at = 0.0
+        self.released = False
+        self.wait_ms = self.max_ms
+        self.asked_early = False
         self.over_voiced = self.run if self.playing else 0
         self.last_partial = time.time()
         self.gen += 1
@@ -821,15 +938,15 @@ class Conversation:
         w = words(text)
         voiced_ms = self.cut_voiced()
         if not w:
-            # Clear voice for 0.7 s but no words yet (mumbled, another language, far from the mic): still them.
-            if voiced_ms >= 700:
+            # Clear voice but no words yet (mumbled, another language, far from the mic, a first word missed): still them.
+            if voiced_ms >= NO_WORDS_MS:
                 self.barge = "yes"
                 self.interrupt("")
             else:
                 self.barge = None
         elif self.echo(text):
             self.barge = "echo"
-        elif all(x in BACKCHANNEL for x in w):
+        elif backchannel(w):
             self.barge = None if voiced_ms < 900 else "no"
         elif len(w) == 1 and w[0] in self.recent_said() and voiced_ms < 900:
             # One word the reply itself just said: maybe its echo — look again once more has been heard.
@@ -837,6 +954,44 @@ class Conversation:
         else:
             self.barge = "yes"
             self.interrupt(text)
+
+    # A sound under the reply that has stopped: a last look at what it was. Words that aren't its echo or a "mm-hm" stop
+    # the reply like any interruption; anything else was never a turn — say so now, so the reply goes back to full volume.
+    def settle_over(self) -> None:
+        if self.barge in ("no", "echo"):
+            self.end_aside(self.barge == "no")
+            return
+        self.barge = "checking"
+        self.barge_at = time.time()
+        self.later(self.rt.live_pool.submit(self.rt.ears.transcribe_live, self.audio()), self.over_result, self.gen)
+
+    def over_result(self, text: Any, gen: int) -> None:
+        if gen != self.gen or not self.speaking or self.barge == "yes":
+            return
+        if isinstance(text, Exception):
+            self.barge = None
+            return
+        w = words(text)
+        maybe_echo = self.echo(text) or (len(w) == 1 and w[0] in self.recent_said())
+        if (w and not backchannel(w) and not maybe_echo) or (not w and self.cut_voiced() >= NO_WORDS_MS):
+            self.barge = "yes"
+            self.interrupt(text if w else "")
+            return
+        if not self.silence or not self.playing:
+            # They've started again (it's looked at again as they go on), or the reply ended meanwhile (an ordinary turn).
+            self.barge = None
+            return
+        self.end_aside(bool(w))
+
+    def end_aside(self, said: bool) -> None:
+        dbg("a sound under the reply, not a turn — the reply carries on")
+        self.speaking = False
+        self.frames = []
+        self.run = 0
+        self.gen += 1
+        self.spec = None
+        self.released = False
+        self.send_soon({"type": "vad", "speaking": False, "backchannel": said})
 
     def interrupt(self, text: str) -> None:
         self.playing = False
@@ -897,7 +1052,10 @@ class Conversation:
         if gen != self.gen or not self.speaking:
             return
         prob, text, t_turn, t_stt = result
-        dbg(f"pause judged: {'done' if prob >= self.threshold else 'not done'} ({prob:.2f}, {'forced' if force else f'{self.silence * FRAME_MS:.0f} ms'}) | {text}")
+        if self.held and not force:
+            prob = 0.0  # they hold the floor: this pause isn't the end of their turn, whatever it sounds like
+        released, self.released = self.released and force, False if force else self.released
+        dbg(f"pause judged: {'done' if prob >= self.threshold else 'not done'} ({prob:.2f}, {'let go' if released else 'forced' if force else f'{self.silence * FRAME_MS:.0f} ms'}) | {text}")
         self.committed = f"{self.committed} {text}".strip()
         self.commit_at = end
         resumed = not force and self.silence * FRAME_MS < self.cand_ms * 0.5
@@ -908,11 +1066,19 @@ class Conversation:
         if prob < self.threshold or resumed or trailing:
             # Not done yet ("I was thinking about going to the beach, but…"): keep listening.
             self.incomplete = True
+            said = self.committed.rstrip()
+            # ("What do you think about?" reads as a question and still trails off.)
+            asked = not resumed and not trailing and said.endswith("?") and not trails_off(said[:-1])
+            # The words themselves stop mid-sentence ("…what I really want to know is"): they get the longest pause
+            # there is to find the rest (3.8 s on Normal, not the 2.2 s an unfinished-sounding pause gets).
+            self.wait_ms = min(self.max_ms, self.cand_ms + QUESTION_WAIT_MS) if asked else self.hard_ms if trailing else self.max_ms
+            if asked:
+                dbg("a whole question — not waiting out the long pause")
             if self.committed:
                 self.send_soon({"type": "partial", "text": self.committed})
                 # Words over the reply ("Wait,"): that's an interruption, whatever follows.
                 w = words(self.committed)
-                if self.playing and self.barge != "yes" and w and not all(x in BACKCHANNEL for x in w) and not self.echo(self.committed) and self.haru_may_cut():
+                if self.playing and self.barge != "yes" and w and not backchannel(w) and not self.echo(self.committed) and self.haru_may_cut():
                     self.barge = "yes"
                     self.interrupt(self.committed)
             return
@@ -927,7 +1093,7 @@ class Conversation:
         # Noise, a cough, the reply's own echo, or a quick "mm-hm" under the reply: not a turn. (Only speech that began
         # while the reply could be heard can be its echo — an answer that repeats its words, "The blue one.", is a turn.)
         echoed = self.over_reply and (self.echo(full) or barged == "echo")
-        if not full or voiced_ms < 160 or echoed or (playing and barged != "yes" and all(w in BACKCHANNEL for w in words(full))):
+        if not full or voiced_ms < 160 or echoed or (playing and barged != "yes" and backchannel(full)):
             self.send_soon({"type": "vad", "speaking": False, "backchannel": bool(full)})
             return
         # (Not in a Haru call: Haru talking as their turn ends is a reaction finishing, or its answer already.)
@@ -940,7 +1106,10 @@ class Conversation:
             self.haru_turn_at = time.time()
             self.haru_floor()
         self.send_soon({"type": "vad", "speaking": False})
-        self.send_soon({"type": "turn", "text": text, "continues": self.continues, "timing": {"turn": t_turn, "stt": t_stt, "spoke": round((time.time() - self.started) * 1000), "prob": round(prob, 3), "pause": round(pause_ms)}})
+        timing = {"turn": t_turn, "stt": t_stt, "spoke": round((time.time() - self.started) * 1000), "prob": round(prob, 3), "pause": round(pause_ms)}
+        if released:
+            timing["released"] = 1  # they handed the turn over themselves: the reply needn't wait to be sure
+        self.send_soon({"type": "turn", "text": text, "continues": self.continues, "timing": timing})
 
     # ── duplex: micro-turns ──
     # The microphone is cut into ticks; each tick carries the words committed since the one before. An utterance opens
@@ -1146,9 +1315,16 @@ class Conversation:
         chunks: "asyncio.Queue[Optional[Tuple[Any, int]]]" = asyncio.Queue()
         loop = self.loop
 
+        def stop() -> bool:
+            return rid in self.canceled or self.closed
+
         def produce() -> None:
             try:
-                for audio, sr in self.synthesize(text, lambda: rid in self.canceled or self.closed):
+                # Its reply was dropped or cut while this clause waited its turn: making it anyway held up the next
+                # reply's first words (a voice on the processor took seconds per leftover clause — measured).
+                if stop():
+                    return
+                for audio, sr in self.synthesize(text, stop):
                     loop.call_soon_threadsafe(chunks.put_nowait, (audio, sr))
             except Exception as err:
                 loop.call_soon_threadsafe(chunks.put_nowait, (err, 0))
@@ -1572,6 +1748,10 @@ class Realtime:
             await ws.send(json.dumps({"type": "error", "message": str(err)}))
             await ws.close(4500, "models")
             return
+        # The voice finishes loading before the conversation starts listening. Loading it beside a live conversation
+        # was tried: a cold Kokoro's imports hold the interpreter for seconds at a time, so the listening starved (no
+        # pause judged for 25 s, words lost) and the load itself took four times as long (20 s → 84 s, measured on the
+        # processor). The window says it's warming up meanwhile.
         warming = self.voice_loading
         if warming is not None and not warming.done():
             try:

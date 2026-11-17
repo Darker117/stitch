@@ -841,19 +841,33 @@ def resolve_speaker(speaker: Any, language: str) -> str:
 ENGINE_NAMES = {"qwen3": "Qwen3-TTS", "kokoro": "Kokoro", "pocket": "Pocket TTS"}
 
 
+_AVAILABLE_LOCK = threading.Lock()
+
+
 def engine_available(engine: str) -> bool:
-    """True when the engine's Python package is importable (installed on demand by Stitch)."""
+    """True when the engine's Python package is importable (installed on demand by Stitch).
+
+    Every synthesis asks. An engine that has been loaded is simply there; one that hasn't is looked up one caller at a
+    time, and the import caches are only cleared when the first look finds nothing (it may have been installed since
+    this process started). It used to clear them on every call: voice chat prepares two clauses at once, and one of two
+    lookups running together came back empty now and then — "The Kokoro engine is not installed" for a sentence of a
+    reply whose next sentence spoke fine (seen in a test call), so that sentence was skipped."""
     import importlib
     import importlib.util
 
     mod = ENGINE_MODULES.get(engine)
     if not mod:
         return False
-    try:
-        importlib.invalidate_caches()
-        return importlib.util.find_spec(mod) is not None
-    except Exception:
-        return False
+    if mod in sys.modules:
+        return True
+    with _AVAILABLE_LOCK:
+        try:
+            if importlib.util.find_spec(mod) is not None:
+                return True
+            importlib.invalidate_caches()
+            return importlib.util.find_spec(mod) is not None
+        except Exception:
+            return False
 
 
 def pocket_language(lang: Any) -> str:
@@ -1076,6 +1090,10 @@ class Handler(BaseHTTPRequestHandler):
             fn()
         except BadRequest as err:
             self._json(400, {"error": str(err)})
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            # The caller went away before the answer was written (a status poll that timed out while a voice loaded):
+            # nothing to answer, and nothing worth two tracebacks in the log each time.
+            return
         except Exception as err:  # noqa: BLE001
             traceback.print_exc()
             sys.stdout.flush()

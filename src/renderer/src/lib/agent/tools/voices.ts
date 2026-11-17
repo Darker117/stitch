@@ -396,7 +396,7 @@ const setVoiceChatVoice: AppTool = {
     name: 'set_voice_chat_voice',
     group: 'voices',
     description:
-      'Voice chat’s voice and how it talks (like the voice chip and the settings in the voice chat window). voice: a local engine preset ("Heart", "kokoro:af_heart", "pocket:alba", "qwen3:Ryan"), one of the user’s ElevenLabs voices (by name), one of the user’s characters (their own voice), "default" for the default voice, or "list" to see the choices. eleven_model: the ElevenLabs model its ElevenLabs voices speak with (eleven_v4_turbo = real time with audio tags, the default; eleven_flash_v2_5 = fastest, no tags; eleven_v4 / eleven_v3 = slower to start). patience: how long it waits through the user’s pauses before answering (quick | normal | patient). mode: turns (natural turns, the default) | micro (experimental micro-turns) | haru (Haru-4B, a full-duplex speech-to-speech model that hears and talks at the same time in the picked voice — a conversation partner only: no tools, no agent, not a source of facts; needs ~12 GB of one GPU); a call in progress starts over in the new style. haru: status | install (its own Python + PyTorch + the 10.5 GB model — only with the user’s yes: confirm: true) | remove (its environment and model — confirm: true). A call in progress switches the voice from its next sentence on (the old voice’s model is unloaded, the new one loads when the user next talks; a Haru call starts over with the new voice); everything is remembered for later calls.',
+      'Voice chat’s voice and how it talks (like the voice chip and the settings in the voice chat window). voice: a local engine preset ("Heart", "kokoro:af_heart", "pocket:alba", "qwen3:Ryan"), one of the user’s ElevenLabs voices (by name), one of the user’s characters (their own voice), "default" for the default voice, or "list" to see the choices. eleven_model: the ElevenLabs model its ElevenLabs voices speak with (eleven_v4_turbo = real time with audio tags, the default; eleven_flash_v2_5 = fastest, no tags; eleven_v4 / eleven_v3 = slower to start). patience: how long it waits through the user’s pauses before answering (quick | normal | patient). mode: turns (natural turns, the default) | micro (experimental micro-turns) | haru (Haru-4B, a full-duplex speech-to-speech model that hears and talks at the same time in the picked voice — a conversation partner only: no tools, no agent, not a source of facts; needs ~12 GB of one GPU); a call in progress starts over in the new style. haru: status | install (its own Python + PyTorch + the 10.5 GB model — only with the user’s yes: confirm: true) | remove (its environment and model — confirm: true). add_voice: kokoro | pocket | qwen3 = install a local voice engine that isn’t on this PC yet and speak with it (Kokoro is the one that answers in real time; a download, so only with the user’s yes: confirm: true; "list" shows which are installed); a call in progress pauses while it installs. hold: true / false = hold the floor in a natural-turns call (it stops talking and waits until hold: false), stop: true = stop what it’s saying now. A call in progress switches the voice from its next sentence on (the old voice’s model is unloaded, the new one loads when the user next talks; a Haru call starts over with the new voice); everything is remembered for later calls.',
     parameters: {
       type: 'object',
       properties: {
@@ -405,7 +405,10 @@ const setVoiceChatVoice: AppTool = {
         patience: { type: 'string', enum: ['quick', 'normal', 'patient'] },
         mode: { type: 'string', enum: ['turns', 'micro', 'haru'] },
         haru: { type: 'string', enum: ['status', 'install', 'remove'], description: 'Haru-4B’s setup: what it needs, or install / remove it (confirm: true).' },
-        confirm: { type: 'boolean', description: 'The user said yes (installing or removing Haru).' },
+        add_voice: { type: 'string', enum: ['kokoro', 'pocket', 'qwen3'], description: 'Install this local voice engine and switch voice chat to it (confirm: true).' },
+        hold: { type: 'boolean', description: 'Natural turns, during a call: true = it stops talking and won’t answer until hold: false.' },
+        stop: { type: 'boolean', description: 'During a call: stop what it’s saying now (the call goes on).' },
+        confirm: { type: 'boolean', description: 'The user said yes (installing a voice engine, installing or removing Haru).' },
         reactions: { type: 'boolean', description: 'Natural turns: react while the user talks — "mm-hm", a laugh, a real cut-in now and then (default on).' }
       }
     }
@@ -453,16 +456,39 @@ const setVoiceChatVoice: AppTool = {
       await vc.setMode(str(args.mode) as 'turns' | 'micro' | 'haru')
       changed.mode = args.mode
     }
+    if (args.stop === true) {
+      vc.interrupt()
+      changed.stopped = true
+    }
+    if (typeof args.hold === 'boolean') {
+      useVoiceChat.getState().hold(args.hold)
+      changed.holding = useVoiceChat.getState().holding
+    }
+    const add = str(args.add_voice)
+    if (add === 'kokoro' || add === 'pocket' || add === 'qwen3') {
+      const { engines } = await invoke('voice:chatVoices')
+      const e = engines?.find((x) => x.id === add)
+      if (!e) return fail('This device can’t install voice engines (they live on the PC).')
+      if (e.installed) return ok({ ...changed, note: `${e.name} is already installed — pick one of its voices with voice.` })
+      // A download of hundreds of MB: always the user's own yes, whatever the approval mode.
+      if (args.confirm !== true) return askYes(`Installing ${e.name}`, `downloads about ${(e.downloadBytes / 1024 ** 2).toFixed(0)} MB into Stitch’s voice engine; a voice call in progress pauses while it installs`)
+      void useVoiceChat
+        .getState()
+        .addVoice(add)
+        .catch(() => undefined)
+      return ok({ ...changed, installing: e.name, note: 'Installing in the background — voice chat speaks with it once it’s in (the voice chat window shows the progress).' })
+    }
     if (typeof args.reactions === 'boolean') {
       const { useSettings } = await import('@/stores/settings')
       await useSettings.getState().update({ voiceChat: { reactions: args.reactions } })
       changed.reactions = args.reactions
     }
-    if (!want) return Object.keys(changed).length ? ok(changed) : fail('Say what to change: voice, eleven_model, patience, mode or reactions.')
-    const { options, current, eleven } = await invoke('voice:chatVoices')
+    if (!want) return Object.keys(changed).length ? ok(changed) : fail('Say what to change: voice, eleven_model, patience, mode, reactions, add_voice, hold or stop.')
+    const { options, current, eleven, engines } = await invoke('voice:chatVoices')
     if (/^(list|options|\?)$/i.test(want)) {
       const by = (g: string): string[] => options.filter((o) => o.group === g).map((o) => o.name)
-      return ok({ current: options.find((o) => o.key === current)?.name ?? 'default voice', yourCharacters: by('yours'), kokoro: by('kokoro'), pocketTts: by('pocket'), qwen3Tts: by('qwen3'), elevenLabs: by('elevenlabs'), ...(eleven ? { elevenModel: eleven.model, elevenModels: eleven.models.map((m) => m.value) } : {}) })
+      const missing = (engines ?? []).filter((e) => !e.installed).map((e) => `${e.name} (${e.id}) — ${e.hint}, about ${(e.downloadBytes / 1024 ** 2).toFixed(0)} MB`)
+      return ok({ current: options.find((o) => o.key === current)?.name ?? 'default voice', yourCharacters: by('yours'), kokoro: by('kokoro'), pocketTts: by('pocket'), qwen3Tts: by('qwen3'), elevenLabs: by('elevenlabs'), ...(eleven ? { elevenModel: eleven.model, elevenModels: eleven.models.map((m) => m.value) } : {}), ...(missing.length ? { notInstalled: missing, toInstall: 'add_voice: "<id>" with the user’s yes (confirm: true)' } : {}) })
     }
     if (/^(default|reset|none)$/i.test(want)) {
       await useVoiceChat.getState().setVoice(null)
