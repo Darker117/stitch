@@ -3,12 +3,16 @@
 // here decides anything — no turns, no agent, no text model: realtime.py ("mode": "haru") passes the microphone to
 // Stitch's Haru worker and sends every 133 ms frame of its voice back (reply "haru", one endless stream) with its words
 // (`haru_text`). This writes the conversation into the chat: the user's turns from the listening half (`turn`), Haru's
-// words as they come, one message per stretch of its talking (`ChatMessage.voice.haru`).
+// words as they come, one message per stretch of its talking (`ChatMessage.voice.haru`). Talking over it stops it:
+// its voice eases down as they start, and on `interrupt` what's still queued is dropped (the server hushes the model
+// itself until their turn is over) and its message ends " —".
 import { nanoid } from 'nanoid'
 import type { ChatMessage, ID } from '@shared/types'
 import type { VoiceChatEvent } from '@shared/voice-chat'
 import type { SilenceAct } from '@shared/mind/silence'
+import { toast } from '@/stores/toast'
 import { readAudioFrame } from './audio'
+import { rememberCall } from './haru-memory'
 import type { CallContext } from './conversation'
 import type { TurnBrain } from './turns'
 
@@ -16,10 +20,15 @@ import type { TurnBrain } from './turns'
 const NEW_MESSAGE_FRAMES = 22
 /** A frame slower than this on the GPU can't keep up with the call (133 ms is the frame). */
 const SLOW_MS = 125
+/** GPU memory free under this (MB): the card is full — another program's or a render's models — and everything on it crawls. */
+const FULL_MB = 350
+/** The notes this writes on the call (so it only ever clears its own). */
+const NOTE = { slow: 'slow', lost: 'lost' } as const
 
 const spaced = (a: string, b: string): string => (a ? a + b : b.replace(/^\s+/, ''))
 
 export function haruBrain(ctx: CallContext): TurnBrain {
+  const began = Date.now()
   let ready = false
   let speaking = false
   let userTalking = false
@@ -30,6 +39,51 @@ export function haruBrain(ctx: CallContext): TurnBrain {
   let theirsSince = false
   let lastUserMsg: ID | null = null
   let said = ''
+  /** Reports in a row that were too slow, the note showing ('' = none) and when a "skipped" note goes. */
+  let slowRun = 0
+  let note: '' | (typeof NOTE)[keyof typeof NOTE] = ''
+  let noteTimer: ReturnType<typeof setTimeout> | null = null
+
+  function setNote(kind: typeof note, text?: string): void {
+    if (noteTimer) clearTimeout(noteTimer)
+    noteTimer = null
+    if (!kind && !note) return
+    note = kind
+    ctx.set({ error: kind ? text : undefined })
+  }
+
+  /** How it's keeping up (every ~5 s, and at once when frames were let go). One slow report is a hiccup — another
+   *  program's burst on the GPU — and it catches up by itself; the note comes when it stays slow, and goes when it's fine. */
+  function stats(ev: Extract<VoiceChatEvent, { type: 'haru_stats' }>): void {
+    ctx.set({ tickMs: ev.step_ms })
+    const full = typeof ev.free_mb === 'number' && ev.free_mb < FULL_MB
+    const why = full ? ' Its GPU’s memory is full: something else (a render, another model, another program) is using the same card.' : ''
+    if (ev.dropped) {
+      setNote(NOTE.lost, `Haru fell behind for a moment and missed a little of what you said.${why}`)
+      noteTimer = setTimeout(() => note === NOTE.lost && setNote(''), 12_000)
+      return
+    }
+    slowRun = ev.step_ms > SLOW_MS ? slowRun + 1 : 0
+    if (slowRun >= 2) setNote(NOTE.slow, `Haru takes ${ev.step_ms} ms for each 133 ms of conversation right now — it can’t keep up.${why || ' Something else may be using its GPU.'}`)
+    else if (!slowRun && note === NOTE.slow) setNote('')
+  }
+
+  /** They talked over it: what's queued of its voice goes, and what it had said so far is where its message ends. */
+  function interrupted(): void {
+    const player = ctx.player()
+    player?.stop()
+    player?.duck(1)
+    const id = msgId
+    if (id && speaking && ctx.doc()?.messages.some((m) => m.id === id)) {
+      const content = /[—–-]\s*$/.test(said) ? said : `${said.trimEnd()} —`
+      ctx.save((c) => ({ ...c, messages: c.messages.map((m) => (m.id === id ? { ...m, content, voice: { ...m.voice, haru: true, interrupted: true } } : m)) }), true)
+    }
+    // Whatever it says next is a new message.
+    theirsSince = true
+    speaking = false
+    ctx.set({ said: '' })
+    phase()
+  }
 
   const phase = (): void => {
     if (!ready) return
@@ -95,12 +149,17 @@ export function haruBrain(ctx: CallContext): TurnBrain {
           words(ev.text, ev.at)
           break
         case 'haru_stats':
-          ctx.set({ tickMs: ev.step_ms })
-          if (ev.step_ms > SLOW_MS || ev.dropped) ctx.set({ error: `Haru takes ${ev.step_ms} ms for each 133 ms of conversation on this GPU — it can't keep up${ev.dropped ? ' (some of what you said was skipped)' : ''}.` })
+          stats(ev)
           break
         case 'vad':
           userTalking = ev.speaking
+          // Starting to talk while it talks: it eases down at once (it stops when it's clear they're cutting in).
+          ctx.player()?.duck(ev.speaking && speaking ? 0.3 : 1)
           phase()
+          break
+        case 'interrupt':
+          ctx.debug('interrupt', ev.text)
+          interrupted()
           break
         case 'partial':
           ctx.set({ heard: ev.text })
@@ -138,7 +197,17 @@ export function haruBrain(ctx: CallContext): TurnBrain {
     onLive() {},
     drain() {},
     close() {
+      if (noteTimer) clearTimeout(noteTimer)
       ctx.save((c) => c, true)
+      // What they said about themself in the call goes into Stitch's memory (Haru keeps nothing by itself): the next
+      // call — and every chat — knows it.
+      const chat = ctx.doc()
+      if (chat) {
+        const said = chat.messages.filter((m) => m.createdAt >= began && (m.role === 'user' || m.voice?.haru))
+        void rememberCall(chat.id, said)
+          .then((n) => n && toast.info(n === 1 ? 'Saved one thing from your call to memory' : `Saved ${n} things from your call to memory`))
+          .catch(() => {})
+      }
     }
   }
 }

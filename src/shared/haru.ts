@@ -50,12 +50,74 @@ export interface HaruCard {
 }
 
 /**
- * The card for a call: who it is (a character of the user's, else Stitch), who it's talking to, and how they know each
- * other. Its makers' example cards write the persona in the third person, a paragraph or two.
+ * What it knows going into a call. Haru has no memory of its own — every call starts from its card and nothing else —
+ * so what Stitch remembers goes into the card, in the card's own third-person prose: lasting things about them
+ * (Settings → Memory), this conversation so far, and what else they've talked about lately.
  */
-export function haruCard(input: { name?: string; persona?: string; userName?: string; gender?: 'female' | 'male'; backchannel?: HaruCard['backchannel'] }): HaruCard {
+export interface HaruMemory {
+  /** Lasting things about them, the ones used most recently first. */
+  facts?: string[]
+  /** This conversation so far, oldest first. */
+  recent?: { who: 'them' | 'me'; text: string }[]
+  /** Their other conversations lately (a title, or what they were about). */
+  past?: string[]
+}
+
+/** Room for each part of the memory in the card (characters): its makers' cards are a few paragraphs, and it holds a character worse from a long one. */
+export const HARU_MEMORY_ROOM = { facts: 600, recent: 700, past: 220 }
+
+const one = (t: string, n: number): string => {
+  const x = t.replace(/\s+/g, ' ').trim()
+  return x.length > n ? `${x.slice(0, n - 1).trimEnd()}…` : x
+}
+
+/** The memory as the card's sentences: `knows` joins the relationship, `earlier` the situation. */
+export function haruMemoryText(name: string, user: string | undefined, memory: HaruMemory | undefined): { knows: string; earlier: string } {
+  const them = user || 'the other person'
+  // Each fact its own sentence, as it was saved ("Zayn's sister is called Mia."). Measured with a card that held four
+  // facts, asked for one of them in four calls: as a list after a colon ("his dog is called Biscuit; he works nights…")
+  // it named the dog once, as sentences that name them every time.
+  const facts: string[] = []
+  let n = 0
+  for (const f of memory?.facts ?? []) {
+    const x = one(f, 160).replace(/[.;,\s]+$/, '')
+    if (!x || n + x.length > HARU_MEMORY_ROOM.facts) continue
+    facts.push(`${x.charAt(0).toUpperCase()}${x.slice(1)}${/[!?…]$/.test(x) ? '' : '.'}`)
+    n += x.length + 2
+  }
+  const knows = facts.length ? `Things ${name} knows about ${them} from their earlier conversations: ${facts.join(' ')}` : ''
+  // The latest of the conversation, as much as fits, in the order it was said.
+  const lines: string[] = []
+  n = 0
+  for (const m of [...(memory?.recent ?? [])].reverse()) {
+    const x = one(m.text, 170)
+    if (!x) continue
+    const line = `${m.who === 'them' ? them : name} said: “${x}”`
+    if (n + line.length > HARU_MEMORY_ROOM.recent) break
+    lines.unshift(line)
+    n += line.length + 1
+  }
+  const past: string[] = []
+  n = 0
+  for (const p of memory?.past ?? []) {
+    const x = one(p, 70).replace(/[.;]+$/, '')
+    if (!x || n + x.length > HARU_MEMORY_ROOM.past) continue
+    past.push(x)
+    n += x.length + 2
+  }
+  const earlier = [lines.length ? `They have been talking already and pick up where they left off. So far: ${lines.join(' ')}` : '', past.length ? `Lately they have also talked about: ${past.join('; ')}.` : ''].filter(Boolean).join(' ')
+  return { knows, earlier }
+}
+
+/**
+ * The card for a call: who it is (a character of the user's, else Stitch), who it's talking to, how they know each
+ * other, and what it remembers (`HaruMemory`). Its makers' example cards write the persona in the third person, a
+ * paragraph or two.
+ */
+export function haruCard(input: { name?: string; persona?: string; userName?: string; gender?: 'female' | 'male'; backchannel?: HaruCard['backchannel']; memory?: HaruMemory }): HaruCard {
   const name = input.name?.trim() || 'Stitch'
   const user = input.userName?.trim() || undefined
+  const mem = haruMemoryText(name, user, input.memory)
   // Its makers' example cards are a couple of paragraphs of who the person is and how they talk: it holds a
   // conversation better from those than from one line.
   const persona =
@@ -69,24 +131,31 @@ Easygoing and a little playful, and enjoys some friendly teasing. Shares their o
     ...(input.gender ? { gender: input.gender } : {}),
     backchannel: input.backchannel ?? 'mid',
     ...(user ? { other_name: user } : {}),
-    relationship: user ? `${name} and ${user} know each other well and talk often.` : `${name} and the other person know each other well and talk often.`,
-    situation: 'A relaxed voice call. There is no set topic: they catch up and talk about whatever comes up, with questions, quick reactions and some friendly teasing.'
+    relationship: [user ? `${name} and ${user} know each other well and talk often.` : `${name} and the other person know each other well and talk often.`, mem.knows].filter(Boolean).join(' '),
+    situation: ['A relaxed voice call. There is no set topic: they catch up and talk about whatever comes up, with questions, quick reactions and some friendly teasing.', mem.earlier].filter(Boolean).join(' ')
   }
 }
 
 /**
  * Haru decides on its own when to start talking (its "start speaking" token, EOP, against "stay quiet", PAD), and left to
- * itself it jumps in at the first breath. Stitch's listening half knows better whether their turn is over (Smart Turn
- * and the "Wait for me" setting), so while it isn't, the worker pushes the EOP logit down (`DuplexConfig.eop_bias`):
- * `pause` while they've stopped mid-thought (it can't start), `talking` while they're speaking — a little, so its
- * "mm-hm"s still come; on Patient it doesn't talk over them at all. Their turn over: `nudge` up for 1.5 s (left alone
- * it sometimes waited seconds once the hold let go — measured), then 0; Haru already talking: 0.
+ * itself it takes the floor at the first breath. Stitch's listening half knows better whether their turn is over (Smart
+ * Turn and the "Wait for me" setting), so while it isn't, the worker pushes the EOP logit down (`DuplexConfig.eop_bias`):
+ * `pause` once they've stopped mid-thought for longer than a breath (it can't start), `talking` while they're speaking
+ * and `breath` in the first moment of a pause — barely, so it can react the way its makers' cards have it ("will jump
+ * in with a question mid-sentence"): the user missed that when both were held down ("it isn't able to interject").
+ * What keeps a reaction from becoming talking over them is the hush: once it has talked for more than a moment while
+ * they keep talking — or they start over it — the worker makes it stop until their turn is over (realtime.py
+ * `haru_may_cut`, haru_worker.py `hushable`). Their turn over: `nudge` up (left alone it sometimes waited seconds once the
+ * hold let go — measured), a step more every second past 1.5 s until it answers; Haru already talking: 0.
  */
-export const HARU_HOLD: Record<'quick' | 'normal' | 'patient', { talking: number; pause: number; nudge: number }> = {
-  quick: { talking: 0, pause: -40, nudge: 3 },
-  normal: { talking: -2.5, pause: -40, nudge: 2 },
-  patient: { talking: -8, pause: -40, nudge: 1.5 }
+export const HARU_HOLD: Record<'quick' | 'normal' | 'patient', { talking: number; breath: number; pause: number; nudge: number }> = {
+  quick: { talking: 0, breath: 0, pause: -40, nudge: 3 },
+  normal: { talking: 0, breath: -2, pause: -40, nudge: 2 },
+  patient: { talking: -1, breath: -4, pause: -40, nudge: 1.5 }
 }
+
+/** Its sampling temperature (its makers' default is 0.7): a little calmer — it wandered off into things nobody said. */
+export const HARU_TEMPERATURE = 0.6
 
 /** What Haru is doing while a call gets ready (`HaruStatus.step`), in the order it happens. */
 export type HaruStep = 'voice' | 'room' | 'load' | 'warm' | 'conversation'
@@ -133,4 +202,6 @@ export interface HaruCall {
   reference?: string
   /** Who it is in this call (the voice's character, else Stitch). */
   name: string
+  /** Its text sampling temperature (`HARU_TEMPERATURE`). */
+  temperature?: number
 }

@@ -158,6 +158,6 @@ export type VoiceChatEvent =
   | { type: 'haru_text'; text: string; at: number }
   /** Haru: it started / stopped talking (its voice in the frames it sends). */
   | { type: 'haru_speaking'; speaking: boolean }
-  /** Haru: how long a frame takes on the GPU (under 133 ms keeps up) and how far behind it is. */
-  | { type: 'haru_stats'; step_ms: number; behind: number; dropped?: number }
+  /** Haru: how long a frame takes on the GPU (under 133 ms keeps up) and how far behind it is; since the last report: frames slower than a frame (`slow`, the slowest `worst_ms`), frames let go (`dropped`); memory free on its GPU. */
+  | { type: 'haru_stats'; step_ms: number; behind: number; dropped?: number; slow?: number; worst_ms?: number; free_mb?: number | null }
   | { type: 'error'; message: string }

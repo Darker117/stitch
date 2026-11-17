@@ -145,7 +145,7 @@ let brain: TurnBrain | null = null
 
 const voicePatience = (): VoicePatience => useSettings.getState().settings?.voiceChat?.patience ?? 'normal'
 /** The server's turn-taking tuning for the patience; a Haru call also gets how hard Haru is held back (`HARU_HOLD`). */
-const turnTuning = (p: VoicePatience, haru = voiceMode() === 'haru'): Record<string, number> => ({ ...VOICE_PATIENCE[p], ...(haru ? { haruTalk: HARU_HOLD[p].talking, haruPause: HARU_HOLD[p].pause, haruNudge: HARU_HOLD[p].nudge } : {}) })
+const turnTuning = (p: VoicePatience, haru = voiceMode() === 'haru'): Record<string, number> => ({ ...VOICE_PATIENCE[p], ...(haru ? { haruTalk: HARU_HOLD[p].talking, haruBreath: HARU_HOLD[p].breath, haruPause: HARU_HOLD[p].pause, haruNudge: HARU_HOLD[p].nudge } : {}) })
 // The phone's own voice chat (no PC) takes natural turns only: micro-turns need the PC's streaming recognizer.
 const voiceMode = (): VoiceChatMode => (useOffline.getState().phoneVoice ? 'turns' : (useSettings.getState().settings?.voiceChat?.mode ?? 'turns'))
 let pumpTimer: ReturnType<typeof setInterval> | null = null
@@ -1235,7 +1235,7 @@ export const useVoiceChat = create<State>(() => ({
     }
     if (stale()) return
     try {
-      const session = style === 'haru' ? await invoke('voice:haruStart') : await invoke('voice:chatStart', opts.voice)
+      const session = style === 'haru' ? await invoke('voice:haruStart', { chatId }) : await invoke('voice:chatStart', opts.voice)
       if (stale()) return
       set({ voice: session.voice })
       pushed = 0

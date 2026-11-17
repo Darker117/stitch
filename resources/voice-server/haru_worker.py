@@ -21,7 +21,8 @@ Messages both ways: [u8 kind][u32 LE length][payload].
               situation?} (rendered with Haru's own template for "language") or a finished system prompt,
               "language"?: "en", "reference": <24 kHz WAV path> | null, "guidance"?: 1.5, "temperature"?: 0.7,
               "speak_first"?: false}
-              {"type":"floor", "eop_bias": x} how much to hold it back from starting to talk (see `floor`)
+              {"type":"floor", "eop_bias": x, "hush"?: bool} how much to hold it back from starting to talk, and
+              whether to make it stop talking now — they're talking over it (see `floor`, `hushable`)
               → {"type":"bye"} ends the call
     2  PCM16 LE mono 16 kHz microphone audio (any length)
   worker → client
@@ -48,9 +49,18 @@ IN_RATE = 16_000
 SR = 24_000
 KIND_JSON = 1
 KIND_AUDIO = 2
-# Frames waiting for the model past this (~1 s): the GPU can't keep up — reported, and the oldest are let go so the
-# conversation stays live instead of drifting ever further behind.
-MAX_BEHIND = 8
+# Frames waiting for the model past this (~4 s): the GPU can't keep up — reported, and the oldest are let go so the
+# conversation stays live instead of drifting ever further behind. Up to there it catches up by itself (a frame takes
+# ~70 ms of its 133): a stall of a second or two — a render starting on the same GPU, another program's burst — loses
+# none of what they said. (It was 8, ~1 s: the user's calls on a GPU shared with other work "skipped" words.)
+MAX_BEHIND = 30
+# The most of a voice clip it reads (its last seconds). Its own limit is 180 s, but the clip is encoded in one piece
+# beside the 10 GB model: a 170 s one filled a 16 GB GPU and the call's start crawled for minutes (measured), and every
+# second of it is 7.5 positions the conversation carries from then on. Stitch's own clips are ~20 s; a character's
+# sample can be any length.
+REF_SECONDS = 30.0
+# A frame slower than its own length: the conversation fell behind for that moment (counted for the call's log).
+FRAME_S = 3200 / 24_000
 # Haru's audio codec as Triton kernels replayed from CUDA graphs (~1 ms a frame instead of ~6–18): "auto" = when
 # triton(-windows) works here, else PyTorch's.
 CODEC = os.environ.get("STITCH_HARU_CODEC", "auto")
@@ -142,6 +152,13 @@ class Worker:
         self.warm()
         self.times["warm"] = round(time.time() - t, 1)
         self.load_s = time.time() - STARTED
+        # Everything loaded so far (PyTorch, transformers, the model's modules — millions of objects) is out of the
+        # garbage collector's sight from here: a full collection mid-call walked all of it, a pause of its own in a
+        # loop that has 133 ms a frame.
+        import gc
+
+        gc.collect()
+        gc.freeze()
 
     def warm(self) -> None:
         """A few silent frames before the first call: Triton compiles its kernels (the codec's, flash-linear-attention's)
@@ -151,10 +168,12 @@ class Worker:
 
         try:
             t = time.time()
-            # A prompt the size of a real one (a card, ~20 s of voice clip): the prefill's kernels compile here too.
+            # A prompt the size of a real one (a card with what it remembers, ~20 s of voice clip) — past 512 positions,
+            # the size the prompt is read in: a first prompt that long took 5.4 s more (measured on the 5060 Ti: 885
+            # positions after a 315-position warm-up; 0.4 s after this one, as did shorter ones).
             rng = self.np.random.default_rng(0)
             clip = (rng.standard_normal(20 * SR) * 0.01).astype(self.np.float32)
-            s = DuplexSession(self.model, system_prompt=" ".join(["warm"] * 160), reference=clip, config=DuplexConfig(codec_backend=CODEC))
+            s = DuplexSession(self.model, system_prompt=" ".join(["warm"] * 420), reference=clip, config=DuplexConfig(codec_backend=CODEC))
             s.start()
             for _ in range(4):
                 s.step(self.np.zeros(s.frame_samples, dtype=self.np.float32))
@@ -215,6 +234,9 @@ class Worker:
         send_json({"type": "ready", "prompt_ms": prompt_ms, "device": self.name})
         say("call", {"active": True, "prompt_ms": prompt_ms})
         step_times: list = []
+        # What went wrong in this call, for its log line: frames slower than a frame, the slowest, frames let go, and
+        # the least GPU memory that was free (a GPU whose memory is full pages to the PC's RAM — everything crawls).
+        trouble: dict = {"slow": 0, "worst": 0, "lost": 0, "free": self.free_mb()}
 
         def out(frame: Any) -> None:
             if writer.is_closing():
@@ -229,6 +251,7 @@ class Worker:
             """The GPU's side: every user frame through the model, in order, one at a time."""
             times = []
             last_stats = time.time()
+            slow = worst = lost = 0
             while not closed.is_set():
                 item = frames.get()
                 if item is None:
@@ -246,11 +269,20 @@ class Worker:
                     return
                 times.append(frame.seconds)
                 step_times.append(frame.seconds)
+                if frame.seconds > FRAME_S:
+                    slow += 1
+                    worst = max(worst, round(frame.seconds * 1000))
+                lost += dropped
+                trouble.update(slow=trouble["slow"] + (1 if frame.seconds > FRAME_S else 0), worst=max(trouble["worst"], round(frame.seconds * 1000)), lost=trouble["lost"] + dropped)
                 loop.call_soon_threadsafe(out, frame)
                 if dropped or time.time() - last_stats > 5:
                     ms = round(1000 * sum(times) / max(1, len(times)))
-                    loop.call_soon_threadsafe(send_json, {"type": "stats", "step_ms": ms, "behind": frames.qsize(), "dropped": dropped})
+                    free = self.free_mb()
+                    if free is not None:
+                        trouble["free"] = free if trouble["free"] is None else min(trouble["free"], free)
+                    loop.call_soon_threadsafe(send_json, {"type": "stats", "step_ms": ms, "behind": frames.qsize(), "dropped": dropped, "slow": slow, "worst_ms": worst, "free_mb": free})
                     times.clear()
+                    slow = worst = 0
                     last_stats = time.time()
                 if frame.done:
                     return
@@ -273,7 +305,7 @@ class Worker:
                     if m.get("type") == "bye":
                         break
                     if m.get("type") == "floor":
-                        floor(session, m.get("eop_bias"))
+                        floor(session, m.get("eop_bias"), m.get("hush"))
                     continue
                 if kind != KIND_AUDIO or not payload:
                     continue
@@ -299,14 +331,23 @@ class Worker:
             if self.model.device.type == "cuda":
                 self.torch.cuda.empty_cache()
             avg = round(1000 * sum(step_times) / len(step_times)) if step_times else None
-            say("call", {"active": False, **({"step_ms": avg} if avg is not None else {})})
-            log(f"conversation ended ({len(step_times)} frames, {avg} ms a frame)")
+            say("call", {"active": False, **({"step_ms": avg} if avg is not None else {}), "frames": len(step_times), **trouble})
+            log(f"conversation ended ({len(step_times)} frames, {avg} ms a frame; {trouble['slow']} slower than a frame, the slowest {trouble['worst']} ms, {trouble['lost']} let go, least GPU memory free {trouble['free']} MB)")
 
     @property
     def np(self) -> Any:
         import numpy
 
         return numpy
+
+    def free_mb(self) -> Optional[int]:
+        """Memory free on its GPU right now (MB), as the driver counts it — other programs' included."""
+        if self.model.device.type != "cuda":
+            return None
+        try:
+            return int(self.torch.cuda.mem_get_info(self.model.device)[0] // (1024 * 1024))
+        except Exception:
+            return None
 
     def resampler(self) -> Any:
         """16 kHz microphone → Haru's 24 kHz, streaming (soxr — Stitch installs it with Haru)."""
@@ -326,8 +367,9 @@ class Worker:
         ref = None
         path = hello.get("reference")
         if isinstance(path, str) and path and os.path.isfile(path):
-            ref = prepare_reference(load_audio(path))
+            ref = prepare_reference(load_audio(path), max_seconds=REF_SECONDS)
         cfg = DuplexConfig(
+            reference_seconds=REF_SECONDS,
             guidance_scale=min(2.0, max(1.0, float(hello.get("guidance") or 1.5))),
             temperature=min(1.5, max(0.1, float(hello.get("temperature") or 0.7))),
             speak_first=bool(hello.get("speak_first")),
@@ -337,17 +379,68 @@ class Worker:
         if isinstance(card, dict):
             templates = card_templates()["templates"]
             card = render_card(card, templates.get(str(hello.get("language") or "en"), templates["en"]))
-        session = DuplexSession(self.model, system_prompt=str(card or ""), reference=ref, config=cfg)
+        session = hushable(DuplexSession)(self.model, system_prompt=str(card or ""), reference=ref, config=cfg)
         first = session.start()
         return session, first, round((time.time() - t0) * 1000)
 
 
-def floor(session: Any, bias: Any) -> None:
+# A frame quieter than this (RMS) while its text is PAD: it was listening — its own room tone, kept for `hush`.
+QUIET_RMS = 0.004
+
+
+def hushable(base: Any) -> Any:
+    """Haru's session, and a way to make it stop talking when they talk over it. Left to itself it rarely yields: it
+    goes on with its sentence while the other person interrupts (the user: "I can't interrupt it"). `hush` (set by
+    Stitch's listening half once it's sure they're cutting in, cleared once their turn is over) makes every frame a
+    quiet one — PAD on the text stream, and on its own audio stream its own room tone (latents of frames it was quiet
+    in) instead of the rest of its words. Haru reads both streams back as what it did, so it "sees" itself having
+    stopped when they began — the way people yield — instead of being muted while it still thinks it's mid-sentence."""
+    import torch
+
+    from haru.prompt import silence_latent
+    from haru.session import Frame
+
+    class Session(base):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.hush = False
+            self.quiet: list = []
+            self._turn = 0
+            self._pad = torch.tensor([self.pad_id], device=self.model.device)
+
+        def _emit(self, hidden: Any, started: float) -> Any:
+            if not self.hush:
+                frame = super()._emit(hidden, started)
+                if frame.token == self.pad_id and frame.audio.size and float((frame.audio * frame.audio).mean()) ** 0.5 < QUIET_RMS:
+                    self.quiet.append(self._latent.detach().clone())
+                    del self.quiet[:-8]
+                return frame
+            if self.quiet:
+                latent = self.quiet[self._turn % len(self.quiet)]
+                self._turn += 1
+            else:
+                latent = silence_latent(self.model.codec)[None].float()
+            audio = self._codec.decode(latent[None])[0].float().clamp(-1.0, 1.0)
+            self._token, self._latent = self._pad, latent
+            self._detokenizer.push(self.pad_id)
+            frame = Frame(audio=audio.cpu().numpy(), token=self.pad_id, text="", index=self.index, seconds=time.perf_counter() - started)
+            self.index += 1
+            frame.done = self.index >= self.config.max_frames
+            return frame
+
+    return Session
+
+
+def floor(session: Any, bias: Any, hush: Any = None) -> None:
     """Hold it back from starting to talk while the other person still has the floor. Haru picks each frame's text token
     between PAD (stay quiet) and EOP (start speaking) — "often closer than the resolution of bfloat16" — and, left to
     itself, starts at the first breath mid-sentence. Stitch's listening half knows better (Smart Turn and the user's
     "Wait for me" setting): it sends a bias for the EOP logit — very negative while their turn isn't over, 0 once it is.
-    Read by the next frame (`DuplexSession._emit` reads its config every frame)."""
+    Read by the next frame (`DuplexSession._emit` reads its config every frame). `hush`: they're talking over it — it
+    stops (see `hushable`) until this says otherwise."""
+    if hush is not None and bool(hush) != session.hush:
+        session.hush = bool(hush)
+        log("hushed — they're talking over it" if session.hush else "free to talk again")
     try:
         x = float(bias)
     except (TypeError, ValueError):
@@ -417,6 +510,22 @@ def watch_parent(pid: int) -> None:
     threading.Thread(target=run, daemon=True, name="parent-watch").start()
 
 
+def above_normal() -> None:
+    """A step ahead of ordinary work for the CPU: its loop is one Python thread with 133 ms a frame, and the listening
+    half's speech recognition (four threads, in bursts as they talk), a render's Python or a browser can take its core
+    for a moment — frames of 140–250 ms were measured right when a long turn was being transcribed."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            k = ctypes.windll.kernel32
+            k.SetPriorityClass(k.GetCurrentProcess(), 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+        else:
+            os.nice(-5)
+    except Exception:
+        pass
+
+
 PARENT = 0
 STARTED = time.time()
 
@@ -433,6 +542,7 @@ def main() -> None:
     if not a.token:
         say("error", {"message": "no token"})
         sys.exit(2)
+    above_normal()
     prefetch(os.path.join(a.model, "model.safetensors"))
     # Stitch going away while it loads ends it too (not only once it serves).
     if PARENT:

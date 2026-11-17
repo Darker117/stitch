@@ -16,9 +16,9 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, type WriteStream } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Character, CharacterVoice, VoiceChatPick } from '@shared/types'
+import type { Character, CharacterVoice, Chat, ChatMessage, UserMemory, VoiceChatPick } from '@shared/types'
 import type { VoiceChatSession } from '@shared/voice-chat'
-import { HARU_DOWNLOAD, HARU_FILES, HARU_MIN_GPU, HARU_NEED_FREE, HARU_PACKAGE, HARU_REPO, HARU_REVISION, haruCard, haruLanguage, type HaruCall, type HaruStatus, type HaruStep } from '@shared/haru'
+import { HARU_DOWNLOAD, HARU_FILES, HARU_MIN_GPU, HARU_NEED_FREE, HARU_PACKAGE, HARU_REPO, HARU_REVISION, HARU_TEMPERATURE, haruCard, haruLanguage, type HaruCall, type HaruMemory, type HaruStatus, type HaruStep } from '@shared/haru'
 import { emit, handle } from '../../ipc'
 import { log } from '../../log'
 import { getSettings } from '../../settings'
@@ -316,7 +316,7 @@ function ensureWorker(): Promise<void> {
             clearTimeout(timer)
             reject(new Error(String(body.message ?? 'Haru didn’t load')))
           } else if (m[1] === 'call') {
-            onCall(!!body.active, typeof body.step_ms === 'number' ? body.step_ms : undefined, typeof body.prompt_ms === 'number' ? body.prompt_ms : undefined)
+            onCall(!!body.active, typeof body.step_ms === 'number' ? body.step_ms : undefined, typeof body.prompt_ms === 'number' ? body.prompt_ms : undefined, body)
           }
         }
       })
@@ -376,12 +376,17 @@ function armIdle(): void {
   idleTimer = setTimeout(() => stopHaru(), KEEP_AFTER_CALL)
 }
 
-function onCall(active: boolean, ms?: number, promptMs?: number): void {
+function onCall(active: boolean, ms?: number, promptMs?: number, more: Record<string, unknown> = {}): void {
   if (ms !== undefined) stepMs = ms
   if (active) {
     if (step) log('info', 'haru', `call ready ${((Date.now() - step.startedAt) / 1000).toFixed(1)} s after it was asked for (its prompt: ${promptMs ?? '?'} ms)`)
     step = undefined
-  } else if (ms !== undefined) log('info', 'haru', `call ended: ${ms} ms a frame`)
+  } else if (ms !== undefined) {
+    // What went wrong in it, if anything: frames slower than a frame (133 ms), frames let go, how full its GPU got.
+    const n = (k: string): number => (typeof more[k] === 'number' ? (more[k] as number) : 0)
+    const trouble = n('slow') || n('lost') ? ` — ${n('slow')} of ${n('frames')} frames slower than a frame (the slowest ${n('worst')} ms), ${n('lost')} let go` : ''
+    log(n('lost') ? 'warn' : 'info', 'haru', `call ended: ${ms} ms a frame${trouble}${typeof more.free === 'number' ? `; least GPU memory free ${more.free} MB` : ''}`)
+  }
   if (idleTimer) clearTimeout(idleTimer)
   idleTimer = null
   if (proc) state = active ? 'call' : 'ready'
@@ -531,7 +536,40 @@ async function referenceFor(pick: VoiceChatPick | undefined, plan: ClipPlan, voi
  * the rest; the worker loads beside the clip when the clip is already there, else after it (a local voice makes it on
  * the GPU, and loading Haru frees that GPU's idle models — the voice engine's among them — first).
  */
-async function startCall(rt: HaruRealtime): Promise<VoiceChatSession> {
+/**
+ * What Haru knows going into this call (`@shared/haru HaruMemory` — it goes into its card; Haru keeps nothing between
+ * calls by itself): what Stitch remembers about them (Settings → Memory, while that's on), this chat so far — typed
+ * messages, other calls and what an agent answered alike — and, while past chats may be used, what their other
+ * conversations lately were about.
+ */
+function memoryFor(chatId: string | undefined): HaruMemory {
+  const settings = getSettings()
+  if (settings.memory?.enabled === false) return {}
+  const said = (m: ChatMessage): string => (m.role === 'tool' || m.note || m.compaction ? '' : m.content.replace(/\s+/g, ' ').trim())
+  try {
+    const facts = (db('userMemories').list() as UserMemory[]).sort((a, b) => (b.usedAt ?? b.updatedAt) - (a.usedAt ?? a.updatedAt)).map((m) => m.text)
+    const chats = db('chats').list() as Chat[]
+    const chat = chatId ? chats.find((c) => c.id === chatId) : undefined
+    const recent = (chat?.messages ?? [])
+      .filter((m) => said(m))
+      .slice(-14)
+      .map((m) => ({ who: m.role === 'user' ? ('them' as const) : ('me' as const), text: said(m) }))
+    const past =
+      settings.memory?.pastChats === false
+        ? []
+        : chats
+            .filter((c) => c.id !== chatId && c.messages.some((m) => m.role === 'user' && said(m)))
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .slice(0, 4)
+            .map((c) => c.title?.trim() || said(c.messages.find((m) => m.role === 'user' && said(m))!))
+    return { facts, recent, past }
+  } catch (e) {
+    console.warn(`[haru] its memories couldn't be read: ${short(e)}`)
+    return {}
+  }
+}
+
+async function startCall(rt: HaruRealtime, opts: { chatId?: string } = {}): Promise<VoiceChatSession> {
   // Before 11 GB go onto the GPU: the call needs voice chat's listening too.
   const missing = rt.missing()
   if (missing) throw new Error(missing)
@@ -548,8 +586,10 @@ async function startCall(rt: HaruRealtime): Promise<VoiceChatSession> {
     const worker = cached ? ensureWorker() : clip.then(() => ensureWorker())
     const [ref] = await Promise.all([clip, worker])
     const c = ref.character
-    const card = haruCard({ name: c?.name ?? 'Stitch', persona: c?.description || undefined, userName: settings.userName, backchannel: settings.voiceChat?.patience === 'patient' ? 'low' : 'mid' })
-    const haru: HaruCall = { port, token, card, language: haruLanguage(c?.voice?.language ?? pick?.voice.language), reference: ref.path, name: card.name }
+    const memory = memoryFor(opts.chatId)
+    const card = haruCard({ name: c?.name ?? 'Stitch', persona: c?.description || undefined, userName: settings.userName, backchannel: 'mid', memory })
+    log('info', 'haru', `its card: ${JSON.stringify(card).length} characters, with ${memory.facts?.length ?? 0} memories, ${memory.recent?.length ?? 0} lines of this chat, ${memory.past?.length ?? 0} other chats`)
+    const haru: HaruCall = { port, token, card, language: haruLanguage(c?.voice?.language ?? pick?.voice.language), reference: ref.path, name: card.name, temperature: HARU_TEMPERATURE }
     const { url } = await server
     setStep('conversation')
     return { url, tts: {}, voice: { engine: 'haru', name: card.name, note: ref.note }, haru }
@@ -585,8 +625,8 @@ export function registerHaru(): void {
   })
   handle('voice:haruInstall', () => install())
   handle('voice:haruRemove', () => remove())
-  handle('voice:haruStart', async () => {
+  handle('voice:haruStart', async (opts) => {
     if (!realtime) throw new Error('Voice chat isn’t ready yet.')
-    return startCall(realtime)
+    return startCall(realtime, { chatId: typeof opts?.chatId === 'string' ? opts.chatId : undefined })
   })
 }

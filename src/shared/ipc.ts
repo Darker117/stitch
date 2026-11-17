@@ -1032,7 +1032,7 @@ export interface IpcInvoke {
   'voice:haruStatus': [[], import('./haru').HaruStatus]
   'voice:haruInstall': [[], import('./haru').HaruStatus]
   'voice:haruRemove': [[], import('./haru').HaruStatus]
-  'voice:haruStart': [[], import('./voice-chat').VoiceChatSession]
+  'voice:haruStart': [[opts?: { chatId?: string }], import('./voice-chat').VoiceChatSession]
   // VoiceStudio packaged into the Voice studio (`@shared/voicestudio`, `services/voicestudio`): installed on demand, its
   // backend on loopback, its UI served through Stitch's themed proxy. PC-only.
   'voicestudio:status': [[], import('./voicestudio').VoiceStudioStatus]

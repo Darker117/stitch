@@ -1362,8 +1362,40 @@ async function main() {
         JSON.stringify(msgs) === JSON.stringify([{ role: 'assistant', content: 'Hey Sam!', haru: true }, { role: 'user', content: 'Tell me a story about a dragon.', haru: false }, { role: 'assistant', content: 'Once upon a time.', haru: true }, { role: 'assistant', content: 'Later', haru: true }]),
         JSON.stringify(msgs)
       )
-      const slow = await run(`return window.__voiceChat.getState().error ?? ''`)
-      check('a GPU that can’t keep up is said', /can.t keep up/.test(slow), slow)
+      const note = () => run(`return window.__voiceChat.getState().error ?? ''`)
+      const lost = await note()
+      check('words it missed while behind are said', /missed a little of what you said/.test(lost), lost)
+      // One slow report is a hiccup; staying slow is said (with why, when its GPU's memory is full); fine again clears it.
+      await ev({ type: 'haru_stats', step_ms: 150, behind: 2, slow: 20, worst_ms: 400, free_mb: 120 })
+      const once = await note()
+      await ev({ type: 'haru_stats', step_ms: 150, behind: 2, slow: 20, worst_ms: 400, free_mb: 120 })
+      const slow = await note()
+      check('a GPU that can’t keep up is said once it stays slow', !/can.t keep up/.test(once) && /can.t keep up/.test(slow) && /memory is full/.test(slow), `${once} | ${slow}`)
+      await ev({ type: 'haru_stats', step_ms: 72, behind: 0, slow: 0, worst_ms: 0, free_mb: 2800 })
+      const fine = await note()
+      check('and the note goes when it keeps up again', fine === '', fine)
+      // Talking over it: what it was saying ends there, and what it says next is a new message.
+      for (const e of [
+        { type: 'haru_speaking', speaking: true },
+        { type: 'haru_text', text: ' So the knight', at: 200 },
+        { type: 'vad', speaking: true },
+        { type: 'interrupt', text: 'wait' },
+        { type: 'haru_speaking', speaking: false },
+        { type: 'turn', text: 'Wait, make it a short one.' },
+        { type: 'haru_speaking', speaking: true },
+        { type: 'haru_text', text: ' Sure.', at: 230 }
+      ])
+        await ev(e)
+      const cut = await until(
+        `const c = window.__stores.db.get('chats', ${JSON.stringify(chat)}); return c && c.messages.length >= 7 ? c.messages.slice(4).map((m) => ({ role: m.role, content: m.content, cut: !!m.voice?.interrupted })) : false`,
+        'the interrupted reply',
+        15_000
+      ).catch(() => run(`return window.__stores.db.get('chats', ${JSON.stringify(chat)})?.messages.map((m) => m.content)`))
+      check(
+        'talking over Haru ends what it was saying',
+        JSON.stringify(cut) === JSON.stringify([{ role: 'assistant', content: 'So the knight —', cut: true }, { role: 'user', content: 'Wait, make it a short one.', cut: false }, { role: 'assistant', content: 'Sure.', cut: false }]),
+        JSON.stringify(cut)
+      )
       await run(`window.__voiceChat.getState().stop(); return true`)
       // (an installed Haru would start a call here — the setup card is for one that isn't)
       if (fakeVoice && !haruDir) {
