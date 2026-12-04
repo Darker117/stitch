@@ -215,7 +215,8 @@ export interface DetectResult {
   wallpaperEngine?: { workshopDir: string; count: number }
   ffmpeg?: string
   /** The cards models can run on: NVIDIA's, else the AMD ones ROCm runs (`@shared/gpus`). */
-  gpus: { index: number; name: string; memoryMB: number; vendor?: GpuVendor; gfx?: string; integrated?: boolean }[]
+  /** `memoryMB` = what models may use; a card that shares the PC's memory also says its own (`ownMB`) and the most it can borrow (`sharedMB`). */
+  gpus: { index: number; name: string; memoryMB: number; vendor?: GpuVendor; gfx?: string; integrated?: boolean; ownMB?: number; sharedMB?: number }[]
 }
 
 // ─── Voice ───────────────────────────────────────────────────────────────────
@@ -538,11 +539,15 @@ export interface GpuLive {
   vendor?: GpuVendor
   /** AMD: ROCm's name for the chip ("gfx1151"; "gfx1152+gfx1153" when the name can't tell). */
   gfx?: string
-  /** Part of the processor: `memTotal` is the share of the PC's memory set aside for it. */
+  /** Part of the processor: it shares the PC's memory. */
   integrated?: boolean
-  /** Bytes of the PC's memory Windows lets it borrow on top (an APU). */
+  /** Such a card: bytes set aside for it by the firmware (its own memory)… */
+  memOwn?: number
+  /** …and the most of the PC's memory Windows lets it borrow on top. */
   memShared?: number
-  /** Bytes. */
+  /** `memTotal` is a limit Stitch keeps its engines to — their drivers count borrowed memory by themselves (`@shared/gpus borrowFor`). */
+  memLimit?: boolean
+  /** Bytes models may use: a card's memory; a card that shares the PC's = its own plus what Settings → GPUs lets it borrow. */
   memTotal: number
   memUsed: number
   /** 0–100. */
@@ -669,6 +674,8 @@ export interface LlamaDevice {
   slow?: boolean
   /** Why it can't be used now, when it says (a lent device on battery, too warm, short of memory). */
   why?: string
+  /** Bytes llama.cpp counts on it beyond what Stitch lets models use (memory a card would borrow from the PC): kept free on top of the fit margin. */
+  hold?: number
 }
 
 /** Something that holds GPU memory and can let go of it on request (Free GPU memory). */

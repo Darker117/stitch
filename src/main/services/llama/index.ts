@@ -36,10 +36,12 @@ import {
   checkLlamaUpdates,
   ensureLlama,
   ensureLlamaBuild,
+  ensureRocmRuntime,
   exe,
   failNext,
   installedLlama,
   lastLlamaCheck,
+  llamaEnv,
   llamaForFlavor,
   llamaRoot,
   nextLlama,
@@ -286,7 +288,7 @@ async function ensureCalibrated(inst: LlamaInstall | undefined): Promise<void> {
   const visible = gpus.map((g) => g.index)
   const cuda = inst.flavor.startsWith('cuda')
   try {
-    calibrate(await listDevices(inst, cuda ? { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: visible.join(',') } : process.env, ''), visible, gpus, cuda)
+    calibrate(await listDevices(inst, cuda ? { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: visible.join(',') } : llamaEnv(inst), ''), visible, gpus, cuda)
   } catch {
     /* keep the list's own figures */
   }
@@ -295,8 +297,13 @@ async function ensureCalibrated(inst: LlamaInstall | undefined): Promise<void> {
 /** GPUs that can hold layers: every GPU on this PC plus the shared GPUs of linked nodes. */
 export async function llamaDevices(): Promise<LlamaDevice[]> {
   const out: LlamaDevice[] = (await gpuStats()).map((g) => {
-    const memTotal = seenTotal.get(g.index) ?? g.memTotal
-    return { key: `local:${g.index}`, label: short(g.name), pc: 'This PC', memTotal, memFree: Math.max(0, memTotal - g.memUsed - (reserve.get(g.index) ?? 0)), online: true, index: g.index }
+    const seen = seenTotal.get(g.index)
+    // A card that shares the PC's memory: llama.cpp counts what it could borrow too (measured on a Radeon 8060S with
+    // 96 GB of its own: ROCm 107.9 GiB, Vulkan 111.8) — models keep to what Settings → GPUs lets them use, and the
+    // rest llama.cpp sees is held back (`hold` → its `--fit-target`).
+    const memTotal = g.memLimit ? Math.min(seen ?? g.memTotal, g.memTotal) : (seen ?? g.memTotal)
+    const hold = g.memLimit && seen ? Math.max(0, seen - g.memTotal) : 0
+    return { key: `local:${g.index}`, label: short(g.name), pc: 'This PC', memTotal, memFree: Math.max(0, memTotal - g.memUsed - (reserve.get(g.index) ?? 0)), online: true, index: g.index, ...(hold ? { hold } : {}) }
   })
   for (const l of linkedNodes()) {
     for (const g of l.hw?.gpus ?? []) {
@@ -1022,6 +1029,11 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   const { entry, ctx } = want
   const alive = aliveCheck(gen)
   alive()
+  // AMD's ROCm build only finds a card with AMD's math libraries on its PATH: fetched once per ROCm version (./rocm.ts).
+  if (inst.flavor === 'rocm') {
+    if (!(await ensureRocmRuntime(inst, progressFor(gen)))) log('[stitch] AMD’s ROCm libraries aren’t here (no internet?) — the ROCm build can’t see a card without them')
+    alive()
+  }
   set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Planning where the model goes', progress: 0.01 } })
   const caps = await buildCaps(inst)
   await ensureCalibrated(inst)
@@ -1129,7 +1141,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   const gpus = await gpuStats()
   alive()
   const visible = gpus.map((g) => g.index).filter((i) => !off.has(`local:${i}`))
-  const env: NodeJS.ProcessEnv = { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' }
+  const env: NodeJS.ProcessEnv = { ...llamaEnv(inst), CUDA_DEVICE_ORDER: 'PCI_BUS_ID' }
   if (cudaBuild) env.CUDA_VISIBLE_DEVICES = visible.length ? visible.join(',') : '-1'
   const rpcArg = rpc.map((r) => `127.0.0.1:${r.port}`).join(',')
 
@@ -1200,7 +1212,16 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
     // The projector lands on the first GPU after the fit: keep room for it there.
     const projSize = proj ? projectorBytes(entry.path) || (await stat(proj).then((s) => s.size, () => 0)) : 0
     const projMiB = proj ? Math.ceil(projSize / 2 ** 20) + 128 : 0
-    const target = projMiB && order.length > 1 ? [use.fitTarget + projMiB, ...order.slice(1).map(() => use.fitTarget)].join(',') : String(use.fitTarget + projMiB)
+    // …and what llama.cpp counts on a card beyond what models may use there (memory it would borrow from the PC) —
+    // by this build's own count, read just now (the plan's may be another build's: Vulkan and ROCm count differently).
+    const held = order.map((o) => {
+      const d = use.devices.find((x) => x.key === o.key)
+      const g = d && !d.node ? gpus.find((x) => x.index === d.index) : undefined
+      const seen = g?.memLimit ? seenTotal.get(g.index) : undefined
+      return g && seen ? Math.ceil(Math.max(0, seen - g.memTotal) / 2 ** 20) : 0
+    })
+    const targets = order.map((_, i) => use.fitTarget + (i === 0 ? projMiB : 0) + held[i])
+    const target = targets.some((t) => t !== targets[0]) ? targets.join(',') : String(targets[0])
     if (use.fit) args.push('--fit', 'on', '--fit-target', target)
     else args.push('--fit', 'off')
   }

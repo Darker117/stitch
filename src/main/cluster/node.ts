@@ -27,7 +27,7 @@ import { getSettings } from '../settings'
 import { scanModelsDir } from '../services/comfy/process'
 import { nodeDeleteCopies } from '../services/comfy/outputs'
 import { LAYOUT } from '../services/models/home'
-import { ensureLlama, llamaRoot, rpcServer } from '../services/llama/install'
+import { ensureLlama, ensureRocmRuntime, llamaEnv, llamaRoot, rpcServer } from '../services/llama/install'
 import { LLAMA_OPS, receiveBuildFile } from './node-llama'
 import { WIFI_OPS } from './node-wifi'
 import { pcId } from '../remote/devices'
@@ -113,6 +113,8 @@ async function startRpc(gpu: number, tag: string): Promise<{ port: number }> {
       if (rpc.logs.length > 400) rpc.logs.splice(0, rpc.logs.length - 400)
       pushServices()
     }, tag)
+    // An AMD card on a ROCm build: AMD's math libraries come first (llama/rocm.ts), or its rpc-server sees no card.
+    if (inst.flavor === 'rocm') await ensureRocmRuntime(inst, () => {})
     rpc.progress = undefined
     rpc.port = await freePort()
     rpc.state = 'starting'
@@ -124,7 +126,7 @@ async function startRpc(gpu: number, tag: string): Promise<{ port: number }> {
     if (!bin) throw new Error('This llama.cpp build has no RPC server')
     const child = spawn(bin, ['-H', '127.0.0.1', '-p', String(rpc.port), '-c'], {
       cwd: inst.dir,
-      env: { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: String(gpu), LLAMA_CACHE: cache },
+      env: { ...llamaEnv(inst), CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: String(gpu), LLAMA_CACHE: cache },
       windowsHide: true
     })
     rpc.proc = child

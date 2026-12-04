@@ -3,8 +3,8 @@
 // SHA-256 digests GitHub publishes for each asset, and unpacked to <userData>/bin/llama.cpp/<tag>-<flavor>/.
 //
 // Flavors: CUDA 12.4, CUDA 13 (needed for Blackwell / RTX 50, driver 580+), Vulkan (any GPU), ROCm (AMD's own, for
-// the Radeon cards it runs — it brings its runtime along) and CPU. 'auto' picks CUDA 13 / CUDA 12 on NVIDIA, Vulkan on
-// other GPUs, CPU without a GPU.
+// the Radeon cards it runs — its zip brings the HIP runtime, and Stitch fetches AMD's math libraries it also needs:
+// ./rocm.ts) and CPU. 'auto' picks CUDA 13 / CUDA 12 on NVIDIA, Vulkan on other GPUs, CPU without a GPU.
 //
 // current.json names the build in use. An update lands in next.json and is tried on the next load;
 // it replaces current.json only once a model has loaded with it (index.ts), so a broken build never
@@ -17,12 +17,14 @@ import { basename, join, relative } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
+import { ROCM_INDEX } from '@shared/comfy-engine'
 import type { LlamaBuild, LlamaRuntime } from '@shared/llama'
 import type { LlamaFlavorSetting } from '@shared/types'
 import { gpuStats, otherAdapters } from '../../gpus'
 import { emit } from '../../ipc'
 import { pretendOffline } from '../../online'
 import { getSettings } from '../../settings'
+import { fetchRocmRuntime, pruneRocm, rocmBin, rocmReady, rocmVersionOfZip, withPath } from './rocm'
 
 const run = promisify(execFile)
 const API = 'https://api.github.com/repos/ggml-org/llama.cpp'
@@ -49,6 +51,8 @@ interface BuildInfo {
   installedAt: number
   /** The CUDA runtime zip it came with (reused by later builds with the same one). */
   cudart?: { name: string; digest?: string; files: string[] }
+  /** The ROCm a ROCm build was made for ("10.0"): AMD's libraries of that version go on its PATH (./rocm.ts). */
+  rocm?: string
 }
 
 export interface Asset {
@@ -226,13 +230,13 @@ async function flavorOptions(): Promise<LlamaRuntime['flavors']> {
       value: 'vulkan',
       label: 'Vulkan',
       ok: x64 && (s.nvidia || s.others.length > 0),
-      note: !x64 ? 'Not built for ARM' : radeon ? 'Any GPU — on Radeon it usually writes fastest' : 'Any GPU (AMD, Intel, NVIDIA) — usually slower than CUDA on NVIDIA'
+      note: !x64 ? 'Not built for ARM' : radeon ? 'Any GPU — on Radeon it writes as fast as ROCm and loads quicker' : 'Any GPU (AMD, Intel, NVIDIA) — usually slower than CUDA on NVIDIA'
     },
     {
       value: 'rocm',
       label: 'ROCm',
       ok: x64 && radeon,
-      note: !x64 ? 'Not built for ARM' : radeon ? 'AMD’s own — often reads long prompts faster than Vulkan (a bigger download)' : s.nvidia ? 'For AMD Radeon cards' : 'Needs a Radeon RX 6000 or newer, or Ryzen AI graphics'
+      note: !x64 ? 'Not built for ARM' : radeon ? 'AMD’s own — reads long prompts faster than Vulkan (a bigger download)' : s.nvidia ? 'For AMD Radeon cards' : 'Needs a Radeon RX 6000 or newer, or Ryzen AI graphics'
     },
     { value: 'cpu', label: 'CPU', ok: true, note: 'No GPU offload' }
   ]
@@ -559,6 +563,7 @@ export function removeLlamaBuild(id: string, inUse?: string): void {
   if (nx && nx.dir.startsWith(dir)) rmSync(nextMarker(), { force: true })
   rmSync(dir, { recursive: true, force: true })
   sizes.delete(id)
+  pruneRocmLibs()
   changed()
 }
 
@@ -675,12 +680,66 @@ async function install(onProgress: InstallProgress, flavor: LlamaFlavor, tag?: s
   }
   const result: LlamaInstall = { tag: release.tag_name, flavor: realFlavor, dir: binDir }
   if (!complete(binDir)) throw new Error('The llama.cpp download did not contain rpc-server')
-  const info: BuildInfo = { tag: release.tag_name, flavor: realFlavor, installedAt: Date.now(), cudart }
+  const rocm = realFlavor === 'rocm' ? assets.map((a) => rocmVersionOfZip(a.name)).find(Boolean) : undefined
+  const info: BuildInfo = { tag: release.tag_name, flavor: realFlavor, installedAt: Date.now(), cudart, ...(rocm ? { rocm } : {}) }
   writeFileSync(join(binDir, 'stitch-build.json'), JSON.stringify(info, null, 2))
+  // A ROCm build runs only with AMD's math libraries beside it (when they don't arrive now, a load asks again).
+  if (rocm) await ensureRocmRuntime(result, onProgress)
   // A linked PC with the same flavor installs from these same zips — kept for it, else gone.
   for (const z of zips) if (!zipKeeper?.(release.tag_name, z.file)) rmSync(z.file, { force: true })
   sizes.delete(`${release.tag_name}-${realFlavor}`)
   return result
+}
+
+// ─── AMD's ROCm libraries for a ROCm build (./rocm.ts) ────────────────────────
+
+/** The ROCm a ROCm build was made for ("10.0"): written at install, else read from its release's file names. */
+export function rocmVersionOf(inst: LlamaInstall): string | undefined {
+  if (inst.flavor !== 'rocm') return undefined
+  const own = readJson<BuildInfo>(join(inst.dir, 'stitch-build.json'))?.rocm
+  if (own) return own
+  const r = savedRelease(inst.tag)
+  return (r ? assetsFor(r, 'rocm') : null)?.map((a) => rocmVersionOfZip(a.name)).find(Boolean)
+}
+
+/** This PC's AMD chips ("gfx1151"): their kernels come with the libraries. */
+async function amdChips(): Promise<string[]> {
+  const gpus = await gpuStats().catch(() => [])
+  return [...new Set(gpus.filter((g) => g.vendor === 'amd').flatMap((g) => (g.gfx ?? '').split('+')).filter(Boolean))]
+}
+
+/**
+ * AMD's math libraries for a ROCm build, fetched when they aren't here yet (≈270 MB, once per ROCm version). Never
+ * throws: without them the build lists no card, and a load then moves to the Vulkan build (index.ts).
+ */
+export async function ensureRocmRuntime(inst: LlamaInstall, onProgress: InstallProgress): Promise<boolean> {
+  const version = rocmVersionOf(inst)
+  if (!version || process.platform !== 'win32') return true
+  const chips = await amdChips()
+  if (rocmReady(llamaRoot(), version, chips)) return true
+  try {
+    offlineCheck()
+    const got = await fetchRocmRuntime({ root: llamaRoot(), version, chips, index: ROCM_INDEX, onProgress })
+    console.log(`[llama] AMD's ROCm ${got.version} libraries are in (${got.chips.join(', ') || 'no chip kernels'})`)
+    pruneRocmLibs(version)
+    return true
+  } catch (err) {
+    console.warn(`[llama] AMD's ROCm ${version} libraries for llama.cpp ${inst.tag} didn't arrive: ${err instanceof Error ? err.message : String(err)}`)
+    return false
+  }
+}
+
+/** AMD's libraries of ROCm versions no build here is made for go with their builds. */
+function pruneRocmLibs(also?: string): void {
+  pruneRocm(llamaRoot(), [also ?? '', ...listBuilds().map((b) => rocmVersionOf(b) ?? '')].filter(Boolean))
+}
+
+/** The environment a llama.cpp process of this build runs in: a ROCm build gets AMD's libraries first on its PATH. */
+export function llamaEnv(inst: LlamaInstall, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const version = rocmVersionOf(inst)
+  if (!version) return base
+  const bin = rocmBin(llamaRoot(), version)
+  return existsSync(join(bin, 'hipblas.dll')) ? withPath(base, [bin]) : base
 }
 
 function reusableCudart(rt: Asset): { dir: string; files: string[] } | undefined {
@@ -811,6 +870,7 @@ function prune(keep: string): void {
       rmSync(d.p, { recursive: true, force: true })
       console.log(`[llama] removed an old build: ${d.p}`)
     }
+    if (dirs.length > 1) pruneRocmLibs()
   } catch {
     /* in use or gone */
   }

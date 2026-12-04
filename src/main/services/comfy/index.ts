@@ -10,11 +10,12 @@ import { comfyPlan, enabledGpus, remotePool, type Device } from '../gpu'
 import { isLinked, nodeLink, setWantedRemoteComfy } from '../../cluster'
 import { shortGpuName } from '@shared/gpus'
 import { detectGpus } from '../system'
+import { gpuStats } from '../../gpus'
 import { ComfyClient } from './client'
 import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { extraModelPathsFile, launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
 import { HELPER_FILES, RECIPES } from './recipes'
-import { cancelEngineWork, checkEngineUpdate, checkTorchUpdate, engineChanged, enginePlaces, engineStatus, initEngine, installEngine, openEngineFolder, removeEngine, rollbackEngine, rollbackTorch, setEngineHooks, shutdownEngine, updateEngine, updateTorch, wantsAutoStart } from './engine'
+import { cancelEngineWork, checkEngineUpdate, checkTorchUpdate, engineChanged, enginePlaces, engineReserveGb, engineStatus, initEngine, installEngine, openEngineFolder, removeEngine, rollbackEngine, rollbackTorch, setEngineHooks, shutdownEngine, updateEngine, updateTorch, wantsAutoStart } from './engine'
 import { exposeStatus, initExpose, shutdownExpose } from './expose'
 import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
 import { setCopyCleaner } from '../assets'
@@ -429,6 +430,19 @@ function splitGpusFor(gpu: number, roles: GenKind[], local: number[]): number[] 
 }
 
 /**
+ * A card that shares the PC's memory: what its ComfyUI must leave unused of what PyTorch counts there, so models keep to
+ * the card's own memory plus what Settings → GPUs lets it borrow (`managed.reserveGb` → `--reserve-vram`).
+ */
+async function reserveByGpu(): Promise<Map<number, number>> {
+  const out = new Map<number, number>()
+  for (const g of await gpuStats().catch(() => [])) {
+    const gb = g.memLimit ? engineReserveGb(g.index, g.memTotal) : undefined
+    if (gb) out.set(g.index, gb)
+  }
+  return out
+}
+
+/**
  * At launch: the managed ComfyUIs' borrowable GPUs (`managed.alsoGpus`) as the settings say now — so the setting's
  * default (or a change made elsewhere) applies without Settings → GPUs → Apply. Only GPUs nvidia-smi sees: a GPU that's
  * gone would stop ComfyUI from starting.
@@ -440,12 +454,14 @@ async function syncSplitGpus(): Promise<void> {
   // Borrowing another GPU for a clip is CUDA's (the split node, the encoder on the second card): NVIDIA cards only.
   const local = gpus.every(isNvidia) ? enabledGpus(gpus.map((g) => g.index)) : []
   const col = db('connectors')
+  const reserve = await reserveByGpu()
   for (const c of comfyConnectors()) {
     if (!c.managed || c.node || c.managed.cudaDevice === undefined || processState(c.id) !== 'stopped') continue
     const also = splitGpusFor(c.managed.cudaDevice, c.roles, local)
-    if (JSON.stringify(c.managed.alsoGpus ?? []) === JSON.stringify(also)) continue
-    const { alsoGpus: _was, ...rest } = c.managed
-    col.put({ ...c, managed: also.length ? { ...rest, alsoGpus: also } : rest })
+    const keep = reserve.get(c.managed.cudaDevice)
+    if (JSON.stringify(c.managed.alsoGpus ?? []) === JSON.stringify(also) && (c.managed.reserveGb ?? 0) === (keep ?? 0)) continue
+    const { alsoGpus: _was, reserveGb: _kept, ...rest } = c.managed
+    col.put({ ...c, managed: { ...rest, ...(also.length ? { alsoGpus: also } : {}), ...(keep ? { reserveGb: keep } : {}) } })
   }
 }
 
@@ -482,6 +498,7 @@ export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<v
   // Borrowing another GPU for a clip is CUDA's (the split node, the encoder on the second card): NVIDIA cards only.
   const local = gpus.length && gpus.every(isNvidia) ? enabledGpus(gpus.map((g) => g.index)) : []
   const alsoFor = (p: { gpu?: number; roles: GenKind[] }): number[] => (p.gpu === undefined ? [] : splitGpusFor(p.gpu, p.roles, local))
+  const reserve = gpus.length ? await reserveByGpu() : new Map<number, number>()
 
   for (const c of managed) {
     if (!wanted.has(c.id)) {
@@ -494,8 +511,14 @@ export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<v
     const port = MANAGED_BASE_PORT + i
     const prev = col.get(id)
     const also = alsoFor(p)
+    const keep = p.gpu === undefined ? undefined : reserve.get(p.gpu)
     const changed =
-      !prev || prev.category !== 'comfy' || prev.managed?.port !== port || JSON.stringify(prev.roles) !== JSON.stringify(p.roles) || JSON.stringify(prev.managed?.alsoGpus ?? []) !== JSON.stringify(also)
+      !prev ||
+      prev.category !== 'comfy' ||
+      prev.managed?.port !== port ||
+      JSON.stringify(prev.roles) !== JSON.stringify(p.roles) ||
+      JSON.stringify(prev.managed?.alsoGpus ?? []) !== JSON.stringify(also) ||
+      (prev.managed?.reserveGb ?? 0) !== (keep ?? 0)
     col.put({
       id,
       name: p.gpu === undefined ? 'ComfyUI · CPU' : `ComfyUI · ${names.get(p.gpu) ?? `GPU ${p.gpu}`}`,
@@ -504,7 +527,7 @@ export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<v
       roles: p.roles,
       enabled: true,
       createdAt: prev?.createdAt ?? Date.now(),
-      managed: { ...(p.gpu === undefined ? {} : { cudaDevice: p.gpu }), port, ...(also.length ? { alsoGpus: also } : {}) }
+      managed: { ...(p.gpu === undefined ? {} : { cudaDevice: p.gpu }), port, ...(also.length ? { alsoGpus: also } : {}), ...(keep ? { reserveGb: keep } : {}) }
     })
     if (changed && processState(id) !== 'stopped') stopComfy(id)
   })

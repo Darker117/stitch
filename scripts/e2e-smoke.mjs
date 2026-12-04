@@ -410,13 +410,21 @@ async function main() {
     try {
       const ready = await until(
         `const g = window.__stores.useGen.getState(); await g.refreshRecipes?.(); const r = g.recipes.find((x) => x.id === 'qwen21-t2i'); return r?.available ? r.name : false`,
-        'Qwen Image on the mock ComfyUI',
-        60_000
+        real ? 'Qwen Image 2.1 on this PC’s ComfyUI (its files in --models)' : 'Qwen Image on the mock ComfyUI',
+        real ? 180_000 : 60_000
       )
       check('a recipe is available on the mock ComfyUI', !!ready, ready)
       const jobId = await run(`const g = window.__stores.useGen.getState(); const jobs = await g.submit({ recipeId: 'qwen21-t2i', params: { prompt: 'e2e: a lighthouse at dusk', aspect: '1:1' }, origin: { type: 'generate', id: 'image' } }); return jobs[0]?.id`)
       check('Generate queued a job', !!jobId, jobId)
-      const done = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${jobId}']; return j && (j.status === 'done' || j.status === 'error' || j.status === 'canceled') ? { status: j.status, outputs: j.outputs, error: j.error } : false`, 'the job finishing', 60_000)
+      // (a real GPU reads 17 GB of weights before its first step: the stand-in's minute isn't enough)
+      const tJob = Date.now()
+      const done = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${jobId}']; return j && (j.status === 'done' || j.status === 'error' || j.status === 'canceled') ? { status: j.status, outputs: j.outputs, error: j.error } : false`, 'the job finishing', real ? 30 * 60_000 : 60_000)
+      if (real) {
+        // What the card did, for a person to read: ComfyUI's own lines about the model, its speed and the render's time.
+        const said = await run(`const c = (await window.stitch.invoke('comfy:status')).find((x) => x.managed); return c ? await window.stitch.invoke('comfy:logs', c.connectorId) : []`).catch(() => [])
+        log(`the first picture took ${Math.round((Date.now() - tJob) / 1000)} s`)
+        for (const l of said.filter((x) => /it\/s|s\/it|Prompt executed|Requested to load|loaded (completely|partially)|Device:|Total VRAM|kitchen|quant|Traceback|Error/i.test(x)).slice(-24)) console.log(`     ${l.replace(/\u001b\[[0-9;]*m/g, '').slice(0, 260)}`)
+      }
       check('the job finished', done.status === 'done', JSON.stringify(done))
       const file = await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')}); if (!a) return { found: false }; const r = await fetch(S.fileUrl(a.path)); return { found: true, kind: a.kind, ok: r.ok, bytes: (await r.arrayBuffer()).byteLength }`)
       check('the picture is in the library and loads', file.found && file.ok && file.bytes > 100 && file.kind === 'image', JSON.stringify(file))
@@ -426,7 +434,11 @@ async function main() {
       // Regenerate: the same request with a new seed, back in Generate's feed
       const again = JSON.parse(await run(`const r = await window.__agentTools.run('regenerate', { asset: ${JSON.stringify(picture ?? '')} }, {}); return r.text`, 60_000))
       check('Regenerate queues it again', Array.isArray(again.queued) && again.queued.length === 1, JSON.stringify(again))
-      const redone = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${again.queued?.[0] ?? ''}']; return j && (j.status === 'done' || j.status === 'error') ? { status: j.status, outputs: j.outputs, origin: j.origin, prompt: j.params.prompt, seed: j.params.seed } : false`, 'the regenerated job finishing', 60_000)
+      const redone = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${again.queued?.[0] ?? ''}']; return j && (j.status === 'done' || j.status === 'error') ? { status: j.status, outputs: j.outputs, origin: j.origin, prompt: j.params.prompt, seed: j.params.seed } : false`, 'the regenerated job finishing', real ? 30 * 60_000 : 60_000)
+      if (real) {
+        const said = await run(`const c = (await window.stitch.invoke('comfy:status')).find((x) => x.managed); return c ? await window.stitch.invoke('comfy:logs', c.connectorId) : []`).catch(() => [])
+        for (const l of said.filter((x) => /it\/s|s\/it|Prompt executed/i.test(x)).slice(-3)) console.log(`     again: ${l.replace(/\u001b\[[0-9;]*m/g, '').slice(0, 200)}`)
+      }
       check('…with the same prompt and origin, a new seed, into the library', redone.status === 'done' && redone.outputs?.length === 1 && redone.outputs[0] !== picture && redone.prompt === 'e2e: a lighthouse at dusk' && redone.origin?.type === 'generate' && (redone.seed === undefined || redone.seed === -1), JSON.stringify(redone))
     } catch (err) {
       check('image flow', false, err.message)

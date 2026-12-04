@@ -10,7 +10,7 @@ import { cn, formatBytes } from '@/lib/utils'
 import { rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { Button, Chip } from '@/components/ui/button'
-import { SwitchRow } from '@/components/ui/controls'
+import { SliderField, SwitchRow } from '@/components/ui/controls'
 import { Badge, SectionTitle, StatusDot } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { useClusterLive, useLlama } from '@/stores/cluster'
@@ -146,10 +146,13 @@ export function GpuSettings(): React.JSX.Element {
   const apply = async (): Promise<void> => {
     setApplying(true)
     try {
+      const borrowed = (draft.borrowGb ?? null) !== (settings.gpu.borrowGb ?? null)
       await update({ gpu: { ...draft, enabled }, llama: { off: text } })
       await invoke('gpu:apply')
+      if (borrowed) void invoke('gpu:list').then(setGpus)
       toast.success(draft.managed || remote.length ? 'GPU layout applied' : 'Using your own ComfyUI', draft.managed || remote.length ? 'Stitch is starting ComfyUI on the selected GPUs.' : undefined)
       if (llama?.state === 'running' && JSON.stringify(text) !== JSON.stringify(settings.llama.off ?? [])) toast.info('Text engine', 'The new GPUs apply the next time a model loads.')
+      else if (llama?.state === 'running' && borrowed) toast.info('Text engine', 'The new memory limit applies the next time a model loads.')
     } catch (err) {
       toast.error('Could not apply', errorText(err))
     } finally {
@@ -192,7 +195,26 @@ export function GpuSettings(): React.JSX.Element {
     </AnimatePresence>
   )
 
-  const card = (opts: { key: string; on: boolean; title: string; index: number; mem: number; onClick: () => void; live?: (typeof comfy)[number]; offline?: boolean }): React.JSX.Element => (
+  // A card that shares the PC's memory: how much it may borrow on top of its own (settings.gpu.borrowGb; not set =
+  // none for a card with real memory set aside, everything for a small share — `@shared/gpus borrowFor`).
+  const GB = 1024
+  const shares = gpus
+    .filter((g) => g.integrated && (g.sharedMB ?? 0) >= GB)
+    .map((g) => {
+      const own = (g.ownMB ?? g.memoryMB) / GB
+      const most = Math.floor((g.sharedMB ?? 0) / GB)
+      const auto = own >= 12 ? 0 : most
+      return { g, own, most, auto, borrow: Math.min(most, Math.max(0, draft.borrowGb ?? auto)) }
+    })
+  const gb = (n: number): string => `${Math.round(n * 10) / 10} GB`
+  const setBorrow = (v: number, auto: number): void =>
+    setDraft((d) => {
+      const { borrowGb: _was, ...rest } = d
+      // Back at what Stitch would pick by itself: the setting is cleared (null overwrites a saved figure).
+      return v === auto ? (settings.gpu.borrowGb === undefined ? rest : { ...rest, borrowGb: null }) : { ...rest, borrowGb: v }
+    })
+
+  const card = (opts: { key: string; on: boolean; title: string; index: number; mem: number; memText?: string; onClick: () => void; live?: (typeof comfy)[number]; offline?: boolean }): React.JSX.Element => (
     <motion.button
       key={opts.key}
       variants={rise}
@@ -209,7 +231,7 @@ export function GpuSettings(): React.JSX.Element {
         <div>
           <div className="font-mono text-[10px] tracking-[0.18em] text-fg-3">GPU {opts.index}</div>
           <div className="mt-1 text-[16px] font-semibold tracking-tight">{opts.title}</div>
-          <div className="mt-0.5 text-[12px] text-fg-3">{formatBytes(opts.mem)} VRAM</div>
+          <div className="mt-0.5 text-[12px] text-fg-3">{opts.memText ?? `${formatBytes(opts.mem)} VRAM`}</div>
         </div>
         <span className={cn('grid size-6 place-items-center rounded-full border transition-all duration-300', opts.on ? 'border-transparent bg-grad text-white' : 'border-line-strong')}>{opts.on && <Check className="size-3.5" strokeWidth={3} />}</span>
       </div>
@@ -243,6 +265,10 @@ export function GpuSettings(): React.JSX.Element {
               title: short(g.name),
               index: g.index,
               mem: g.memoryMB * 1024 * 1024,
+              memText: (() => {
+                const s = shares.find((x) => x.g.index === g.index)
+                return s ? `${gb(s.own)} of its own${s.borrow ? ` + ${gb(s.borrow)} borrowed` : ''}` : undefined
+              })(),
               onClick: () => toggleGpu(g.index),
               live: comfy.find((c) => c.managed && !c.node && c.connectorId === `comfy-gpu${g.index}`)
             })
@@ -254,12 +280,27 @@ export function GpuSettings(): React.JSX.Element {
           )}
         </motion.div>
         {gpus
-          .filter((g) => g.integrated && g.memoryMB < 12 * 1024)
+          .filter((g) => g.integrated && (g.ownMB ?? g.memoryMB) < 12 * 1024)
           .map((g) => (
             <div key={`share:${g.index}`} className="mt-3 rounded-2xl border border-line p-3 text-[12px] text-warning">
-              {short(g.name)} has {Math.max(1, Math.round(g.memoryMB / 1024))} GB set aside. {SHARE_HINT}
+              {short(g.name)} has {Math.max(1, Math.round((g.ownMB ?? g.memoryMB) / 1024))} GB set aside. {SHARE_HINT}
             </div>
           ))}
+        {shares.map((s) => (
+          <div key={`borrow:${s.g.index}`} data-borrow className="mt-3 rounded-2xl border border-line p-4">
+            <SliderField
+              label={`Memory for models on ${short(s.g.name)}`}
+              help={`${short(s.g.name)} shares the PC’s memory: ${gb(s.own)} are set aside for it, and Windows lets it borrow up to ${gb(s.most)} more. Let models borrow and they can use up to ${gb(s.own + s.most)} — Windows and every other program have that much less while they do, so leave room for them. ComfyUI restarts to take a new limit; the text engine uses it the next time a model loads.`}
+              value={s.borrow}
+              min={0}
+              max={s.most}
+              step={1}
+              defaultValue={s.auto}
+              format={(v) => (v > 0 ? `${gb(s.own + v)} · ${gb(v)} borrowed` : `${gb(s.own)} · its own memory only`)}
+              onChange={(v) => setBorrow(v, s.auto)}
+            />
+          </div>
+        ))}
         {nodes.map((n) => (
           <div key={n.id} className="mt-5">
             <div className="flex items-center gap-2 text-[12px] text-fg-2">

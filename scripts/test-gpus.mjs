@@ -96,6 +96,21 @@ const twoCards = [
 ]
 same('two of the same card both count', m.amdCompute(twoCards).map((g) => g.index), [0, 1])
 
+// Memory a card that shares the PC's may borrow on top of its own (Settings → GPUs → Memory for models)
+same('a small share is judged by its own memory, whatever it may borrow', m.smallShare({ integrated: true, memTotal: 20 * GB, memOwn: 4 * GB }, 64 * GB), true)
+const z13big = [{ name: 'AMD Radeon(TM) 8060S Graphics', vendorId: 0x1002, deviceId: 0x1586, luid: 'a', dedicated: 96 * GB, shared: 16 * GB, used: 20 * GB, usedShared: 2 * GB }]
+const mem = (list, gb) => m.amdCompute(list, undefined, gb).map((g) => [g.memTotal / GB, g.memUsed / GB, g.memOwn / GB, g.memShared / GB, g.memLimit ?? false])
+same('left alone: its own memory, and that is the limit', mem(z13big), [[96, 20, 96, 16, true]])
+same('8 GB borrowed: that much more, and what’s borrowed already counts as used', mem(z13big, 8), [[104, 22, 96, 16, true]])
+same('never more than Windows lets it borrow', mem(z13big, 64), [[112, 22, 96, 16, true]])
+same('0 = its own only, said outright', mem(z13big, 0), [[96, 20, 96, 16, true]])
+same('null = left alone', mem(z13big, null), [[96, 20, 96, 16, true]])
+const z13small = [{ name: 'AMD Radeon(TM) 8060S Graphics', vendorId: 0x1002, deviceId: 0x1586, luid: 'a', dedicated: 4 * GB, shared: 30 * GB, used: 1 * GB, usedShared: 3 * GB }]
+same('a small share left alone: listed as its own, no limit of Stitch’s (the drivers decide)', mem(z13small), [[4, 1, 4, 30, false]])
+same('…a limit once the user sets one', mem(z13small, 20), [[24, 4, 4, 30, true]])
+same('a card with memory of its own never borrows', m.amdCompute(desktop, undefined, 8).map((g) => [g.memTotal / GB, g.memLimit ?? false, g.memOwn]), [[16, false, undefined]])
+same('how much may be borrowed', [m.borrowFor(96 * GB, 16 * GB, undefined), m.borrowFor(4 * GB, 30 * GB, undefined), m.borrowFor(96 * GB, 16 * GB, 8) / GB, m.borrowFor(96 * GB, 16 * GB, -3), m.borrowFor(96 * GB, 16 * GB, NaN)], [0, undefined, 8, 0, 0])
+
 // A virtual display hanging off a card lists it twice (the second without counters)
 const doubled = [
   { name: 'NVIDIA GeForce RTX 5060 Ti', vendorId: 0x10de, deviceId: 11524, luid: '1', dedicated: 16 * GB, shared: 0, used: 3 * GB },

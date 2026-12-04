@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { DetectResult, GpuLive } from '@shared/ipc'
 import { amdCompute, realAdapters, sameGpu, vendorOf, type GpuAdapter, type GpuBackend, type GpuVendor } from '@shared/gpus'
+import { getSettings } from './settings'
 
 const run = promisify(execFile)
 const MB = 1024 * 1024
@@ -170,16 +171,23 @@ export function setHipOrder(names: string[]): void {
 
 // ─── The list ────────────────────────────────────────────────────────────────
 
-let cache: { at: number; gpus: GpuLive[] } | null = null
+let cache: { at: number; gpus: GpuLive[]; borrow: number | null | undefined } | null = null
 let running: Promise<GpuLive[]> | null = null
 
-/** Live stats of the cards models can run on (cached ~1.5 s so several callers share one look). */
+/** Settings → GPUs → Memory for models: how much of the PC's memory a card that shares it may borrow (GB; unset = automatic). */
+const borrowSetting = (): number | null | undefined => getSettings().gpu.borrowGb
+
+/**
+ * Live stats of the cards models can run on (cached ~1.5 s so several callers share one look). A card that shares the
+ * PC's memory counts its own plus what the user lets it borrow (`@shared/gpus borrowFor`): a changed setting shows at once.
+ */
 export function gpuStats(): Promise<GpuLive[]> {
-  if (cache && Date.now() - cache.at < 1500) return Promise.resolve(cache.gpus)
+  if (cache && Date.now() - cache.at < 1500 && cache.borrow === borrowSetting()) return Promise.resolve(cache.gpus)
   running ??= (async () => {
     let gpus = await nvidiaGpusNow()
-    if (!gpus.length && process.platform === 'win32') gpus = amdCompute(await gpuAdapters(), hipOrder())
-    cache = { at: Date.now(), gpus }
+    const borrow = borrowSetting()
+    if (!gpus.length && process.platform === 'win32') gpus = amdCompute(await gpuAdapters(), hipOrder(), borrow)
+    cache = { at: Date.now(), gpus, borrow }
     running = null
     return gpus
   })()
@@ -188,7 +196,7 @@ export function gpuStats(): Promise<GpuLive[]> {
 
 /** The same cards, as the setup pages list them. */
 export async function detectGpus(): Promise<DetectResult['gpus']> {
-  return (await gpuStats()).map((g) => ({ index: g.index, name: g.name, memoryMB: Math.round(g.memTotal / MB), vendor: g.vendor ?? 'nvidia', ...(g.gfx ? { gfx: g.gfx } : {}), ...(g.integrated ? { integrated: true } : {}) }))
+  return (await gpuStats()).map((g) => ({ index: g.index, name: g.name, memoryMB: Math.round(g.memTotal / MB), vendor: g.vendor ?? 'nvidia', ...(g.gfx ? { gfx: g.gfx } : {}), ...(g.integrated ? { integrated: true, ownMB: Math.round((g.memOwn ?? g.memTotal) / MB), sharedMB: Math.round((g.memShared ?? 0) / MB) } : {}) }))
 }
 
 /** What this PC's models run on. */

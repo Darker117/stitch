@@ -76,6 +76,12 @@ export interface GpuSettings {
    * fastest GPU alone when the others would only slow it down (a slower card, a narrow PCIe slot).
    */
   videoSplit?: 'auto' | 'off'
+  /**
+   * A graphics card that shares the PC's memory (Ryzen AI graphics): how many GB it may borrow from the PC on top of
+   * what's set aside for it — models then use up to its own memory + this (`@shared/gpus borrowFor`). Unset = none
+   * for a card with 12 GB or more of its own; a smaller share is left to the engines' drivers.
+   */
+  borrowGb?: number | null
 }
 
 export interface AppSettings {
@@ -414,7 +420,8 @@ export interface ComfyConnector extends ConnectorBase {
   roles: GenKind[]
   /** When set, Stitch launches and owns this ComfyUI process. */
   /** `alsoGpus`: this PC's other GPUs it can see and borrow for a clip (`GpuSettings.videoSplit`). */
-  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[] }
+  /** `reserveGb`: GB of what its PyTorch counts on the card that it must leave unused (`--reserve-vram`) — memory a card that shares the PC's would borrow beyond `GpuSettings.borrowGb`. */
+  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[]; reserveGb?: number }
   /** ComfyUI run by the Stitch on a linked node PC, reached through the authenticated link (`url` is the local tunnel). */
   node?: NodeGpu
 }

@@ -56,6 +56,8 @@ export interface ComfyEngineInstalled {
   gpuSeen?: boolean
   /** The cards PyTorch listed then. */
   devices?: string[]
+  /** Bytes PyTorch counted on each of them (a card that shares the PC's memory: its own plus what it could borrow). */
+  deviceMem?: number[]
   installedAt: number
   /** The version before the last update (Use previous version). */
   previous?: { version: string; dir: string }

@@ -252,6 +252,20 @@ export function engineOnCpu(): boolean {
   return backend !== undefined && backend !== 'none' && kind !== backend
 }
 
+/**
+ * GB of what the engine's PyTorch counts on card `index` that ComfyUI must leave unused so it keeps to `allowed` bytes
+ * (`--reserve-vram`). A Radeon that shares the PC's memory: ROCm counts its own memory plus three quarters of what it
+ * could borrow (measured on a Radeon 8060S: 96.25 GiB of its own, 107.9 counted) — models keep to what Settings →
+ * GPUs lets them use. ComfyUI's own 0.6 GB for Windows is in the figure (the option replaces it).
+ */
+export function engineReserveGb(index: number, allowed: number): number | undefined {
+  const cur = installedEngine()
+  if (!cur || torchKind(cur.torch) !== 'rocm') return undefined
+  const counted = cur.deviceMem?.[index]
+  if (!counted || counted - allowed < 2 ** 29) return undefined
+  return Math.round(((counted - allowed) / 2 ** 30 + 0.6) * 10) / 10
+}
+
 export function engineChanged(): void {
   if (emitTimer) return
   emitTimer = setTimeout(() => {
@@ -390,6 +404,12 @@ const VERIFY_TORCH = [
   'info = {"python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "hip": getattr(torch.version, "hip", None), "cuda_available": torch.cuda.is_available()}',
   'n = torch.cuda.device_count() if info["cuda_available"] else 0',
   'info["devices"] = [torch.cuda.get_device_name(i) for i in range(n)]',
+  // What PyTorch counts as each card's memory: a card that shares the PC's memory includes what it could borrow.
+  'info["mem"] = []',
+  'try:',
+  '    info["mem"] = [int(torch.cuda.mem_get_info(i)[1]) for i in range(n)]',
+  'except Exception:',
+  '    pass',
   // AMD: ROCm's name for each chip — known from the driver before any tensor runs, so the right kernels can be added.
   'info["archs"] = []',
   'try:',
@@ -414,6 +434,8 @@ interface TorchInfo {
   hip?: string | null
   cuda_available: boolean
   devices: string[]
+  /** Bytes PyTorch counts on each device. */
+  mem?: number[]
   archs?: string[]
   /** Why the GPU test failed. */
   note?: string
@@ -570,9 +592,9 @@ function gpuUnseen(variant: TorchVariant, t?: TorchInfo): string {
 }
 
 /** What a check found, as `current.json` keeps it. */
-function torchFacts(t: TorchInfo, extras?: string): Pick<ComfyEngineInstalled, 'python' | 'torch' | 'cuda' | 'hip' | 'variant' | 'extras' | 'gpuSeen' | 'devices'> {
+function torchFacts(t: TorchInfo, extras?: string): Pick<ComfyEngineInstalled, 'python' | 'torch' | 'cuda' | 'hip' | 'variant' | 'extras' | 'gpuSeen' | 'devices' | 'deviceMem'> {
   const variant = torchVariantOf(t.torch)
-  return { python: t.python, torch: t.torch, cuda: t.cuda, hip: t.hip ?? null, variant, ...(variant === 'rocm' && extras ? { extras } : {}), ...(variant === 'cpu' ? {} : { gpuSeen: t.cuda_available, devices: t.devices }) }
+  return { python: t.python, torch: t.torch, cuda: t.cuda, hip: t.hip ?? null, variant, ...(variant === 'rocm' && extras ? { extras } : {}), ...(variant === 'cpu' ? {} : { gpuSeen: t.cuda_available, devices: t.devices, ...(t.mem?.length ? { deviceMem: t.mem } : {}) }) }
 }
 
 /** PyTorch stays the build that was installed: a requirement asking for a newer one fails instead of swapping CUDA for PyPI's CPU build. */
@@ -1067,7 +1089,7 @@ async function switchTorch(uv: string, want: TorchBuild, cur: ComfyEngineInstall
       if (want.variant !== 'cpu' && !t.cuda_available) throw new Error(`PyTorch ${t.torch} doesn't see your GPU${want.variant === 'rocm' ? ' — updating the AMD graphics driver usually fixes this' : ''}${t.note ? ` (${t.note})` : ''}`)
       await check?.()
       writeConstraints(t)
-      const { extras: _extras, gpuSeen: _seen, devices: _devices, hip: _hip, ...rest } = cur
+      const { extras: _extras, gpuSeen: _seen, devices: _devices, deviceMem: _mem, hip: _hip, ...rest } = cur
       writeJson(currentFile(), { ...rest, format: FORMAT, ...torchFacts(t, fit.extras), ...(before ? { torchBefore: before } : {}) })
       return t
     } catch (err) {
@@ -1216,7 +1238,7 @@ async function recheckGpu(): Promise<void> {
     const t = await torchInfo()
     if (!t.cuda_available || t.torch !== cur.torch) return
     noteTorch(t)
-    writeJson(currentFile(), { ...cur, format: FORMAT, gpuSeen: true, devices: t.devices })
+    writeJson(currentFile(), { ...cur, format: FORMAT, gpuSeen: true, devices: t.devices, ...(t.mem?.length ? { deviceMem: t.mem } : {}) })
     logLine('✓ PyTorch sees the GPU now — ComfyUI uses it from its next start')
     hooks?.restartWhenIdle()
     engineChanged()

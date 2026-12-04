@@ -132,20 +132,42 @@ export interface ComputeGpu {
   index: number
   name: string
   vendor: GpuVendor
+  /** What models may use: its own memory, plus what it may borrow from the PC (`borrowFor`). */
   memTotal: number
   memUsed: number
   util?: number
   gfx?: string
   integrated?: boolean
+  /** Part of the processor: its own memory (set aside by the firmware) and the most Windows lets it borrow on top. */
+  memOwn?: number
   memShared?: number
+  /** `memTotal` is a limit Stitch keeps its engines to (their drivers count borrowed memory by themselves). */
+  memLimit?: boolean
+}
+
+const GiB = 2 ** 30
+
+/** A unified-memory card with this much set aside is big enough to run models from its own memory alone. */
+export const OWN_ENOUGH = 12 * GiB
+
+/**
+ * Bytes of the PC's memory a unified-memory card may borrow on top of its own (Settings → GPUs → Memory for models,
+ * `gpu.borrowGb`). Not set: none for a card with real memory set aside — borrowing takes it from Windows and every
+ * other program — and `undefined` for a small share (a ROG Flow Z13 at its factory 4 GB), where only borrowed memory
+ * makes a model fit: Stitch sets no limit there and the engines' drivers decide, as before.
+ */
+export function borrowFor(own: number, shared: number, gb: number | null | undefined): number | undefined {
+  if (typeof gb === 'number' && Number.isFinite(gb)) return Math.max(0, Math.min(shared, Math.round(gb * GiB)))
+  return own >= OWN_ENOUGH ? 0 : undefined
 }
 
 /**
  * The AMD cards models can run on, in ROCm's order. `hipOrder` = the names PyTorch listed the last time it was asked
  * (every AMD card the driver exposes, in ROCm's own order — the number `--cuda-device` takes); until then, cards with
  * the most memory of their own first. Cards ROCm doesn't run (no target) keep their place in that order but aren't listed.
+ * `borrowGb` = how much of the PC's memory a card that shares it may borrow (`borrowFor`).
  */
-export function amdCompute(adapters: GpuAdapter[], hipOrder?: string[]): ComputeGpu[] {
+export function amdCompute(adapters: GpuAdapter[], hipOrder?: string[], borrowGb?: number | null): ComputeGpu[] {
   const amd = realAdapters(adapters).filter((a) => vendorOf(a.vendorId, a.name) === 'amd')
   const byMemory = [...amd].sort((a, b) => b.dedicated - a.dedicated)
   let ordered = byMemory
@@ -166,23 +188,26 @@ export function amdCompute(adapters: GpuAdapter[], hipOrder?: string[]): Compute
   ordered.forEach((a, index) => {
     const t = amdTarget(a.name)
     if (!t) return
+    // Its own memory, and — a card that shares the PC's — what it may borrow: what's in use of that counts too.
+    const borrow = t.integrated ? borrowFor(a.dedicated, a.shared, borrowGb) : 0
+    const memTotal = a.dedicated + (borrow ?? 0)
     out.push({
       index,
       name: a.name.replace(/\((TM|R)\)/gi, '').replace(/\s+/g, ' ').trim(),
       vendor: 'amd',
-      memTotal: a.dedicated,
-      memUsed: Math.min(a.dedicated, a.used ?? 0),
+      memTotal,
+      memUsed: Math.min(memTotal, (a.used ?? 0) + (borrow ? (a.usedShared ?? 0) : 0)),
       ...(a.util !== undefined ? { util: a.util } : {}),
       gfx: t.gfx.join('+'),
-      ...(t.integrated ? { integrated: true, memShared: a.shared } : {})
+      ...(t.integrated ? { integrated: true, memOwn: a.dedicated, memShared: a.shared, ...(borrow !== undefined ? { memLimit: true } : {}) } : {})
     })
   })
   return out
 }
 
 /** An APU with little memory set aside for its graphics: models won't fit until that's raised. */
-export function smallShare(g: { integrated?: boolean; memTotal: number }, ramBytes: number): boolean {
-  return !!g.integrated && g.memTotal < 12 * 2 ** 30 && ramBytes >= 30 * 2 ** 30
+export function smallShare(g: { integrated?: boolean; memTotal: number; memOwn?: number }, ramBytes: number): boolean {
+  return !!g.integrated && (g.memOwn ?? g.memTotal) < OWN_ENOUGH && ramBytes >= 30 * GiB
 }
 
 /** What to tell the owner of such a PC. */

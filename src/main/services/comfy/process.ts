@@ -162,6 +162,9 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   }
   // Its own GPU first (ComfyUI's default device), then the ones it may borrow for a clip (`managed.alsoGpus`).
   else if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', [c.managed.cudaDevice, ...(c.managed.alsoGpus ?? [])].join(','))
+  // A card that shares the PC's memory: PyTorch counts what it could borrow as the card's too — ComfyUI leaves that
+  // unused beyond what Settings → GPUs lets models borrow (`managed.reserveGb`, Stitch's own PyTorch only).
+  if (!onCpu && c.managed?.reserveGb && bundledComfy()?.dir === dir && !args.includes('--reserve-vram')) args.push('--reserve-vram', String(c.managed.reserveGb))
   // Renders land in the temp folder until Stitch has them (`comfy/outputs.ts`), and ComfyUI empties its temp folder
   // whenever it starts or stops: each instance gets its own, so one starting never deletes another's render.
   if (!args.includes('--temp-directory')) args.push('--temp-directory', join(app.getPath('userData'), 'comfy-temp', c.id.replace(/[^\w.-]+/g, '_')))

@@ -303,7 +303,7 @@ export function Onboarding(): React.JSX.Element | null {
                     title={detect?.gpus.length ? `${detect.gpus.length} ${detect.gpus.every((g) => g.vendor === 'amd') ? 'AMD' : 'NVIDIA'} GPU${detect.gpus.length === 1 ? '' : 's'}` : 'No GPU for local models found'}
                     body={detect?.gpus.map((g) => `${shortGpuName(g.name)} (${Math.round(g.memoryMB / 1024)} GB)`).join(' · ') || (detect ? 'Pictures and clips will run on the CPU — slowly. Online models work as usual.' : '—')}
                   />
-                  {detect?.gpus.some((g) => g.integrated && g.memoryMB < 12 * 1024) && <Row ok={false} busy={false} title="Its graphics have little memory set aside" body={SHARE_HINT} />}
+                  {detect?.gpus.some((g) => g.integrated && (g.ownMB ?? g.memoryMB) < 12 * 1024) && <Row ok={false} busy={false} title="Its graphics have little memory set aside" body={SHARE_HINT} />}
                   <Row ok={hw.ramGb >= 16} busy={!ram} title={`${Math.round(hw.ramGb)} GB of memory`} body={hw.ramGb >= 32 ? 'Plenty for bigger text models.' : hw.ramGb >= 16 ? 'Enough for everything here.' : 'Tight — pick smaller models.'} />
                 </motion.div>
                 <div className="label-caps mt-6 mb-2 flex items-center gap-1.5">
