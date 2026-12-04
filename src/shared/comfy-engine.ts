@@ -34,7 +34,10 @@ export interface ComfyExposeSettings {
 export const COMFY_EXPOSE_PORT = 8188
 
 /** Rough size of a fresh install (Python + PyTorch + requirements), for the setup intro and the install card. */
-export const COMFY_ENGINE_GB = { cuda: 7, cpu: 2 }
+export const COMFY_ENGINE_GB = { cuda: 7, rocm: 6, cpu: 2 }
+
+/** AMD's own package index: PyTorch for ROCm on Windows, with each chip's kernels as an extra (`torch[device-gfx1151]`). */
+export const ROCM_INDEX = 'https://stable.repo.amd.com/rocm/whl-next/'
 
 export interface ComfyEngineInstalled {
   version: string
@@ -44,7 +47,15 @@ export interface ComfyEngineInstalled {
   python?: string
   torch?: string
   cuda?: string | null
+  /** AMD: the ROCm runtime PyTorch was built for. */
+  hip?: string | null
   variant: TorchVariant
+  /** AMD: the chips its kernels are for, as pip extras ("device-gfx1151"). */
+  extras?: string
+  /** PyTorch ran a tensor on the GPU when it was last checked; false = ComfyUI runs on the processor until it does. */
+  gpuSeen?: boolean
+  /** The cards PyTorch listed then. */
+  devices?: string[]
   installedAt: number
   /** The version before the last update (Use previous version). */
   previous?: { version: string; dir: string }
@@ -52,8 +63,8 @@ export interface ComfyEngineInstalled {
   torchBefore?: TorchBuild
 }
 
-/** Which PyTorch build: the CPU's, or the CUDA version of its index on download.pytorch.org. */
-export type TorchVariant = 'cpu' | `cu${number}`
+/** Which PyTorch build: the CPU's, the CUDA version of its index on download.pytorch.org, or AMD's for ROCm. */
+export type TorchVariant = 'cpu' | `cu${number}` | 'rocm'
 
 /** One set of PyTorch packages that belong together. */
 export interface TorchBuild {
@@ -61,6 +72,8 @@ export interface TorchBuild {
   torchvision: string
   torchaudio: string
   variant: TorchVariant
+  /** ROCm: the chips' kernels that go with it ("device-gfx1151", "device-gfx1152,device-gfx1153", "device-all"). */
+  extras?: string
 }
 
 /** The newest PyTorch for this PC, and whether it's newer than the one installed. */
@@ -121,8 +134,10 @@ export interface ComfyEngineStatus {
   update: ComfyUpdateInfo
   torch: ComfyTorchUpdate
   expose: ComfyExposeStatus
-  /** The PC has an NVIDIA GPU (CUDA PyTorch), else ComfyUI runs on the CPU. */
+  /** The PC has a GPU ComfyUI runs on (NVIDIA: CUDA PyTorch; AMD: ROCm PyTorch), else it runs on the CPU. */
   gpu: boolean
+  /** Which: 'cuda', 'rocm' or 'none'. */
+  backend?: 'cuda' | 'rocm' | 'none'
 }
 
 /** A place the engine can go (setup intro, Settings): a drive with its free space. */
@@ -173,21 +188,52 @@ export function torchVariantsFor(driverCuda: string | undefined, minCompute: num
   return [...out, 'cu128']
 }
 
-/** What a PyTorch version string says about its build: "2.15.0+cu134" → cu134, no CUDA tag → the CPU's. */
+/** What a PyTorch version string says about its build: "2.15.0+cu134" → cu134, "2.15.0+rocm10.2.0" → rocm, no tag → the CPU's. */
 export function torchVariantOf(torch: string | undefined): TorchVariant {
+  if (/\+rocm/i.test(torch ?? '')) return 'rocm'
   return (/\+(cu\d+)/.exec(torch ?? '')?.[1] as TorchVariant | undefined) ?? 'cpu'
 }
 
-/** "2.15.0+cu134" → "PyTorch 2.15.0 · CUDA 13.4". */
-export function torchLabel(torch: string | undefined): string {
-  const v = torchVariantOf(torch)
-  const n = v.slice(2)
-  return `PyTorch ${(torch ?? '').replace(/\+.*/, '')} · ${v === 'cpu' ? 'CPU' : `CUDA ${n.slice(0, -1)}.${n.slice(-1)}`}`
+/** "2.15.0+rocm10.2.0" → "10.2.0". */
+export function rocmOf(torch: string | undefined): string | undefined {
+  return /\+rocm([\d.]+)/i.exec(torch ?? '')?.[1]
 }
 
-/** "2.15.0+cu134" against "2.11.0+cu128": the version first, then the CUDA build; > 0 = `a` is newer. */
+/** "2.15.0+cu134" → "PyTorch 2.15.0 · CUDA 13.4"; "2.15.0+rocm10.2.0" → "PyTorch 2.15.0 · ROCm 10.2". */
+export function torchLabel(torch: string | undefined): string {
+  const v = torchVariantOf(torch)
+  const base = `PyTorch ${(torch ?? '').replace(/\+.*/, '')}`
+  if (v === 'cpu') return `${base} · CPU`
+  if (v === 'rocm') return `${base} · ROCm ${(rocmOf(torch) ?? '').split('.').slice(0, 2).join('.')}`
+  const n = v.slice(2)
+  return `${base} · CUDA ${n.slice(0, -1)}.${n.slice(-1)}`
+}
+
+/** "2.15.0+cu134" against "2.11.0+cu128": the version first, then the CUDA (or ROCm) build; > 0 = `a` is newer. */
 export function compareTorch(a: string, b: string): number {
-  return compareVersions(a.replace(/\+.*/, ''), b.replace(/\+.*/, '')) || parseInt(torchVariantOf(a).slice(2), 10) - parseInt(torchVariantOf(b).slice(2), 10) || 0
+  const base = compareVersions(a.replace(/\+.*/, ''), b.replace(/\+.*/, ''))
+  if (base) return base
+  const [ra, rb] = [rocmOf(a), rocmOf(b)]
+  if (ra && rb) return compareVersions(ra, rb)
+  return parseInt(torchVariantOf(a).slice(2), 10) - parseInt(torchVariantOf(b).slice(2), 10) || 0
+}
+
+/** What a PyTorch build runs on: the processor, NVIDIA's CUDA or AMD's ROCm. */
+export function torchKind(torch: string | undefined): 'cpu' | 'cuda' | 'rocm' {
+  const v = torchVariantOf(torch)
+  return v === 'cpu' || v === 'rocm' ? v : 'cuda'
+}
+
+/**
+ * `want` (what this PC should run now) replaces `have`: a newer build of the same kind, or a GPU build of another kind
+ * (AMD's over the processor's on a PC whose ComfyUI was set up before Stitch knew AMD cards). Never the processor's
+ * build over a GPU one — a card that's away for a while (an external one) comes back.
+ */
+export function torchBetter(want: string, have: string | undefined): boolean {
+  if (!have) return true
+  const [kw, kh] = [torchKind(want), torchKind(have)]
+  if (kw !== kh) return kw !== 'cpu'
+  return compareTorch(want, have) > 0
 }
 
 /** What `uv pip install --dry-run` says it would install: " + torch==2.15.0+cu134" → that version per package. */

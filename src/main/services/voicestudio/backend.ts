@@ -55,7 +55,8 @@ async function health(url: string): Promise<{ status: string; label?: string; ve
 
 export async function startBackend(cur: Current, h: BackendHooks): Promise<void> {
   if (child) return
-  const gpus = await detectGpus().catch(() => [])
+  // Its PyTorch is CUDA's: NVIDIA cards, else the processor.
+  const gpus = (await detectGpus().catch(() => [])).filter((g) => (g.vendor ?? 'nvidia') === 'nvidia')
   const gpu = voiceGpu(gpus.map((g) => g.index))
   const g = gpus.find((x) => x.index === gpu)
   device = g ? `GPU ${g.index} · ${g.name.replace(/^NVIDIA (GeForce )?/i, '')}` : 'CPU'

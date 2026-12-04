@@ -334,7 +334,7 @@ export interface LlamaModelLoad {
 }
 
 export type LlamaStrategy = 'auto' | 'priority' | 'even' | 'tensor' | 'manual'
-export type LlamaFlavorSetting = 'auto' | 'cuda12' | 'cuda13' | 'vulkan' | 'cpu'
+export type LlamaFlavorSetting = 'auto' | 'cuda12' | 'cuda13' | 'vulkan' | 'rocm' | 'cpu'
 
 // ─── App updates ─────────────────────────────────────────────────────────────
 

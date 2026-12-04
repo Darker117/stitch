@@ -151,7 +151,7 @@ export function ComfyEnginePanel(): React.JSX.Element | null {
 
   const inst = status.installed
   const busy = !!status.busy
-  const need = status.gpu ? COMFY_ENGINE_GB.cuda : COMFY_ENGINE_GB.cpu
+  const need = status.backend === 'rocm' ? COMFY_ENGINE_GB.rocm : status.gpu ? COMFY_ENGINE_GB.cuda : COMFY_ENGINE_GB.cpu
   const setExpose = (patch: typeof expose): void => void update({ comfyEngine: { expose: { ...expose, ...patch } } })
   const local = comfy.filter((c) => !c.node)
 
@@ -204,7 +204,7 @@ export function ComfyEnginePanel(): React.JSX.Element | null {
               <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-semibold">Set up ComfyUI {status.bundled ?? ''}</div>
                 <div className="mt-0.5 text-[12px] text-fg-3">
-                  Downloads Python and PyTorch {status.gpu ? 'for your NVIDIA GPU' : 'for the CPU (no NVIDIA GPU found — slow)'} once — about {need} GB.
+                  Downloads Python and PyTorch {status.backend === 'rocm' ? 'for your AMD GPU (ROCm)' : status.gpu ? 'for your NVIDIA GPU' : 'for the CPU (no GPU it can use was found — slow)'} once — about {need} GB.
                   {status.external ? ` Until then Stitch uses your ComfyUI in ${status.external}.` : ''}
                 </div>
               </div>
@@ -433,24 +433,32 @@ function UpdateCard({ status }: { status: ComfyEngineStatus }): React.JSX.Elemen
   )
 }
 
-/** PyTorch and CUDA: kept at the newest for this PC by themselves; this says where they stand and does it now. */
+/** PyTorch and CUDA (ROCm on AMD cards): kept at the newest for this PC by themselves; this says where they stand and does it now. */
 function TorchRow({ status }: { status: ComfyEngineStatus }): React.JSX.Element | null {
   const inst = status.installed
   const t = status.torch
   const busy = !!status.busy
   if (!inst) return null
-  const slow = inst.variant !== 'cpu' && !hasFastKernels(inst.cuda)
+  const rocm = inst.variant === 'rocm'
+  const slow = inst.variant !== 'cpu' && !rocm && !hasFastKernels(inst.cuda)
   return (
     <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-semibold">{t.available && t.latest ? `${torchLabel(t.latest)} is out` : torchLabel(inst.torch)}</div>
         <div className="mt-0.5 text-[12px] text-fg-3">
           {t.available
-            ? 'Stitch downloads it (about 3 GB), tests ComfyUI on it and switches once your renders are done.'
+            ? `Stitch downloads it (about ${rocm || /\+rocm/.test(t.latest ?? '') ? 4 : 3} GB), tests ComfyUI on it and switches once your renders are done.`
             : t.error
               ? `Couldn’t check: ${t.error}`
-              : 'Stitch keeps PyTorch and CUDA at the newest for your GPU and driver.'}
+              : rocm
+                ? 'Stitch keeps PyTorch and AMD’s ROCm at the newest for your GPU.'
+                : 'Stitch keeps PyTorch and CUDA at the newest for your GPU and driver.'}
         </div>
+        {inst.gpuSeen === false && (
+          <div className="mt-1 text-[12px] text-warning">
+            PyTorch doesn’t see your GPU, so ComfyUI runs on the processor. Updating the {rocm ? 'AMD graphics driver (AMD Software: Adrenalin Edition)' : 'NVIDIA driver'} usually fixes it — Stitch looks again each time it starts.
+          </div>
+        )}
         {slow && <div className="mt-1 text-[12px] text-warning">This build leaves ComfyUI’s fast GPU kernels off, so int8 models run several times slower.</div>}
         {t.failed && t.failed.version === t.latest && (
           <div className="mt-1 text-[12px] text-warning">

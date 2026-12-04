@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Box, Check, Clapperboard, Cpu, ImageIcon, MessageSquareText, Mic2, Power, Server } from 'lucide-react'
+import { SHARE_HINT, shortGpuName } from '@shared/gpus'
 import type { DetectResult, GpuLive } from '@shared/ipc'
 import type { GpuSettings as Gpu, GpuTarget, GpuWorkload, NodeGpu } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
@@ -70,9 +71,7 @@ function SplitMeasured(): React.JSX.Element | null {
   )
 }
 
-function short(name: string): string {
-  return name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
-}
+const short = shortGpuName
 
 /** A column of the assignment table: a GPU on this PC or on a linked PC. */
 interface Col {
@@ -116,6 +115,8 @@ export function GpuSettings(): React.JSX.Element {
   const nodeGpu = (r: NodeGpu): GpuLive | undefined => nodes.find((n) => n.id === r.node)?.gpus.find((g) => g.index === r.gpu)
   /** A linked PC's GPU may take the voice engine when a voice model this PC uses fits it. */
   const voiceFits = (t: GpuTarget): boolean => !isNode(t) || voiceGpuFit(voiceNeeds, nodeGpu(t)?.memTotal).ok
+  /** The voice engine's PyTorch is CUDA's: of this PC's cards only NVIDIA ones can take it (on AMD cards it runs on the processor). */
+  const localVoice = (t: GpuTarget): boolean => isNode(t) || (gpus.find((x) => x.index === t)?.vendor ?? 'nvidia') === 'nvidia'
   const cols: Col[] = [
     ...enabled.map((g) => ({ key: `local:${g}`, target: g, label: short(gpus.find((x) => x.index === g)?.name ?? `GPU ${g}`) })),
     ...remote
@@ -160,7 +161,7 @@ export function GpuSettings(): React.JSX.Element {
   const plan = useMemo(() => {
     const pinned = (w: GpuWorkload): GpuTarget => {
       const a = draft.assign[w]
-      return cols.some((c) => same(c.target, a)) && !(w === 'voice' && isNode(a) && !voiceFits(a)) ? a : 'auto'
+      return cols.some((c) => same(c.target, a)) && !(w === 'voice' && (isNode(a) ? !voiceFits(a) : !localVoice(a))) ? a : 'auto'
     }
     return cols.map((c) => ({
       key: c.key,
@@ -223,7 +224,7 @@ export function GpuSettings(): React.JSX.Element {
     </motion.button>
   )
 
-  const options = (w: Work): Col[] => (w === 'voice' ? cols.filter((c) => !c.node || voiceFits(c.target)) : cols)
+  const options = (w: Work): Col[] => (w === 'voice' ? cols.filter((c) => (c.node ? voiceFits(c.target) : localVoice(c.target))) : cols)
 
   return (
     <div className="space-y-8">
@@ -246,8 +247,19 @@ export function GpuSettings(): React.JSX.Element {
               live: comfy.find((c) => c.managed && !c.node && c.connectorId === `comfy-gpu${g.index}`)
             })
           )}
-          {!gpus.length && <div className="col-span-2 rounded-2xl border border-line p-4 text-[12.5px] text-fg-3 max-md:col-span-1">No NVIDIA GPUs detected (nvidia-smi not found).</div>}
+          {!gpus.length && (
+            <div className="col-span-2 rounded-2xl border border-line p-4 text-[12.5px] text-fg-3 max-md:col-span-1">
+              No graphics card that can run models was found — an NVIDIA card, an AMD Radeon RX 6000 or newer, or Ryzen AI graphics. ComfyUI runs on the processor; the text engine may still use other cards through Vulkan.
+            </div>
+          )}
         </motion.div>
+        {gpus
+          .filter((g) => g.integrated && g.memoryMB < 12 * 1024)
+          .map((g) => (
+            <div key={`share:${g.index}`} className="mt-3 rounded-2xl border border-line p-3 text-[12px] text-warning">
+              {short(g.name)} has {Math.max(1, Math.round(g.memoryMB / 1024))} GB set aside. {SHARE_HINT}
+            </div>
+          ))}
         {nodes.map((n) => (
           <div key={n.id} className="mt-5">
             <div className="flex items-center gap-2 text-[12px] text-fg-2">
@@ -395,6 +407,7 @@ export function GpuSettings(): React.JSX.Element {
             }
             return kinds.size ? <NodeModelNeeds key={n.id} nodeId={n.id} nodeName={n.name} kinds={[...kinds].map(([kind, pinned]) => ({ kind, pinned }))} onManage={() => setModelsFor({ id: n.id, name: n.name })} /> : null
           })}
+        {gpus.length > 0 && gpus.every((g) => g.vendor === 'amd') && <p className="mt-3 text-[12px] text-fg-3">Voices run on the processor on this PC — the voice engine and Haru need an NVIDIA card.</p>}
         {/* Voice pinned to a linked PC's GPU: its voice engine there (install, weights, start / stop). */}
         {(() => {
           const v = draft.assign.voice

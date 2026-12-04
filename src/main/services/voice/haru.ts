@@ -115,7 +115,8 @@ export function haruStatus(): HaruStatus {
 
 /** The GPU Haru runs on: the voice GPU when it's big enough, else the biggest that is. */
 async function pickGpu(): Promise<{ index: number; name: string; total: number; used: number } | undefined> {
-  const list = await gpuStats().catch(() => [])
+  // Haru's kernels are CUDA's (Triton): NVIDIA cards only.
+  const list = (await gpuStats().catch(() => [])).filter((g) => (g.vendor ?? 'nvidia') === 'nvidia')
   const big = list.filter((g) => g.memTotal >= HARU_MIN_GPU)
   if (!big.length) {
     fit = { fits: false, why: list.length ? `Haru needs a GPU with about 12 GB of memory; the biggest here has ${Math.round(Math.max(...list.map((g) => g.memTotal)) / 1024 ** 3)} GB.` : 'Haru needs an NVIDIA GPU with about 12 GB of memory.' }

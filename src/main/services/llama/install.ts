@@ -2,8 +2,9 @@
 // releases, downloaded on demand (llama zip + matching cudart zip for CUDA), checked against the
 // SHA-256 digests GitHub publishes for each asset, and unpacked to <userData>/bin/llama.cpp/<tag>-<flavor>/.
 //
-// Flavors: CUDA 12.4, CUDA 13 (needed for Blackwell / RTX 50, driver 580+), Vulkan (any GPU) and
-// CPU. 'auto' picks CUDA 13 / CUDA 12 on NVIDIA, Vulkan on other GPUs, CPU without a GPU.
+// Flavors: CUDA 12.4, CUDA 13 (needed for Blackwell / RTX 50, driver 580+), Vulkan (any GPU), ROCm (AMD's own, for
+// the Radeon cards it runs — it brings its runtime along) and CPU. 'auto' picks CUDA 13 / CUDA 12 on NVIDIA, Vulkan on
+// other GPUs, CPU without a GPU.
 //
 // current.json names the build in use. An update lands in next.json and is tried on the next load;
 // it replaces current.json only once a model has loaded with it (index.ts), so a broken build never
@@ -18,6 +19,7 @@ import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import type { LlamaBuild, LlamaRuntime } from '@shared/llama'
 import type { LlamaFlavorSetting } from '@shared/types'
+import { gpuStats, otherAdapters } from '../../gpus'
 import { emit } from '../../ipc'
 import { pretendOffline } from '../../online'
 import { getSettings } from '../../settings'
@@ -27,8 +29,8 @@ const API = 'https://api.github.com/repos/ggml-org/llama.cpp'
 const UA = 'Stitch (+desktop)'
 const RELEASES = 'https://github.com/ggml-org/llama.cpp/releases'
 
-export type LlamaFlavor = 'cuda12' | 'cuda13' | 'vulkan' | 'cpu'
-const BUILD_RE = /^(b\d+)-(cuda12|cuda13|vulkan|cpu)$/
+export type LlamaFlavor = 'cuda12' | 'cuda13' | 'vulkan' | 'rocm' | 'cpu'
+const BUILD_RE = /^(b\d+)-(cuda12|cuda13|vulkan|rocm|cpu)$/
 
 export interface LlamaInstall {
   tag: string
@@ -151,35 +153,31 @@ interface GpuSupport {
   driver: number
   /** Non-NVIDIA GPUs Windows reports (AMD, Intel Arc…). */
   others: string[]
+  /** AMD cards ROCm runs (`@shared/gpus`), when the PC has no NVIDIA one. */
+  amd: string[]
 }
 
 let support: Promise<GpuSupport> | null = null
 
 function gpuSupport(): Promise<GpuSupport> {
   support ??= (async () => {
-    const out: GpuSupport = { nvidia: false, compute: 0, driver: 0, others: [] }
-    try {
-      const { stdout } = await run('nvidia-smi', ['--query-gpu=compute_cap,driver_version', '--format=csv,noheader'], { windowsHide: true, timeout: 8000 })
-      const rows = stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(',').map((s) => s.trim()))
-      if (rows.length) {
-        out.nvidia = true
-        out.compute = Math.max(...rows.map((r) => Number(r[0]) || 0))
-        out.driver = Number((rows[0][1] ?? '0').split('.')[0])
-      }
-    } catch {
-      /* no NVIDIA driver */
-    }
-    if (process.platform === 'win32') {
+    const out: GpuSupport = { nvidia: false, compute: 0, driver: 0, others: [], amd: [] }
+    const listed = await gpuStats().catch(() => [])
+    if (listed.some((g) => (g.vendor ?? 'nvidia') === 'nvidia')) {
       try {
-        const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_VideoController).Name'], { windowsHide: true, timeout: 15_000 })
-        out.others = stdout
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter((s) => s && !/nvidia|microsoft basic|remote display|virtual/i.test(s))
+        const { stdout } = await run('nvidia-smi', ['--query-gpu=compute_cap,driver_version', '--format=csv,noheader'], { windowsHide: true, timeout: 8000 })
+        const rows = stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(',').map((s) => s.trim()))
+        if (rows.length) {
+          out.nvidia = true
+          out.compute = Math.max(...rows.map((r) => Number(r[0]) || 0))
+          out.driver = Number((rows[0][1] ?? '0').split('.')[0])
+        }
       } catch {
-        /* no WMI */
+        /* no NVIDIA driver */
       }
     }
+    out.amd = listed.filter((g) => g.vendor === 'amd').map((g) => g.name)
+    out.others = [...out.amd, ...(await otherAdapters().catch(() => [])).map((a) => a.name)]
     return out
   })()
   return support
@@ -189,7 +187,8 @@ function gpuSupport(): Promise<GpuSupport> {
 export async function pickFlavor(): Promise<LlamaFlavor> {
   const s = await gpuSupport()
   if (s.nvidia) return s.compute >= 12 && s.driver >= 580 ? 'cuda13' : 'cuda12'
-  // AMD / Intel Arc: Vulkan. Integrated Intel graphics alone: CPU is as fast and safer.
+  // AMD / Intel Arc: Vulkan — it runs every card, and on Radeon it usually writes fastest (ROCm, AMD's own, often reads
+  // long prompts faster: a choice in Settings). Integrated Intel graphics alone: CPU is as fast and safer.
   return s.others.some((n) => /radeon|amd|arc/i.test(n)) ? 'vulkan' : 'cpu'
 }
 
@@ -207,7 +206,8 @@ async function flavorOptions(): Promise<LlamaRuntime['flavors']> {
   const s = await gpuSupport()
   const x64 = arch() === 'x64'
   const auto = await pickFlavor()
-  const label: Record<LlamaFlavor, string> = { cuda13: 'CUDA 13', cuda12: 'CUDA 12', vulkan: 'Vulkan', cpu: 'CPU' }
+  const label: Record<LlamaFlavor, string> = { cuda13: 'CUDA 13', cuda12: 'CUDA 12', vulkan: 'Vulkan', rocm: 'ROCm', cpu: 'CPU' }
+  const radeon = s.amd.length > 0
   return [
     { value: 'auto', label: `Automatic (${label[auto]})`, ok: true },
     {
@@ -222,7 +222,18 @@ async function flavorOptions(): Promise<LlamaRuntime['flavors']> {
       ok: s.nvidia && x64 && s.compute < 12,
       note: !s.nvidia ? 'Needs an NVIDIA GPU' : !x64 ? 'Not built for ARM' : s.compute >= 12 ? 'Can’t run RTX 50-series GPUs — use CUDA 13' : 'Widest NVIDIA driver support'
     },
-    { value: 'vulkan', label: 'Vulkan', ok: x64 && (s.nvidia || s.others.length > 0), note: !x64 ? 'Not built for ARM' : 'Any GPU (AMD, Intel, NVIDIA) — usually slower than CUDA on NVIDIA' },
+    {
+      value: 'vulkan',
+      label: 'Vulkan',
+      ok: x64 && (s.nvidia || s.others.length > 0),
+      note: !x64 ? 'Not built for ARM' : radeon ? 'Any GPU — on Radeon it usually writes fastest' : 'Any GPU (AMD, Intel, NVIDIA) — usually slower than CUDA on NVIDIA'
+    },
+    {
+      value: 'rocm',
+      label: 'ROCm',
+      ok: x64 && radeon,
+      note: !x64 ? 'Not built for ARM' : radeon ? 'AMD’s own — often reads long prompts faster than Vulkan (a bigger download)' : s.nvidia ? 'For AMD Radeon cards' : 'Needs a Radeon RX 6000 or newer, or Ryzen AI graphics'
+    },
     { value: 'cpu', label: 'CPU', ok: true, note: 'No GPU offload' }
   ]
 }
@@ -233,6 +244,13 @@ function assetsFor(r: Release, flavor: LlamaFlavor, a: 'x64' | 'arm64' = arch())
   const tag = r.tag_name
   if (flavor === 'cpu' || flavor === 'vulkan') {
     const x = r.assets.find((y) => y.name === `llama-${tag}-bin-win-${flavor}-${a}.zip`)
+    return x ? [x] : null
+  }
+  if (flavor === 'rocm') {
+    // "llama-b12973-bin-win-rocm-10.0-x64.zip" (the newest ROCm it was built for); older tags called it hip-radeon.
+    const re = new RegExp(`^llama-${tag}-bin-win-rocm-(\\d+)\\.(\\d+)-${a}\\.zip$`)
+    const hit = r.assets.map((x) => ({ x, m: re.exec(x.name) })).filter((y) => y.m).sort((p, q) => Number(q.m![1]) * 100 + Number(q.m![2]) - (Number(p.m![1]) * 100 + Number(p.m![2])))[0]
+    const x = hit?.x ?? r.assets.find((y) => y.name === `llama-${tag}-bin-win-hip-radeon-${a}.zip`)
     return x ? [x] : null
   }
   const major = flavor === 'cuda13' ? '13' : '12'
@@ -336,7 +354,8 @@ export async function llamaReleaseFiles(tag: string): Promise<{ name: string; ur
 
 /** The Windows files a build of `flavor` takes (CUDA 13 falls back to 12 on older tags), as in findRelease. */
 export function windowsAssets(r: Release, flavor: LlamaFlavor, a: 'x64' | 'arm64' = arch()): { assets: Asset[]; flavor: LlamaFlavor } | null {
-  for (const f of flavor === 'cuda13' ? (['cuda13', 'cuda12'] as LlamaFlavor[]) : [flavor]) {
+  // An older tag without this build: CUDA 13 → 12, ROCm → Vulkan keeps a PC able to join.
+  for (const f of flavor === 'cuda13' ? (['cuda13', 'cuda12'] as LlamaFlavor[]) : flavor === 'rocm' ? (['rocm', 'vulkan'] as LlamaFlavor[]) : [flavor]) {
     const assets = assetsFor(r, f, a)
     if (assets) return { assets, flavor: f }
   }

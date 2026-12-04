@@ -26,9 +26,11 @@ import { dirname, join, parse as parsePath, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
-  compareTorch,
   compareVersions,
   driverCudaOf,
+  ROCM_INDEX,
+  torchBetter,
+  torchKind,
   torchVariantOf,
   torchVariantsFor,
   uvPlanOf,
@@ -43,8 +45,10 @@ import {
   type TorchVariant
 } from '@shared/comfy-engine'
 import { validateWorkflow } from '@shared/comfy-workflows'
+import { gfxOf, rocmExtras, type GpuBackend } from '@shared/gpus'
 import { emit } from '../../ipc'
 import { drives, existsSoon } from '../../drives'
+import { gpuBackend, gpuStats, nvidiaGpus, setHipOrder } from '../../gpus'
 import { getSettings, updateSettings } from '../../settings'
 import { detectGpus, detectStabilityMatrix } from '../system'
 import { fetchUv } from '../voice/engine'
@@ -203,6 +207,8 @@ const log: string[] = []
 let child: ChildProcess | null = null
 let canceled = false
 let hasGpu = false
+/** What this PC's models run on, once asked (CUDA, ROCm, or nothing but the processor). */
+let backend: GpuBackend | undefined
 let emitTimer: NodeJS.Timeout | undefined
 
 function readUpdate(): ComfyUpdateInfo {
@@ -226,8 +232,24 @@ export function engineStatus(): ComfyEngineStatus {
     update: cur && update.latest ? { ...update, available: compareVersions(update.latest, cur.version) > 0 } : update,
     torch: torchStatus(),
     expose: hooks?.expose() ?? { on: false, urls: [] },
-    gpu: hasGpu
+    gpu: hasGpu,
+    backend
   }
+}
+
+/**
+ * Stitch's ComfyUI has to run on the processor: its PyTorch is the processor's build, didn't see the card when it was
+ * last checked (an old driver), or is for another vendor's cards than this PC has now. Without `--cpu` ComfyUI asks
+ * PyTorch for a GPU and stops when there is none.
+ */
+export function engineOnCpu(): boolean {
+  const cur = installedEngine()
+  if (!cur) return false
+  const kind = torchKind(cur.torch)
+  if (kind === 'cpu' || cur.gpuSeen === false) return true
+  // The other vendor's cards (an NVIDIA box unplugged from an AMD laptop). No card listed at all isn't proof — the
+  // list can come back empty for a moment — so ComfyUI is left to find its GPU then.
+  return backend !== undefined && backend !== 'none' && kind !== backend
 }
 
 export function engineChanged(): void {
@@ -364,10 +386,22 @@ function runLogged(cmd: string, args: string[], opts: { cwd?: string; quiet?: bo
 
 const VERIFY_TORCH = [
   'import json, sys, torch',
-  'info = {"python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "cuda_available": torch.cuda.is_available()}',
-  'info["devices"] = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())] if torch.cuda.is_available() else []',
+  // AMD's build answers through torch.cuda too (ROCm's HIP); torch.version.hip names its runtime.
+  'info = {"python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "hip": getattr(torch.version, "hip", None), "cuda_available": torch.cuda.is_available()}',
+  'n = torch.cuda.device_count() if info["cuda_available"] else 0',
+  'info["devices"] = [torch.cuda.get_device_name(i) for i in range(n)]',
+  // AMD: ROCm's name for each chip — known from the driver before any tensor runs, so the right kernels can be added.
+  'info["archs"] = []',
+  'try:',
+  '    info["archs"] = [str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", "") or "") for i in range(n)]',
+  'except Exception as e:',
+  '    info["note"] = str(e)[:300]',
   // A build can list a GPU it can't really run on.
-  'info["cuda_available"] = info["cuda_available"] and (torch.ones(8, device="cuda") * 2).sum().item() == 16',
+  'try:',
+  '    info["cuda_available"] = bool(info["cuda_available"] and (torch.ones(8, device="cuda") * 2).sum().item() == 16)',
+  'except Exception as e:',
+  '    info["cuda_available"] = False',
+  '    info["note"] = str(e)[:300]',
   'import torchvision, torchaudio',
   'info["torchvision"] = torchvision.__version__; info["torchaudio"] = torchaudio.__version__',
   'print("@@verify " + json.dumps(info))'
@@ -377,8 +411,12 @@ interface TorchInfo {
   python: string
   torch: string
   cuda: string | null
+  hip?: string | null
   cuda_available: boolean
   devices: string[]
+  archs?: string[]
+  /** Why the GPU test failed. */
+  note?: string
   torchvision: string
   torchaudio: string
 }
@@ -391,6 +429,7 @@ function parseVerify<T>(out: string): T {
 
 /** This PC's NVIDIA driver and its oldest GPU, from nvidia-smi; undefined without one. */
 async function nvidiaFacts(): Promise<{ cuda?: string; compute: number } | undefined> {
+  if (!(await nvidiaGpus().catch(() => [])).length) return undefined
   const smi = (args: string[]): Promise<string> => new Promise((res, rej) => execFile('nvidia-smi', args, { windowsHide: true, timeout: 8000 }, (err, out) => (err ? rej(err) : res(out))))
   try {
     const [head, caps] = await Promise.all([smi([]), smi(['--query-gpu=compute_cap', '--format=csv,noheader'])])
@@ -401,13 +440,32 @@ async function nvidiaFacts(): Promise<{ cuda?: string; compute: number } | undef
   }
 }
 
-/** The PyTorch builds this PC can run, best first (STITCH_COMFY_TORCH = cpu | cuNNN picks one). */
+/** The PyTorch builds this PC can run, best first (STITCH_COMFY_TORCH = cpu | cuNNN | rocm picks one). */
 async function torchVariants(): Promise<TorchVariant[]> {
   const forced = process.env.STITCH_COMFY_TORCH?.trim().toLowerCase()
-  if (forced === 'cpu' || /^cu\d+$/.test(forced ?? '')) return [forced as TorchVariant]
+  if (forced === 'cpu' || forced === 'rocm' || /^cu\d+$/.test(forced ?? '')) return [forced as TorchVariant]
   const gpu = await nvidiaFacts()
   if (gpu) return torchVariantsFor(gpu.cuda, gpu.compute)
-  return (await detectGpus().catch(() => [])).length ? ['cu128'] : ['cpu']
+  const list = await gpuStats().catch(() => [])
+  // AMD cards (no NVIDIA one here): AMD's own PyTorch for ROCm.
+  if (list.some((g) => g.vendor === 'amd')) return ['rocm']
+  return list.length ? ['cu128'] : ['cpu']
+}
+
+/** The kernels AMD's PyTorch needs for this PC's cards, as pip extras (`device-gfx1151`; every chip's when a card isn't known). */
+async function amdExtras(): Promise<string> {
+  const forced = process.env.STITCH_COMFY_ROCM_EXTRAS?.trim()
+  if (forced) return forced
+  const list = (await gpuStats().catch(() => [])).filter((g) => g.vendor === 'amd')
+  return rocmExtras(list.flatMap((g) => (g.gfx ?? '').split('+')))
+}
+
+const indexOf = (v: TorchVariant): string => (v === 'rocm' ? ROCM_INDEX : `${TORCH_BASE}/${v}`)
+
+/** The three packages as uv takes them: AMD's carry the chips' kernels as extras; `pin` = these exact versions. */
+function torchSpecs(b: { variant: TorchVariant; extras?: string }, pin?: TorchBuild): string[] {
+  const ex = b.variant === 'rocm' && b.extras ? `[${b.extras}]` : ''
+  return [`torch${ex}${pin ? `==${pin.torch}` : ''}`, `torchvision${ex}${pin ? `==${pin.torchvision}` : ''}`, `torchaudio${pin ? `==${pin.torchaudio}` : ''}`]
 }
 
 /** A command that only answers: its output, nothing in the engine log, and not the operation Cancel stops. */
@@ -450,17 +508,23 @@ function heldTorch(): TorchBuild | undefined {
 async function resolveTorch(uv: string): Promise<TorchBuild> {
   let why = ''
   for (const variant of await torchVariants()) {
+    const index = indexOf(variant)
     // Most candidates (cu133…) don't exist: asking the index is quicker than asking uv.
-    const there = await fetch(`${TORCH_BASE}/${variant}/torch/`, { signal: AbortSignal.timeout(20_000) })
+    const there = await fetch(`${index.replace(/\/$/, '')}/torch/`, { signal: AbortSignal.timeout(20_000) })
       .then((r) => (r.ok ? r.text() : ''))
       .catch(() => '')
-    if (!there.includes(`-cp312-cp312-${process.platform === 'win32' ? 'win_amd64' : 'manylinux'}`)) continue
+    if (!there.includes(`-cp312-cp312-${process.platform === 'win32' ? 'win_amd64' : 'manylinux'}`)) {
+      if (variant === 'rocm') why = there ? 'AMD’s index has no PyTorch for this Python' : 'AMD’s package index didn’t answer'
+      continue
+    }
     try {
-      const out = await askQuietly(uv, ['pip', 'install', '--dry-run', '--python', venvPython(), '--index-url', `${TORCH_BASE}/${variant}`, ...TORCH_PACKAGES.flatMap((p) => ['--upgrade-package', p]), ...TORCH_PACKAGES])
+      const extras = variant === 'rocm' ? await amdExtras() : undefined
+      const out = await askQuietly(uv, ['pip', 'install', '--dry-run', '--python', venvPython(), '--index-url', index, ...TORCH_PACKAGES.flatMap((p) => ['--upgrade-package', p]), ...torchSpecs({ variant, extras })])
       const plan = uvPlanOf(out)
-      // What's already at its newest isn't in the plan.
+      // What's already at its newest isn't in the plan (a set of another kind — the processor's on a PC with a GPU — doesn't count).
       const held = heldTorch()
-      const build = { torch: plan.torch ?? held?.torch, torchvision: plan.torchvision ?? held?.torchvision, torchaudio: plan.torchaudio ?? held?.torchaudio, variant }
+      const same = held && torchKind(held.torch) === torchKind(plan.torch ?? (variant === 'rocm' ? '+rocm' : variant === 'cpu' ? '' : `+${variant}`)) ? held : undefined
+      const build = { torch: plan.torch ?? same?.torch, torchvision: plan.torchvision ?? same?.torchvision, torchaudio: plan.torchaudio ?? same?.torchaudio, variant, ...(extras ? { extras } : {}) }
       if (build.torch && build.torchvision && build.torchaudio) return build as TorchBuild
       why = 'uv named no set'
     } catch (err) {
@@ -471,8 +535,44 @@ async function resolveTorch(uv: string): Promise<TorchBuild> {
 }
 
 /** A set into the venv (uv takes the old one out). */
-function installTorch(uv: string, b: TorchBuild): Promise<string> {
-  return runLogged(uv, ['pip', 'install', '--python', venvPython(), '--index-url', `${TORCH_BASE}/${b.variant}`, `torch==${b.torch}`, `torchvision==${b.torchvision}`, `torchaudio==${b.torchaudio}`])
+async function installTorch(uv: string, b: TorchBuild): Promise<string> {
+  const extras = b.variant === 'rocm' ? (b.extras ?? (await amdExtras())) : undefined
+  return runLogged(uv, ['pip', 'install', '--python', venvPython(), '--index-url', indexOf(b.variant), ...torchSpecs({ variant: b.variant, extras }, b)])
+}
+
+/**
+ * AMD: the kernels in the venv must be the ones for the chips PyTorch found — a card the name table read wrong, or one
+ * it doesn't know, gets its own added (the driver names the chip before any tensor runs).
+ */
+async function fitKernels(uv: string, t: TorchInfo, extras: string | undefined): Promise<{ t: TorchInfo; extras?: string }> {
+  if (torchVariantOf(t.torch) !== 'rocm') return { t }
+  const found = (t.archs ?? []).map(gfxOf).filter((g): g is string => !!g)
+  if (!found.length) return { t, extras }
+  const need = rocmExtras(found)
+  const have = new Set((extras ?? '').split(',').filter(Boolean))
+  if (have.has('device-all') || need.split(',').every((e) => have.has(e))) return { t, extras }
+  logLine(`This PC's GPU is ${[...new Set(found)].join(', ')} — adding its kernels`)
+  await installTorch(uv, { torch: t.torch, torchvision: t.torchvision, torchaudio: t.torchaudio, variant: 'rocm', extras: need })
+  return { t: await torchInfo(), extras: need }
+}
+
+/** What a check of PyTorch says, for the log; AMD's device order goes to the GPU list (`gpus.ts`). */
+function noteTorch(t: TorchInfo): void {
+  const variant = torchVariantOf(t.torch)
+  logLine(`Python ${t.python} · torch ${t.torch} · ${variant === 'rocm' ? `ROCm (HIP ${t.hip ?? '?'})` : `CUDA ${t.cuda ?? 'n/a'}`}${t.devices.length ? ` · ${t.devices.join(', ')}` : ''}`)
+  if (variant === 'rocm' && t.devices.length) setHipOrder(t.devices)
+  if (variant !== 'cpu' && !t.cuda_available) logLine(gpuUnseen(variant, t))
+}
+
+function gpuUnseen(variant: TorchVariant, t?: TorchInfo): string {
+  const fix = variant === 'rocm' ? 'Updating the AMD graphics driver (AMD Software: Adrenalin Edition) usually fixes this.' : 'Updating the NVIDIA driver usually fixes this.'
+  return `Warning: PyTorch doesn’t see ${variant === 'rocm' ? 'your AMD GPU' : 'a CUDA GPU'} — ComfyUI runs on the CPU (slow) until it does. ${fix}${t?.note ? ` (${t.note})` : ''}`
+}
+
+/** What a check found, as `current.json` keeps it. */
+function torchFacts(t: TorchInfo, extras?: string): Pick<ComfyEngineInstalled, 'python' | 'torch' | 'cuda' | 'hip' | 'variant' | 'extras' | 'gpuSeen' | 'devices'> {
+  const variant = torchVariantOf(t.torch)
+  return { python: t.python, torch: t.torch, cuda: t.cuda, hip: t.hip ?? null, variant, ...(variant === 'rocm' && extras ? { extras } : {}), ...(variant === 'cpu' ? {} : { gpuSeen: t.cuda_available, devices: t.devices }) }
 }
 
 /** PyTorch stays the build that was installed: a requirement asking for a newer one fails instead of swapping CUDA for PyPI's CPU build. */
@@ -558,14 +658,17 @@ export function installEngine(opts: { dir?: string } = {}): Promise<void> {
     const have = await torchInfo().catch(() => undefined)
     // Already there and no internet: it carries on with what it has.
     const want = have ? await resolveTorch(uv).catch(() => undefined) : await resolveTorch(uv)
-    step(want?.variant === 'cpu' ? 'Installing PyTorch for the CPU (no NVIDIA GPU found)' : `Installing PyTorch${want ? ` ${want.torch.replace(/\+.*/, '')}` : ''} for your GPU (≈3 GB, first time only)`)
-    if (want && (!have || compareTorch(want.torch, have.torch) > 0)) await installTorch(uv, want)
+    step(
+      want?.variant === 'cpu'
+        ? 'Installing PyTorch for the CPU (no GPU it can use was found)'
+        : `Installing PyTorch${want ? ` ${want.torch.replace(/\+.*/, '')}` : ''} for your ${want?.variant === 'rocm' ? 'AMD GPU (ROCm, ≈4 GB' : 'GPU (≈3 GB'}, first time only)`
+    )
+    if (want && torchBetter(want.torch, have?.torch)) await installTorch(uv, want)
     else logLine(`PyTorch ${have?.torch} is already there`)
-    const t = await torchInfo()
-    const variant = torchVariantOf(t.torch)
+    const fit = await fitKernels(uv, await torchInfo(), want?.variant === 'rocm' ? want.extras : readJson<ComfyEngineInstalled>(currentFile())?.extras)
+    const t = fit.t
     writeConstraints(t)
-    logLine(`Python ${t.python} · torch ${t.torch} · CUDA ${t.cuda ?? 'n/a'}${t.devices.length ? ` · ${t.devices.join(', ')}` : ''}`)
-    if (variant !== 'cpu' && !t.cuda_available) logLine('Warning: PyTorch sees no CUDA GPU — ComfyUI will run on the CPU (slow). Updating the NVIDIA driver usually fixes this.')
+    noteTorch(t)
 
     step('Installing ComfyUI and ComfyUI Manager')
     await installRequirements(uv, code)
@@ -579,10 +682,7 @@ export function installEngine(opts: { dir?: string } = {}): Promise<void> {
       version: b.version,
       commit: b.commit,
       dir: rel,
-      python: t.python,
-      torch: t.torch,
-      cuda: t.cuda,
-      variant,
+      ...torchFacts(t, fit.extras),
       installedAt: prev?.installedAt ?? Date.now(),
       ...(prev?.previous ? { previous: prev.previous } : {})
     } satisfies ComfyEngineInstalled & { format: number })
@@ -872,7 +972,7 @@ function autoUpdateTick(): void {
 function torchStatus(): ComfyTorchUpdate {
   const saved = readJson<ComfyTorchUpdate>(torchFile()) ?? {}
   const cur = installedEngine()
-  return cur?.torch && saved.latest ? { ...saved, available: compareTorch(saved.latest, cur.torch) > 0 } : saved
+  return cur?.torch && saved.latest ? { ...saved, available: torchBetter(saved.latest, cur.torch) } : saved
 }
 
 function saveTorchStatus(patch: ComfyTorchUpdate): void {
@@ -948,19 +1048,27 @@ export async function withComfyStopped<T>(fn: () => Promise<T>, signal?: AbortSi
 /** A file in use on Windows (a library a running Python has loaded): what uv / pip say then. */
 export const FILE_IN_USE = /os error (5|32)\b|Access is denied|being used by another process|WinError (5|32)\b/i
 
-/** ComfyUIs stopped, this set into the venv, them started again; the set before goes back when it doesn't work. */
-async function switchTorch(uv: string, want: TorchBuild, cur: ComfyEngineInstalled): Promise<TorchInfo> {
+/**
+ * ComfyUIs stopped, this set into the venv, them started again; the set before goes back when it doesn't work
+ * (`check` = more to pass on it before it counts, while they're stopped).
+ */
+async function switchTorch(uv: string, want: TorchBuild, cur: ComfyEngineInstalled, check?: () => Promise<void>): Promise<TorchInfo> {
   const running = (await hooks?.stopAll()) ?? []
   try {
     await untilPythonFree()
-    const before = heldTorch()
+    const held = heldTorch()
+    const before = held ? { ...held, ...(held.variant === 'rocm' && cur.extras ? { extras: cur.extras } : {}) } : undefined
     try {
       await installTorch(uv, want)
-      const t = await torchInfo()
+      const fit = await fitKernels(uv, await torchInfo(), want.extras)
+      const t = fit.t
       if (t.torch !== want.torch) throw new Error(`Asked for PyTorch ${want.torch}, got ${t.torch}`)
-      if (want.variant !== 'cpu' && !t.cuda_available) throw new Error(`PyTorch ${t.torch} doesn't see your GPU`)
+      noteTorch(t)
+      if (want.variant !== 'cpu' && !t.cuda_available) throw new Error(`PyTorch ${t.torch} doesn't see your GPU${want.variant === 'rocm' ? ' — updating the AMD graphics driver usually fixes this' : ''}${t.note ? ` (${t.note})` : ''}`)
+      await check?.()
       writeConstraints(t)
-      writeJson(currentFile(), { ...cur, format: FORMAT, torch: t.torch, cuda: t.cuda, variant: want.variant, ...(before ? { torchBefore: before } : {}) })
+      const { extras: _extras, gpuSeen: _seen, devices: _devices, hip: _hip, ...rest } = cur
+      writeJson(currentFile(), { ...rest, format: FORMAT, ...torchFacts(t, fit.extras), ...(before ? { torchBefore: before } : {}) })
       return t
     } catch (err) {
       if (before) {
@@ -989,12 +1097,32 @@ export function updateTorch(): Promise<void> {
     const uv = await fetchUv({ log: logLine, canceled: () => canceled })
     const want = await resolveTorch(uv)
     saveTorchStatus({ latest: want.torch, checkedAt: Date.now(), error: undefined })
-    if (cur.torch && compareTorch(want.torch, cur.torch) <= 0) {
+    if (cur.torch && !torchBetter(want.torch, cur.torch)) {
       logLine(`PyTorch ${cur.torch} is the newest for this PC`)
       return
     }
     logLine(`Updating PyTorch ${cur.torch ?? '?'} → ${want.torch}`)
     const stage = torchStage()
+    if (want.variant === 'rocm' || cur.variant === 'rocm') {
+      // AMD's PyTorch brings its ROCm runtime as packages of their own, so it can't be tried from a folder beside the
+      // venv: it goes in once renders are done, has to see the GPU and pass both checks, and the set before goes back
+      // when it doesn't.
+      try {
+        step('Waiting for renders to finish')
+        await untilRendersDone()
+        step(`Installing PyTorch ${want.torch} (≈4 GB) and checking ComfyUI on it`)
+        await switchTorch(uv, want, cur, async () => {
+          await quickTest(code)
+          await recipeCheck(code)
+        })
+        saveTorchStatus({ failed: undefined })
+        logLine(`✓ ComfyUI runs on PyTorch ${want.torch}`)
+      } catch (err) {
+        if (!canceled && !(err instanceof TorchNotNow)) saveTorchStatus({ failed: { version: want.torch, error: err instanceof Error ? err.message : String(err) } })
+        throw err
+      }
+      return
+    }
     try {
       step(`Downloading PyTorch ${want.torch} (≈3 GB)`)
       await rm(stage, { recursive: true, force: true })
@@ -1004,7 +1132,7 @@ export function updateTorch(): Promise<void> {
       const env = { ...pyEnv(), PYTHONPATH: stage }
       const t = await torchInfo(env)
       if (t.torch !== want.torch) throw new Error(`The test ran on PyTorch ${t.torch}, not ${want.torch}`)
-      if (want.variant !== 'cpu' && !t.cuda_available) throw new Error(`PyTorch ${want.torch} doesn't see your GPU — updating the NVIDIA driver usually fixes this`)
+      if (want.variant !== 'cpu' && !t.cuda_available) throw new Error(`PyTorch ${want.torch} doesn't see your GPU — updating the NVIDIA driver usually fixes this${t.note ? ` (${t.note})` : ''}`)
       await quickTest(code, env)
 
       step("Checking Stitch's recipes on it")
@@ -1057,16 +1185,44 @@ export function initEngine(): void {
   setTimeout(() => {
     if (getSettings().comfyEngine?.install && !installedEngine() && bundle() && !busy) void installEngine().catch(() => {})
   }, 8000).unref()
-  void detectGpus()
-    .then((g) => {
-      hasGpu = g.length > 0
-      engineChanged()
-    })
-    .catch(() => {})
+  void refreshBackend()
+  // A PyTorch that didn't see the card when it was checked (an old driver): looked at again, so a driver update is enough.
+  setTimeout(() => void recheckGpu(), 25_000).unref()
   setTimeout(autoUpdateTick, 3 * 60_000).unref()
   setInterval(autoUpdateTick, 6 * 60 * 60_000).unref()
   setTimeout(autoTorchTick, 4 * 60_000).unref()
   setInterval(autoTorchTick, 6 * 60 * 60_000).unref()
+}
+
+/** What this PC's models run on now (asked at start and before each PyTorch check). */
+async function refreshBackend(): Promise<void> {
+  try {
+    const list = await detectGpus()
+    hasGpu = list.length > 0
+    backend = await gpuBackend()
+    engineChanged()
+  } catch {
+    /* as it was */
+  }
+}
+
+/** `gpuSeen: false` in the engine's record → one more look; ComfyUI moves to the GPU at its next start when it's there now. */
+async function recheckGpu(): Promise<void> {
+  const cur = installedEngine()
+  if (!cur || busy || torchKind(cur.torch) === 'cpu' || cur.gpuSeen !== false || !bundledComfy()) return
+  await refreshBackend()
+  if (backend !== torchKind(cur.torch)) return
+  try {
+    const t = await torchInfo()
+    if (!t.cuda_available || t.torch !== cur.torch) return
+    noteTorch(t)
+    writeJson(currentFile(), { ...cur, format: FORMAT, gpuSeen: true, devices: t.devices })
+    logLine('✓ PyTorch sees the GPU now — ComfyUI uses it from its next start')
+    hooks?.restartWhenIdle()
+    engineChanged()
+  } catch {
+    /* next start */
+  }
 }
 
 /** Quit: no half-done step keeps running. */

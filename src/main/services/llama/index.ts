@@ -25,6 +25,7 @@ import { getSecret, getSettings, setSecret, updateSettings } from '../../setting
 import { db } from '../../store'
 import { linkedNodes, nodeLink, onClusterChange } from '../../cluster'
 import { onPoolChange, poolHost, poolHosts } from '../pool'
+import { matchGpu, shortGpuName } from '@shared/gpus'
 import { gpuStats } from '../../cluster/hardware'
 import { HF_ORIGIN, hfToken } from '../models/hf'
 import { startHubFile } from '../models/downloads'
@@ -227,46 +228,76 @@ export const NOT_LOADED = 'The text model isn’t loaded, and Stitch doesn’t l
 
 // ─── Devices ─────────────────────────────────────────────────────────────────
 
-const short = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
+const short = shortGpuName
 
 /**
  * Memory CUDA (and so llama.cpp) can't use on each GPU of this PC beyond what nvidia-smi calls used —
  * Windows' display driver model keeps some back. Measured from llama.cpp's own device list.
  */
 const reserve = new Map<number, number>()
+/**
+ * What llama.cpp itself counts as each card's memory with a Vulkan / ROCm build (bytes) — it has the last word on what
+ * fits, and on an APU its figure isn't Windows' "dedicated" one (the driver may add memory the card borrows).
+ */
+const seenTotal = new Map<number, number>()
 /** The same for linked PCs' GPUs (device key), read from their rpc-servers. */
 const nodeReserve = new Map<string, number>()
 /** What the previous load held on linked PCs' GPUs when it was switched out. */
 let freed: { at: number; bytes: Map<string, number> } = { at: 0, bytes: new Map() }
 let calibrated = false
 
-function calibrate(listed: { name: string; desc: string }[], visible: number[], gpus: GpuLive[]): void {
-  for (const d of listed) {
-    const m = /^CUDA(\d+)$/.exec(d.name)
-    const f = /\((\d+) MiB, (\d+) MiB free\)\s*$/.exec(d.desc)
-    const g = m ? gpus.find((x) => x.index === visible[Number(m[1])]) : undefined
-    if (!m || !f || !g) continue
-    reserve.set(g.index, Math.max(0, g.memTotal - g.memUsed - Number(f[2]) * 2 ** 20))
+/** A device llama.cpp lists that is a GPU of this PC (not RAM, not a linked PC's): "CUDA0", "Vulkan0", "ROCm0". */
+const isLocalGpu = (name: string): boolean => !/^(RPC|CPU|Host)/i.test(name)
+
+/** "AMD Radeon(TM) 8060S Graphics (65536 MiB, 64000 MiB free)" → the card's name. */
+const listedName = (desc: string): string => desc.replace(/\s*\(\d+ MiB, \d+ MiB free\)\s*$/, '').trim()
+
+/** The listed device that is this card: CUDA by its number, others by name (the only one there is when one was planned). */
+function listedFor(g: GpuLive, listed: { name: string; desc: string }[], visible: number[], cuda: boolean, taken = new Set<string>()): { name: string; desc: string } | undefined {
+  if (cuda) return listed.find((x) => x.name === `CUDA${visible.indexOf(g.index)}`)
+  const local = listed.filter((x) => isLocalGpu(x.name) && !taken.has(x.name))
+  const hit = matchGpu(
+    local.map((x) => listedName(x.desc)),
+    g.name
+  )
+  return hit >= 0 ? local[hit] : local.length === 1 && visible.length === 1 ? local[0] : undefined
+}
+
+function calibrate(listed: { name: string; desc: string }[], visible: number[], gpus: GpuLive[], cuda = true): void {
+  const taken = new Set<string>()
+  for (const g of gpus) {
+    const d = listedFor(g, listed, visible, cuda, taken)
+    const f = d ? /\((\d+) MiB, (\d+) MiB free\)\s*$/.exec(d.desc) : null
+    if (!d || !f) continue
+    taken.add(d.name)
+    const total = cuda ? g.memTotal : Number(f[1]) * 2 ** 20
+    if (!cuda && total > 0) seenTotal.set(g.index, total)
+    reserve.set(g.index, Math.max(0, total - g.memUsed - Number(f[2]) * 2 ** 20))
     calibrated = true
   }
 }
 
 /** Once per session, before the first plan that counts: what llama.cpp sees free on each GPU. */
 async function ensureCalibrated(inst: LlamaInstall | undefined): Promise<void> {
-  if (calibrated || !inst?.flavor.startsWith('cuda') || proc) return
+  if (calibrated || !inst || inst.flavor === 'cpu' || proc) return
   calibrated = true
   const gpus = await gpuStats()
+  if (!gpus.length) return
   const visible = gpus.map((g) => g.index)
+  const cuda = inst.flavor.startsWith('cuda')
   try {
-    calibrate(await listDevices(inst, { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: visible.join(',') }, ''), visible, gpus)
+    calibrate(await listDevices(inst, cuda ? { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: visible.join(',') } : process.env, ''), visible, gpus, cuda)
   } catch {
-    /* keep nvidia-smi's figures */
+    /* keep the list's own figures */
   }
 }
 
 /** GPUs that can hold layers: every GPU on this PC plus the shared GPUs of linked nodes. */
 export async function llamaDevices(): Promise<LlamaDevice[]> {
-  const out: LlamaDevice[] = (await gpuStats()).map((g) => ({ key: `local:${g.index}`, label: short(g.name), pc: 'This PC', memTotal: g.memTotal, memFree: Math.max(0, g.memTotal - g.memUsed - (reserve.get(g.index) ?? 0)), online: true, index: g.index }))
+  const out: LlamaDevice[] = (await gpuStats()).map((g) => {
+    const memTotal = seenTotal.get(g.index) ?? g.memTotal
+    return { key: `local:${g.index}`, label: short(g.name), pc: 'This PC', memTotal, memFree: Math.max(0, memTotal - g.memUsed - (reserve.get(g.index) ?? 0)), online: true, index: g.index }
+  })
   for (const l of linkedNodes()) {
     for (const g of l.hw?.gpus ?? []) {
       if (g.shared === false) continue
@@ -895,6 +926,9 @@ function aliveCheck(gen: number): () => void {
   }
 }
 
+/** The ROCm build of this tag found no GPU here: loads go straight to Vulkan until another build is in use. */
+let rocmBlind: string | undefined
+
 /** The build for this load: a pending update first (it's validated by this load), else the one in use. */
 async function buildForLoad(gen = generation): Promise<{ inst: LlamaInstall; isNext: boolean }> {
   const next = nextLlama()
@@ -905,6 +939,7 @@ async function buildForLoad(gen = generation): Promise<{ inst: LlamaInstall; isN
   if (inst) {
     const want = await wantedFlavor()
     if (inst.flavor !== want) inst = await llamaForFlavor(want, progressFor(gen))
+    if (inst.flavor === 'rocm' && rocmBlind === inst.tag) inst = await ensureLlamaBuild(undefined, 'vulkan', progressFor(gen))
   }
   inst ??= await ensureLlama(progressFor(gen))
   return { inst, isNext: false }
@@ -1002,7 +1037,8 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   const pinned = pinFor(entry.path)
   if (pinned) log(`[stitch] an automation placed this model on ${pinned.devices.join(', ')}`)
   const cudaBuild = inst.flavor.startsWith('cuda')
-  const vulkanBlind = inst.flavor === 'vulkan' && !devices.some((d) => !d.node)
+  // A Vulkan / ROCm build on a PC whose cards Stitch doesn't list (built-in Intel graphics, an older Radeon): llama.cpp picks.
+  const vulkanBlind = (inst.flavor === 'vulkan' || inst.flavor === 'rocm') && !devices.some((d) => !d.node)
   const { plan, use } = planLoad({ cfg, devices, model: planModel(entry), ctx, ram: { total: totalmem(), free: freemem() }, cpuOnly: inst.flavor === 'cpu' })
   log(`[stitch] plan (${plan.strategy}): ${plan.summary}`)
   for (const w of plan.warnings) log(`[stitch] note: ${w}`)
@@ -1101,8 +1137,17 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   set({ step: { label: 'Checking devices', progress: 0.02 } })
   const listed = use.devices.length || rpc.length ? await listDevices(inst, env, rpcArg) : []
   alive()
-  if (cudaBuild) calibrate(listed, visible, gpus)
+  if (listed.length && inst.flavor !== 'cpu') calibrate(listed, visible, gpus, cudaBuild)
   log(`[stitch] llama.cpp devices: ${listed.map((d) => `${d.name} (${d.desc})`).join('; ') || 'CPU only'}`)
+  // AMD's ROCm build that finds no card here (an older driver, a chip it has no kernels for): Vulkan runs every card.
+  if (inst.flavor === 'rocm' && use.devices.some((d) => !d.node) && !listed.some((d) => isLocalGpu(d.name)) && !switched) {
+    log('[stitch] the ROCm build sees no GPU on this PC — loading with the Vulkan build instead')
+    set({ step: { label: 'ROCm found no GPU — getting the Vulkan build' } })
+    rocmBlind = inst.tag
+    const other = await ensureLlamaBuild(undefined, 'vulkan', progressFor(gen))
+    alive()
+    return loadWith(other, want, gen, true, skip)
+  }
   const rpcListed = listed.filter((d) => /^RPC/i.test(d.name))
   const taken = new Set<string>()
   const order: { key: string; name: string; label: string }[] = []
@@ -1118,10 +1163,8 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
       order.push({ key: d.key, name: hit.name, label: r.label })
       continue
     }
-    const gpuName = gpus.find((g) => g.index === d.index)?.name ?? ''
-    let name: string | undefined
-    if (cudaBuild) name = `CUDA${visible.indexOf(d.index!)}`
-    else name = listed.find((x) => !taken.has(x.name) && !/^RPC/i.test(x.name) && gpuName && x.desc.startsWith(gpuName))?.name
+    const gpu = gpus.find((g) => g.index === d.index)
+    const name = gpu ? listedFor(gpu, listed, visible, cudaBuild, taken)?.name : undefined
     if (!name || !listed.some((x) => x.name === name)) throw new Error(`llama.cpp doesn't see GPU ${d.index} on this PC (${inst.flavor} build) — see the log`)
     taken.add(name)
     order.push({ key: d.key, name, label: `This PC · ${d.label}` })

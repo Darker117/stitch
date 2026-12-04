@@ -131,7 +131,7 @@ export const SCHEMA: Record<string, Field> = {
     guardrail: E(['strict', 'balanced', 'relaxed', 'off']),
     autoLoad: B,
     idleUnload: N(0, 1440),
-    flavor: E(['auto', 'cuda12', 'cuda13', 'vulkan', 'cpu']),
+    flavor: E(['auto', 'cuda12', 'cuda13', 'vulkan', 'rocm', 'cpu']),
     autoUpdate: B
   }),
   libraryDir: { t: 'path', hint: 'Folder where renders, voice lines, imports and exports are saved.' },

@@ -32,6 +32,7 @@ import type {
 import type { SceneData, WorkshopDownload, WorkshopEnvironment, WorkshopItem, WorkshopPage, WorkshopQuery } from './wallpaper'
 import type { LlmLoadOptions, LlmLoadState, LlmLoadTarget, LlmReasoning, LlmSamplers } from './llm-params'
 import type { LlamaHardware, LlamaPlacement, LlamaPlan, LlamaRuntime } from './llama'
+import type { GpuVendor } from './gpus'
 import type { FlowHardwareInfo, FlowPhase, FlowPlan, FlowPrepareResult, FlowRequest } from './flows'
 import type { SkillDraft, SkillFetchRequest, SkillFetchResponse, SkillInstallOpts, SkillPreview, SkillSource } from './skills'
 
@@ -213,7 +214,8 @@ export interface DetectResult {
   stabilityMatrix?: { dataDir: string; comfyDir?: string; modelsDir: string }
   wallpaperEngine?: { workshopDir: string; count: number }
   ffmpeg?: string
-  gpus: { index: number; name: string; memoryMB: number }[]
+  /** The cards models can run on: NVIDIA's, else the AMD ones ROCm runs (`@shared/gpus`). */
+  gpus: { index: number; name: string; memoryMB: number; vendor?: GpuVendor; gfx?: string; integrated?: boolean }[]
 }
 
 // ─── Voice ───────────────────────────────────────────────────────────────────
@@ -529,9 +531,17 @@ export interface WebStatus {
 // the phone-remote server's authenticated /api/node/* endpoints (see src/main/cluster/).
 
 export interface GpuLive {
-  /** nvidia-smi index. */
+  /** Its number on that PC: nvidia-smi's index, or ROCm's device number on a PC with AMD cards (what `--cuda-device` takes). */
   index: number
   name: string
+  /** Unset = NVIDIA (PCs on an older Stitch). */
+  vendor?: GpuVendor
+  /** AMD: ROCm's name for the chip ("gfx1151"; "gfx1152+gfx1153" when the name can't tell). */
+  gfx?: string
+  /** Part of the processor: `memTotal` is the share of the PC's memory set aside for it. */
+  integrated?: boolean
+  /** Bytes of the PC's memory Windows lets it borrow on top (an APU). */
+  memShared?: number
   /** Bytes. */
   memTotal: number
   memUsed: number

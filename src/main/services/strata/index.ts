@@ -32,6 +32,9 @@ import { listJobs } from '../comfy/jobs'
 import { apiKeyOf, configs, configsAsync, describe, describeAsync, folderFactsAsync, folderOfEngine, isStrataFolder, isStrataFolderAsync, ownCopy, stitchDir, strataRegistry, venvPython, type OwnCopy, type StrataConfig } from './folder'
 import { bundleDir, bundleVersion, catalog, forgetCatalog, makeCopy, places, plan, setupArgs, setupEnv } from './install'
 
+/** Strata runs on CUDA: this PC's NVIDIA cards (an AMD card isn't one of its GPUs). */
+const nvidiaGpus = async (): ReturnType<typeof gpuStats> => (await gpuStats()).filter((g) => (g.vendor ?? 'nvidia') === 'nvidia')
+
 const MB = 2 ** 20
 const GB = 2 ** 30
 /** A reply in progress is waited for this long before a render gets the GPU anyway (it then shares, slowly). */
@@ -465,7 +468,7 @@ async function readStatus(deep: boolean): Promise<StrataStatus> {
     let gpus = status.gpus
     if (deep || server) {
       const want = new Set(describeRunning(running)?.gpus ?? [])
-      const all = await gpuStats().catch(() => [])
+      const all = await nvidiaGpus().catch(() => [])
       gpus = all.filter((g) => !want.size || want.has(g.index)).map((g) => ({ index: g.index, used: g.memUsed, total: g.memTotal }))
     }
     const st = cfg()
@@ -563,7 +566,7 @@ export function strataStatus(): StrataStatus {
 async function strataGpus(c?: StrataConfig): Promise<number[]> {
   const m = describeRunning(c ?? pickConfig(status.dir, status.modelId))
   if (m?.gpus?.length) return m.gpus
-  return (await gpuStats().catch(() => [])).map((g) => g.index)
+  return (await nvidiaGpus().catch(() => [])).map((g) => g.index)
 }
 
 /**
@@ -646,7 +649,7 @@ export async function strataGiveWay(why: string, gpus?: number[], waitMs = ANSWE
 export async function strataHolding(): Promise<{ gpus: { index: number; bytes: number }[]; busy: boolean; model?: string; user: boolean } | null> {
   if (!status.port || status.loaded === false) return null
   const want = new Set(await strataGpus())
-  const all = await gpuStats().catch(() => [])
+  const all = await nvidiaGpus().catch(() => [])
   // Strata's expert cache takes what's free: most of each of its cards (the rest is the display and other programs).
   const gpus = all.filter((g) => want.has(g.index)).map((g) => ({ index: g.index, bytes: Math.max(0, g.memUsed - 0.6 * GB) }))
   return { gpus, busy: !!status.busy || modelUses({ connectorId: STRATA_CONNECTOR }, true) > 0, ...(status.modelName ? { model: status.modelName } : {}), user: !!status.external }

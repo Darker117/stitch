@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowRight, AudioLines, Box, Brain, Check, Clapperboard, Cpu
 import type { DetectResult } from '@shared/ipc'
 import type { CatalogEntry, DownloadState, LlmConnector } from '@shared/types'
 import { COMFY_ENGINE_GB } from '@shared/comfy-engine'
+import { SHARE_HINT, shortGpuName } from '@shared/gpus'
 import { BUILTIN_STYLES } from '@shared/image-styles'
 import { FIT_LABEL, recommendedTextModel, SETUP_PACKS, SETUP_TEXT_MODELS, textModelFit, type SetupHardware, type SetupPackId } from '@shared/setup'
 import { VOICESTUDIO_NEED_BYTES } from '@shared/voicestudio'
@@ -173,7 +174,7 @@ export function Onboarding(): React.JSX.Element | null {
     return m ? m.size + (m.mmproj?.size ?? 0) : 0
   }
   const packBytes = (id: SetupPackId): number => filesBytes(SETUP_PACKS.find((x) => x.id === id)!.entries(hw)) + extraBytes(id)
-  const comfyBytes = useMine || engine?.installed ? 0 : (hw.gpus ? COMFY_ENGINE_GB.cuda : COMFY_ENGINE_GB.cpu) * GB
+  const comfyBytes = useMine || engine?.installed ? 0 : (hw.gpus ? (engine?.backend === 'rocm' ? COMFY_ENGINE_GB.rocm : COMFY_ENGINE_GB.cuda) : COMFY_ENGINE_GB.cpu) * GB
   const chosen = SETUP_PACKS.filter((p) => packs?.has(p.id))
   const total = comfyBytes + LLAMA_BYTES + filesBytes(chosen.flatMap((p) => p.entries(hw))) + chosen.reduce((n, p) => n + extraBytes(p.id), 0)
   const next = (): void => setStep(STEPS[Math.min(STEPS.length - 1, STEPS.indexOf(step) + 1)])
@@ -299,9 +300,10 @@ export function Onboarding(): React.JSX.Element | null {
                   <Row
                     ok={!!detect?.gpus.length}
                     busy={!detect}
-                    title={detect?.gpus.length ? `${detect.gpus.length} NVIDIA GPU${detect.gpus.length === 1 ? '' : 's'}` : 'No NVIDIA GPU found'}
-                    body={detect?.gpus.map((g) => `${g.name.replace('NVIDIA GeForce ', '')} (${Math.round(g.memoryMB / 1024)} GB)`).join(' · ') || (detect ? 'Pictures and clips will run on the CPU — slowly. Online models work as usual.' : '—')}
+                    title={detect?.gpus.length ? `${detect.gpus.length} ${detect.gpus.every((g) => g.vendor === 'amd') ? 'AMD' : 'NVIDIA'} GPU${detect.gpus.length === 1 ? '' : 's'}` : 'No GPU for local models found'}
+                    body={detect?.gpus.map((g) => `${shortGpuName(g.name)} (${Math.round(g.memoryMB / 1024)} GB)`).join(' · ') || (detect ? 'Pictures and clips will run on the CPU — slowly. Online models work as usual.' : '—')}
                   />
+                  {detect?.gpus.some((g) => g.integrated && g.memoryMB < 12 * 1024) && <Row ok={false} busy={false} title="Its graphics have little memory set aside" body={SHARE_HINT} />}
                   <Row ok={hw.ramGb >= 16} busy={!ram} title={`${Math.round(hw.ramGb)} GB of memory`} body={hw.ramGb >= 32 ? 'Plenty for bigger text models.' : hw.ramGb >= 16 ? 'Enough for everything here.' : 'Tight — pick smaller models.'} />
                 </motion.div>
                 <div className="label-caps mt-6 mb-2 flex items-center gap-1.5">

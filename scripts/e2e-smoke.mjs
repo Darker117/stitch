@@ -17,6 +17,10 @@
 //   Manager), renders one of Freefield's apps through Stitch's queue and one through Freefield's own server, and
 //   checks both land in the library (`--download`: FLUX.3 Klein, the model 60+ of Freefield's apps need, fetched
 //   through Stitch's Models download into <folder> first). Use with --only engine,apps.
+//   --amd --only engine  — a ROG Flow Z13 stood in for (STITCH_GPUS_FAKE: one Radeon 8060S): Stitch sets its ComfyUI up
+//   on AMD's PyTorch for ROCm with that chip's kernels (≈4 GB from AMD's index, uv's cache after the first time), lists
+//   the Radeon, offers llama.cpp's ROCm build — and, with no Radeon in this PC, runs ComfyUI on the processor. No GPU
+//   is used. On a real AMD PC the same thing on its own card is `--real-comfy --gpu 0 --only engine,image`.
 import { spawn, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -35,9 +39,12 @@ const BUILD = join(root, 'node_modules', '.cache', 'stitch-e2e', 'build')
 const ocrModels = has('--ocr') ? resolve(process.argv[process.argv.indexOf('--ocr') + 1]) : ''
 const shots = has('--shots') ? resolve(process.argv[process.argv.indexOf('--shots') + 1]) : ''
 const arg = (f) => (has(f) ? process.argv[process.argv.indexOf(f) + 1] : undefined)
-const real = has('--real-comfy')
+const amd = has('--amd')
+const real = has('--real-comfy') || amd
 const userModels = arg('--models') ? resolve(arg('--models')) : ''
-const realGpu = Number(arg('--gpu') ?? 1)
+const realGpu = Number(arg('--gpu') ?? (amd ? 0 : 1))
+/** The ROG Flow Z13's graphics as Windows lists them, with 32 GB set aside. */
+const Z13 = { adapters: [{ name: 'AMD Radeon(TM) 8060S Graphics', vendorId: 0x1002, deviceId: 0x1586, luid: '000000000000aaaa', dedicated: 32 * 2 ** 30, shared: 16 * 2 ** 30, used: 2 ** 30, usedShared: 0, util: 3 }] }
 // A real text model for the steps that want one (info-real): an OpenAI-compatible server and the model's id there.
 const realLlm = arg('--real-llm') ?? ''
 const realLlmModel = arg('--real-llm-model') ?? ''
@@ -242,6 +249,8 @@ async function main() {
       llamacpp: { id: 'llamacpp', name: 'llama.cpp', category: 'llm', kind: 'llamacpp', baseUrl: 'http://127.0.0.1:8480/v1', hasKey: true, enabled: true, createdAt: now, models: [] },
       ...(realLlm ? { 'real-llm': { id: 'real-llm', name: 'Real model', category: 'llm', kind: 'openai-compatible', baseUrl: realLlm, hasKey: false, enabled: true, createdAt: now, models: [{ id: realLlmModel, name: realLlmModel, contextLength: 32768 }] } } : {}),
       'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }, { id: 'mock-2', name: 'mock 2', contextLength: 32768 }] },
+      // --amd: the layout an AMD PC had before Stitch knew its card — one ComfyUI on the processor.
+      ...(amd ? { 'comfy-cpu': { id: 'comfy-cpu', name: 'ComfyUI · CPU', category: 'comfy', url: 'http://127.0.0.1:18290', roles: [], enabled: true, createdAt: now, managed: { port: 18290 } } } : {}),
       ...(real ? {} : { 'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now } })
     })
   )
@@ -272,7 +281,7 @@ async function main() {
   // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
   // The ChatGPT plan connector talks to a stand-in Codex, never the user's own or their account.
   writeFileSync(join(work, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${join(root, 'scripts', 'mock-codex.mjs')}" %*\r\n`)
-  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_HARU_DIR: slash(haruDir || join(work, 'haru')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
+  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_HARU_DIR: slash(haruDir || join(work, 'haru')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')), ...(amd ? { STITCH_GPUS_FAKE: JSON.stringify(Z13) } : {}) }
   delete env.ELECTRON_RUN_AS_NODE
   // --no-git: a PC without Git (ComfyUI Manager failed to load there, and Stitch's ComfyUI setup with it)
   if (has('--no-git')) {
@@ -351,6 +360,10 @@ async function main() {
   if (real && want('engine')) {
     console.log("\nStitch's own ComfyUI, set up on this PC")
     try {
+      if (amd) {
+        const before = await until(`const c = (await window.stitch.invoke('comfy:status')).filter((x) => x.managed).map((x) => x.connectorId); return c.includes('comfy-gpu0') ? c : false`, 'the layout rebuilt for the card', 30_000).catch((e) => e.message)
+        check('a PC that only had the processor’s ComfyUI gets one for its card at start, by itself', Array.isArray(before) && before.includes('comfy-gpu0') && !before.includes('comfy-cpu'), JSON.stringify(before))
+      }
       const t = Date.now()
       await run(`window.__engineErr = undefined; window.stitch.invoke('comfyEngine:install').catch((e) => (window.__engineErr = String(e))); return true`)
       let last = ''
@@ -362,7 +375,25 @@ async function main() {
       last = st.installed ? `ComfyUI ${st.installed.version}, PyTorch ${st.installed.torch}` : ''
       check(`ComfyUI set up from scratch in ${Math.round((Date.now() - t) / 60_000)} min (${last})`, !!st.installed && !st.error, `${st.error ?? ''} · ${(st.log ?? []).join(' | ')}`)
       const up = await until(`const s = await window.stitch.invoke('studioApps:status'); return s.comfy === 'ready' ? s.comfy : false`, 'that ComfyUI running', 10 * 60_000).catch((e) => e.message)
-      check(`it runs on GPU ${realGpu}`, up === 'ready', up)
+      check(amd ? 'it runs' : `it runs on GPU ${realGpu}`, up === 'ready', up)
+      if (amd) {
+        const inst = st.installed ?? {}
+        check('its PyTorch is AMD’s ROCm build with the Z13 chip’s kernels', inst.variant === 'rocm' && /\+rocm/.test(inst.torch ?? '') && inst.extras === 'device-gfx1151', JSON.stringify(inst))
+        check('no Radeon in this PC: recorded as not seen, so nothing pretends', inst.gpuSeen === false, JSON.stringify(inst))
+        const cards = await run(`return await window.stitch.invoke('gpu:list')`)
+        check('the GPU list has the Radeon 8060S as an AMD card that shares the PC’s memory', cards?.length === 1 && cards[0].vendor === 'amd' && cards[0].gfx === 'gfx1151' && cards[0].integrated === true && cards[0].memoryMB === 32768, JSON.stringify(cards))
+        const eng = await run(`return await window.stitch.invoke('comfyEngine:status')`)
+        check('the engine knows this PC runs ROCm', eng?.backend === 'rocm' && eng.gpu === true, JSON.stringify({ backend: eng?.backend, gpu: eng?.gpu }))
+        const con = await run(`return (await window.stitch.invoke('comfy:status')).filter((x) => x.managed).map((x) => ({ id: x.connectorId, name: x.name, online: x.online }))`)
+        check('one ComfyUI, named after the card', con?.length === 1 && con[0].id === 'comfy-gpu0' && /Radeon 8060S/.test(con[0].name), JSON.stringify(con))
+        const said = await run(`const c = (await window.stitch.invoke('comfy:status')).find((x) => x.managed); return c ? (await window.stitch.invoke('comfy:logs', c.connectorId)).join('\\n') : ''`)
+        check('it was started on the processor (its PyTorch saw no GPU)', /Device: cpu/i.test(said) && !/Traceback/.test(said), (said.match(/.*(Device|Traceback|Error).*/gi) ?? []).slice(0, 4).join(' | '))
+        const rt = await run(`return await window.stitch.invoke('llama:runtime')`)
+        const fl = Object.fromEntries((rt?.flavors ?? []).map((f) => [f.value, f]))
+        check('the text engine offers Vulkan (its pick) and ROCm, and no CUDA', rt?.auto === 'vulkan' && fl.vulkan?.ok && fl.rocm?.ok && !fl.cuda13?.ok && !fl.cuda12?.ok, JSON.stringify({ auto: rt?.auto, flavors: rt?.flavors }))
+        const haru = await run(`return await window.stitch.invoke('voice:haruStatus')`).catch((e) => ({ error: String(e) }))
+        check('Haru says it needs an NVIDIA card', haru?.fits === false && /NVIDIA/.test(haru?.why ?? ''), JSON.stringify({ fits: haru?.fits, why: haru?.why, error: haru?.error }))
+      }
       if (has('--no-git')) {
         const said = await run(`const c = (await window.stitch.invoke('comfy:status')).find((x) => x.managed); return c ? (await window.stitch.invoke('comfy:logs', c.connectorId)).join('\\n') : ''`)
         check('without Git, ComfyUI Manager runs on pygit2', /Using pygit2 backend/.test(said) && !/Bad git executable/.test(said), (said.match(/.*(Manager|git).*/gi) ?? []).slice(-4).join(' | '))

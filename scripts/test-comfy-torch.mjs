@@ -67,5 +67,26 @@ const dry = ['Resolved 30 packages in 400ms', 'Would download 3 packages', 'Woul
 same('reads the plan, not what it takes out', m.uvPlanOf(dry), { torch: '2.15.0+cu134', torchaudio: '2.11.1+cu134', torchvision: '0.29.2+cu134' })
 same('nothing to do', m.uvPlanOf('Audited 3 packages in 10ms'), {})
 
+// AMD's PyTorch (ROCm)
+same('AMD’s build', m.torchVariantOf('2.15.0+rocm10.2.0'), 'rocm')
+same('its ROCm version', m.rocmOf('2.15.0+rocm10.2.0'), '10.2.0')
+same('a ROCm label', m.torchLabel('2.15.0+rocm10.2.0'), 'PyTorch 2.15.0 · ROCm 10.2')
+same('what each build runs on', [m.torchKind('2.15.0+rocm10.2.0'), m.torchKind('2.15.0+cu134'), m.torchKind('2.15.0+cpu'), m.torchKind(undefined)], ['rocm', 'cuda', 'cpu', 'cpu'])
+same('a newer ROCm of the same PyTorch is newer', Math.sign(m.compareTorch('2.15.0+rocm10.2.0', '2.15.0+rocm10.1.0')), 1)
+same('a newer PyTorch on an older ROCm still is', Math.sign(m.compareTorch('2.15.0+rocm10.1.0', '2.14.0+rocm10.2.0')), 1)
+const amdDry = [' + amd-torch-device-gfx1151==2.15.0+rocm10.2.0', ' + rocm-sdk-core==10.2.0', ' + torch==2.15.0+rocm10.2.0', ' + torchaudio==2.11.1+rocm10.2.0', ' + torchvision==0.29.2+rocm10.2.0'].join('\n')
+same('reads AMD’s plan', [m.uvPlanOf(amdDry).torch, m.uvPlanOf(amdDry).torchvision, m.uvPlanOf(amdDry).torchaudio], ['2.15.0+rocm10.2.0', '0.29.2+rocm10.2.0', '2.11.1+rocm10.2.0'])
+
+// When what this PC should run replaces what it has
+same('nothing installed yet', m.torchBetter('2.15.0+rocm10.2.0', undefined), true)
+same('AMD’s build over the processor’s of the same version (a PC set up before Stitch knew AMD cards)', m.torchBetter('2.15.0+rocm10.2.0', '2.15.0+cpu'), true)
+same('…even over a newer processor build', m.torchBetter('2.15.0+rocm10.2.0', '2.16.0+cpu'), true)
+same('CUDA over the processor’s', m.torchBetter('2.15.0+cu134', '2.15.0+cpu'), true)
+same('never the processor’s over a GPU build (a card that’s away comes back)', m.torchBetter('2.16.0+cpu', '2.15.0+cu134'), false)
+same('another vendor’s cards now', m.torchBetter('2.15.0+rocm10.2.0', '2.15.0+cu134'), true)
+same('the same build again', m.torchBetter('2.15.0+rocm10.2.0', '2.15.0+rocm10.2.0'), false)
+same('an older one', m.torchBetter('2.14.0+rocm10.2.0', '2.15.0+rocm10.2.0'), false)
+same('a newer CUDA build as before', m.torchBetter('2.15.0+cu134', '2.11.0+cu128'), true)
+
 console.log(failed ? `\n✗ ${failed} failed` : '\n✓ all passed')
 process.exit(failed ? 1 : 0)

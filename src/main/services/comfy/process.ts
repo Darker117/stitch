@@ -7,7 +7,7 @@ import type { ComfyConnector } from '@shared/types'
 import { getSettings } from '../../settings'
 import { detectStabilityMatrix } from '../system'
 import { basesForComfy, comfyYamlFor, MODEL_EXT, modelBases, modelRoots } from '../models/home'
-import { bundledArgs, bundledComfy, externalComfyDir } from './engine'
+import { bundledArgs, bundledComfy, engineOnCpu, externalComfyDir } from './engine'
 
 /** 'stopping' = asked to stop, the process hasn't exited yet (it still holds its port and GPU memory). */
 export type ProcState = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed'
@@ -153,8 +153,15 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
     if (manager === true && !args.includes('--enable-manager')) args.push('--enable-manager')
   }
   if (!args.includes('--preview-method')) args.push('--preview-method', 'auto')
+  // Stitch's own ComfyUI on a PyTorch no GPU here can run — the processor's build (a PC without a card for it), one
+  // that didn't see the card when it was checked, one for another vendor's cards: told so. Without `--cpu` ComfyUI asks
+  // PyTorch for a GPU and stops when there is none (it never started on a PC without an NVIDIA card).
+  const onCpu = bundledComfy()?.dir === dir && engineOnCpu()
+  if (onCpu) {
+    if (!args.includes('--cpu')) args.push('--cpu')
+  }
   // Its own GPU first (ComfyUI's default device), then the ones it may borrow for a clip (`managed.alsoGpus`).
-  if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', [c.managed.cudaDevice, ...(c.managed.alsoGpus ?? [])].join(','))
+  else if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', [c.managed.cudaDevice, ...(c.managed.alsoGpus ?? [])].join(','))
   // Renders land in the temp folder until Stitch has them (`comfy/outputs.ts`), and ComfyUI empties its temp folder
   // whenever it starts or stops: each instance gets its own, so one starting never deletes another's render.
   if (!args.includes('--temp-directory')) args.push('--temp-directory', join(app.getPath('userData'), 'comfy-temp', c.id.replace(/[^\w.-]+/g, '_')))

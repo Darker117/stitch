@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto'
 import type { MindState } from '@shared/mind/types'
 import type { LayaState } from '@shared/mind/view'
 import { choiceState, idleQuestion, type ChoiceQuestion } from '@shared/mind'
+import { nvidiaGpus } from '../../gpus'
 import { getSettings } from '../../settings'
 import { fetchUv } from '../voice/engine'
 
@@ -36,6 +37,8 @@ const venv = (): string => join(root(), 'venv')
 const python = (): string => join(venv(), process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
 const marker = (): string => join(root(), 'installed.json')
 const device = (): 'cpu' | 'gpu' => getSettings().mind?.laya?.device ?? 'cpu'
+/** On the GPU only where its PyTorch (CUDA's) has one: an NVIDIA card. */
+const onGpu = async (): Promise<boolean> => device() === 'gpu' && (await nvidiaGpus().catch(() => [])).length > 0
 const wanted = (): boolean => getSettings().mind?.laya?.enabled !== false
 
 function script(): string {
@@ -80,7 +83,7 @@ async function install(): Promise<void> {
     const uv = await fetchUv({ log: () => {}, progress: () => {} })
     setState('installing', { progress: 'Making its Python environment' })
     await run(uv, ['venv', '--python', '3.12', venv()])
-    const gpu = device() === 'gpu'
+    const gpu = await onGpu()
     setState('installing', { progress: gpu ? 'Installing PyTorch (CUDA)' : 'Installing PyTorch (CPU)' })
     await run(uv, ['pip', 'install', '--python', python(), 'torch', '--index-url', `https://download.pytorch.org/whl/${gpu ? 'cu128' : 'cpu'}`])
     setState('installing', { progress: 'Installing Laya' })
@@ -124,10 +127,11 @@ function start(): Promise<boolean> {
     if (proc) stopProc()
     setState('starting', { progress: 'Loading Laya' })
     port = await freePort()
+    const gpu = await onGpu()
     token = randomBytes(18).toString('hex')
     const env = { ...process.env, HF_HOME: join(root(), 'hf'), HF_HUB_DISABLE_TELEMETRY: '1', PYTHONIOENCODING: 'utf-8' }
     // `--parent`: it ends itself when Stitch is gone (it used to wait for stdin to close, which froze its loading on Windows).
-    proc = spawn(python(), [script(), '--port', String(port), '--token', token, '--parent', String(process.pid), '--device', device() === 'gpu' ? 'cuda' : 'cpu'], { cwd: root(), windowsHide: true, env, stdio: ['pipe', 'ignore', 'pipe'] })
+    proc = spawn(python(), [script(), '--port', String(port), '--token', token, '--parent', String(process.pid), '--device', gpu ? 'cuda' : 'cpu'], { cwd: root(), windowsHide: true, env, stdio: ['pipe', 'ignore', 'pipe'] })
     let err = ''
     proc.stderr?.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-1500)))
     proc.on('close', () => {

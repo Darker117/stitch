@@ -8,6 +8,7 @@ import { db } from '../../store'
 import { registerTester } from '../connectors'
 import { comfyPlan, enabledGpus, remotePool, type Device } from '../gpu'
 import { isLinked, nodeLink, setWantedRemoteComfy } from '../../cluster'
+import { shortGpuName } from '@shared/gpus'
 import { detectGpus } from '../system'
 import { ComfyClient } from './client'
 import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
@@ -420,6 +421,8 @@ function registerEngine(): void {
   })
 }
 
+const isNvidia = (g: { vendor?: string }): boolean => (g.vendor ?? 'nvidia') === 'nvidia'
+
 /** A ComfyUI that renders video also sees this PC's other enabled GPUs, to borrow them for a clip (jobs.ts splitPartners). */
 function splitGpusFor(gpu: number, roles: GenKind[], local: number[]): number[] {
   return getSettings().gpu.videoSplit !== 'off' && (!roles.length || roles.includes('video')) ? local.filter((g) => g !== gpu) : []
@@ -434,7 +437,8 @@ async function syncSplitGpus(): Promise<void> {
   if (!getSettings().gpu.managed) return
   const gpus = await detectGpus().catch(() => [])
   if (!gpus.length) return
-  const local = enabledGpus(gpus.map((g) => g.index))
+  // Borrowing another GPU for a clip is CUDA's (the split node, the encoder on the second card): NVIDIA cards only.
+  const local = gpus.every(isNvidia) ? enabledGpus(gpus.map((g) => g.index)) : []
   const col = db('connectors')
   for (const c of comfyConnectors()) {
     if (!c.managed || c.node || c.managed.cudaDevice === undefined || processState(c.id) !== 'stopped') continue
@@ -469,13 +473,14 @@ export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<v
     return
   }
 
-  const names = new Map(gpus.map((g) => [g.index, g.name.replace(/NVIDIA GeForce /i, '')]))
+  const names = new Map(gpus.map((g) => [g.index, shortGpuName(g.name)]))
   const plan: { gpu?: number; roles: GenKind[] }[] = fullPlan.filter((p) => !p.device.node).map((p) => ({ gpu: p.device.gpu, roles: p.roles }))
-  // No NVIDIA GPU (an AMD / Intel PC, a laptop): one ComfyUI on the CPU, doing everything.
+  // No GPU ComfyUI can run on (Intel graphics, an older Radeon, none): one ComfyUI on the CPU, doing everything.
   if (!gpus.length) plan.push({ roles: [] })
   const idOf = (p: { gpu?: number }): string => (p.gpu === undefined ? 'comfy-cpu' : `comfy-gpu${p.gpu}`)
   const wanted = new Set(plan.map(idOf))
-  const local = gpus.length ? enabledGpus(gpus.map((g) => g.index)) : []
+  // Borrowing another GPU for a clip is CUDA's (the split node, the encoder on the second card): NVIDIA cards only.
+  const local = gpus.length && gpus.every(isNvidia) ? enabledGpus(gpus.map((g) => g.index)) : []
   const alsoFor = (p: { gpu?: number; roles: GenKind[] }): number[] => (p.gpu === undefined ? [] : splitGpusFor(p.gpu, p.roles, local))
 
   for (const c of managed) {
@@ -546,7 +551,8 @@ async function applyRemoteLayout(plan: { device: Device; roles: GenKind[] }[], s
     wanted.add(id)
     const url = `http://127.0.0.1:${await link.tunnel('comfy', gpu)}`
     const prev = col.get(id)
-    const gpuName = link.hw?.gpus.find((g) => g.index === gpu)?.name.replace(/NVIDIA GeForce /i, '') ?? `GPU ${gpu}`
+    const named = link.hw?.gpus.find((g) => g.index === gpu)?.name
+    const gpuName = named ? shortGpuName(named) : `GPU ${gpu}`
     const next: ComfyConnector = {
       id,
       name: `ComfyUI · ${link.rec.name} · ${gpuName}`,
@@ -573,8 +579,20 @@ export async function refreshRemoteComfy(): Promise<void> {
   await applyRemoteLayout(plan.filter((p) => p.device.node), false)
 }
 
+/**
+ * A PC whose only ComfyUI was the processor's (no card Stitch knew) and that has cards on the list now — an AMD PC after
+ * the update that taught Stitch its cards, a card added since: the layout is built again (one ComfyUI per card) without
+ * anyone pressing Apply. Never the other way round: an empty list can be a moment's failure of the driver's tool.
+ */
+async function adoptNewCards(): Promise<void> {
+  if (!getSettings().gpu.managed || !comfyConnectors().some((c) => c.managed && !c.node && c.id === 'comfy-cpu')) return
+  if ((await detectGpus().catch(() => [])).length) await applyGpuLayout({ launch: false })
+}
+
 export function autoLaunchComfy(): void {
-  void syncSplitGpus()
+  void adoptNewCards()
+    .catch((err) => console.warn('[comfy] could not rebuild the layout for this PC’s cards', err))
+    .then(() => syncSplitGpus())
     .catch((err) => console.warn('[comfy] could not check the GPUs a clip may borrow', err))
     .finally(() => {
       if (!wantsAutoStart()) return

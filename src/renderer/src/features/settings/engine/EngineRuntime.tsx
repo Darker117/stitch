@@ -1,4 +1,4 @@
-// Settings → Text engine → Runtime: which llama.cpp build runs (CUDA 12 / CUDA 13 / Vulkan / CPU),
+// Settings → Text engine → Runtime: which llama.cpp build runs (CUDA 12 / CUDA 13 / Vulkan / ROCm / CPU),
 // installed builds, the newest release, updates (tried on the next load, the old build kept until
 // the new one works) and removing old builds.
 import { useState } from 'react'
@@ -17,7 +17,7 @@ import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { useLlamaRuntime } from './common'
 
-const FLAVOR_LABEL: Record<string, string> = { cuda13: 'CUDA 13', cuda12: 'CUDA 12', vulkan: 'Vulkan', cpu: 'CPU' }
+const FLAVOR_LABEL: Record<string, string> = { cuda13: 'CUDA 13', cuda12: 'CUDA 12', vulkan: 'Vulkan', rocm: 'ROCm', cpu: 'CPU' }
 const RELEASES = 'https://github.com/ggml-org/llama.cpp/releases'
 
 export function EngineRuntime(): React.JSX.Element {

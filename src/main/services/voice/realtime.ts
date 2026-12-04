@@ -561,7 +561,7 @@ export function registerVoiceChat(hooks: { installEngine: (id: 'kokoro' | 'pocke
     if (upstream && !localEngineRunning()) upstream = undefined
   })
   void detectGpus().then(
-    (list) => (nvidia = list.length > 0),
+    (list) => (nvidia = list.some((g) => (g.vendor ?? 'nvidia') === 'nvidia')),
     () => {}
   )
   // A Haru call's server: the listening half only (Haru speaks itself). Its voice clip is read by the voice voice chat

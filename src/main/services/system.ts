@@ -5,6 +5,7 @@ import { copyFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { DetectResult, DownloadFile, DownloadResult } from '@shared/ipc'
+import { detectGpus as listGpus } from '../gpus'
 import { handle } from '../ipc'
 import { getSettings } from '../settings'
 
@@ -102,19 +103,9 @@ export async function detectFfmpeg(): Promise<string | undefined> {
   return undefined
 }
 
-export async function detectGpus(): Promise<DetectResult['gpus']> {
-  try {
-    const { stdout } = await run('nvidia-smi', ['--query-gpu=index,name,memory.total', '--format=csv,noheader,nounits'])
-    return stdout
-      .split(/\r?\n/)
-      .filter((l) => l.trim())
-      .map((l) => {
-        const [index, name, mem] = l.split(',').map((s) => s.trim())
-        return { index: Number(index), name, memoryMB: Number(mem) }
-      })
-  } catch {
-    return []
-  }
+/** The cards models can run on (`../gpus`: NVIDIA's, else the AMD ones ROCm runs). */
+export function detectGpus(): Promise<DetectResult['gpus']> {
+  return listGpus().catch(() => [])
 }
 
 // ─── Download: copies of library files where the user wants them ────────────

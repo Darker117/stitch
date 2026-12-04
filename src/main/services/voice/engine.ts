@@ -781,8 +781,9 @@ export function engineUsable(id: LocalEngineId): boolean {
 
 let gpuCache: { at: number; list: DetectResult['gpus'] } | null = null
 
+/** The cards the voice engine can run on: its PyTorch is CUDA's, so NVIDIA ones — on a PC with AMD cards it runs on the processor. */
 async function gpuList(): Promise<DetectResult['gpus']> {
-  if (!gpuCache || Date.now() - gpuCache.at > 60_000) gpuCache = { at: Date.now(), list: await detectGpus() }
+  if (!gpuCache || Date.now() - gpuCache.at > 60_000) gpuCache = { at: Date.now(), list: (await detectGpus()).filter((g) => (g.vendor ?? 'nvidia') === 'nvidia') }
   return gpuCache.list
 }
 
