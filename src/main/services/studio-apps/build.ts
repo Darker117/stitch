@@ -158,6 +158,22 @@ export function prune(dir: string, kind: string): void {
   walk(dir)
 }
 
+/**
+ * What tells a program an AI coding agent runs it (`@vercel/detect-agent`'s list). Next.js 16.4+ reads it and stops the
+ * first `next build` it thinks an agent started, to show an upgrade reminder ("This command stopped to show the upgrade
+ * recommendation") — OPENjutsu's build failed that way when a release was made from a Claude Code session. An app's build
+ * is Stitch's, not the agent's command, so these never reach it.
+ */
+const AGENT_MARKERS = ['AI_AGENT', 'CLAUDECODE', 'CLAUDE_CODE', 'CLAUDE_CODE_IS_COWORK', 'CURSOR_AGENT', 'CURSOR_TRACE_ID', 'CURSOR_EXTENSION_HOST_ROLE', 'CODEX_CI', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI', 'OPENCODE_CLIENT', 'AUGMENT_AGENT', 'ANTIGRAVITY_AGENT', 'COPILOT_MODEL', 'COPILOT_ALLOW_ALL', 'REPL_ID']
+
+function buildEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env }
+  const drop = new Set(AGENT_MARKERS.map((k) => k.toUpperCase()))
+  // Windows' variable names ignore case
+  for (const k of Object.keys(env)) if (drop.has(k.toUpperCase())) delete env[k]
+  return env
+}
+
 /** Node.js's npm, run by Stitch's Node (its own PATH first, so lifecycle scripts find the same node). */
 function npm(env: BuildEnv, cwd: string, args: string[]): Promise<string> {
   const node = join(env.nodeDir, process.platform === 'win32' ? 'node.exe' : 'bin/node')
@@ -168,7 +184,7 @@ function npm(env: BuildEnv, cwd: string, args: string[]): Promise<string> {
     signal: env.signal,
     timeoutMs: 30 * 60_000,
     env: {
-      ...process.env,
+      ...buildEnv(),
       PATH: `${env.nodeDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`,
       npm_config_cache: join(env.cache, 'npm'),
       npm_config_update_notifier: 'false',
@@ -182,7 +198,7 @@ function npm(env: BuildEnv, cwd: string, args: string[]): Promise<string> {
 }
 
 function nodeRun(env: BuildEnv, cwd: string, args: string[]): Promise<string> {
-  return run(join(env.nodeDir, process.platform === 'win32' ? 'node.exe' : 'bin/node'), args, { cwd, log: env.log, signal: env.signal, timeoutMs: 30 * 60_000, env: { ...process.env, PATH: `${env.nodeDir};${process.env.PATH ?? ''}`, NEXT_TELEMETRY_DISABLED: '1' } })
+  return run(join(env.nodeDir, process.platform === 'win32' ? 'node.exe' : 'bin/node'), args, { cwd, log: env.log, signal: env.signal, timeoutMs: 30 * 60_000, env: { ...buildEnv(), PATH: `${env.nodeDir};${process.env.PATH ?? ''}`, NEXT_TELEMETRY_DISABLED: '1' } })
 }
 
 /** An app's own build: its packages and whatever it compiles before it can run. */

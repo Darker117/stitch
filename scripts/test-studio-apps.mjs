@@ -294,7 +294,7 @@ section("pack copies outside ComfyUI's node folder")
   check('import failed: that pack only', JSON.stringify(pc.importFailed([...cands, 'KJNodes'], imp)) === JSON.stringify(['ComfyUI-KJNodes']))
 
   // the code that updates packs never stages or keeps a copy beside a pack again (an app's own `${dir}.new` is in apps/)
-  const ensure = readFileSync(join(ROOT, 'src/main/services/studio-apps/index.ts'), 'utf8').match(/async function ensurePacks[\s\S]*?\n}\n/)?.[0] ?? ''
+  const ensure = readFileSync(join(ROOT, 'src/main/services/studio-apps/index.ts'), 'utf8').match(/async function ensurePacks[\s\S]*?\r?\n}\r?\n/)?.[0] ?? '' // \r?: a Windows checkout has CRLF line ends
   const upd = readFileSync(join(ROOT, 'src/main/services/studio-apps/updates.ts'), 'utf8')
   check('ensurePacks found', ensure.length > 200)
   check('no copy kept beside a pack', !/\$\{dir\}\.(prev|new)/.test(ensure) && !/\$\{dir\}\.(prev|new)/.test(upd))
