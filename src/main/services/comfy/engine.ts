@@ -268,8 +268,12 @@ export function engineCard(g: GpuLive): EngineCard | undefined {
   // Stitch's own ComfyUI on AMD's PyTorch only: another ComfyUI (the user's own) runs as it's set up.
   if (!cur || torchKind(cur.torch) !== 'rocm' || !g.integrated || g.memOwn === undefined || !bundledComfy()) return undefined
   const check = roomFor(cur, g)
-  // A small share (nothing set aside to speak of): no limit of Stitch's — the driver decides, as before.
-  if (!g.memLimit) return check ? { hold: false, check } : undefined
+  // A small share (nothing set aside to speak of): no limit of Stitch's — the driver decides, as before. Every block is
+  // borrowed from the PC then, and AMD's runtime counts each borrowed byte twice against what it calls free: by half of
+  // what PyTorch counts nothing is "free", and ComfyUI's dynamic VRAM, which asks the driver itself, fails there with a
+  // launch failure (measured on a Radeon 8060S with 0.5 GB set aside: 60 GiB counted, a clip's 21 GB model failed to
+  // load at 30 GiB — "aimdo memory compile error" — while PyTorch's own allocations went on to 58). So: plain loading.
+  if (!g.memLimit) return { hold: false, plain: true, ...(check ? { check } : {}) }
   const borrow = Math.max(0, g.memTotal - g.memOwn)
   const counted = cur.deviceMem?.[g.index]
   const hold = holdsCard(check) && keepOnCard()
@@ -282,6 +286,8 @@ export interface EngineCard {
   reserveGb?: number
   /** Its ComfyUI takes the card's memory in blocks before a render (`stitch_card`). */
   hold: boolean
+  /** Its ComfyUI loads models the plain way (`--disable-dynamic-vram`) without holding blocks: everything is borrowed. */
+  plain?: boolean
   /** Bytes its ComfyUI can really hold. */
   budget?: number
   check?: TorchRoomCheck

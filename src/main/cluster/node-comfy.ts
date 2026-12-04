@@ -135,7 +135,8 @@ async function startNow(gpu: number): Promise<void> {
     // A stopping one keeps its port: launchComfy starts again once it has exited.
     const port = st === 'stopping' && ours ? ours.managed!.port : await comfyPort(gpu)
     const card = (await gpuStats().catch(() => [])).find((g) => g.index === gpu)
-    const reserveGb = card ? engineCard(card)?.reserveGb : undefined
+    const engine = card ? engineCard(card) : undefined
+    const reserveGb = engine?.reserveGb
     const c: ComfyConnector = {
       id: `node-comfy-gpu${gpu}`,
       name: `ComfyUI for linked PC · GPU ${gpu}`,
@@ -145,7 +146,8 @@ async function startNow(gpu: number): Promise<void> {
       enabled: true,
       createdAt: Date.now(),
       // A Radeon that shares this PC's memory: its ComfyUI keeps to what one program really gets of the card.
-      managed: { cudaDevice: gpu, port, ...(reserveGb ? { reserveGb } : {}) }
+      // (with next to nothing set aside: plain loading — dynamic VRAM fails halfway there)
+      managed: { cudaDevice: gpu, port, ...(reserveGb ? { reserveGb } : {}), ...(engine?.plain && !engine.hold ? { plain: true } : {}) }
     }
     comfys.set(gpu, c)
     launchComfy(c, () => hooks.pushServices())

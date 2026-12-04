@@ -22,7 +22,9 @@
 //   the Radeon, offers llama.cpp's ROCm build — and, with no Radeon in this PC, runs ComfyUI on the processor. No GPU
 //   is used. On a real AMD PC the same thing on its own card is `--real-comfy --gpu 0 --only engine,image`.
 //   --real-comfy … --only engine,image,clip [--clip-recipe h3-fast] [--clip-seconds 5] [--clip-quality auto|draft|balanced|best]
-//   — a real clip from the picture the image step made, on this PC's card (only with the user's OK): how long it took,
+//   [--clip-picture <file>] [--clip-params '{"sparse":false}'] — a real clip from the picture the image step made (without that step: the picture given,
+//   else Stitch's logo; a reference model such as h3-reference gets it as its reference picture, other models as their
+//   first frame), on this PC's card (only with the user's OK): how long it took,
 //   ComfyUI's own speed lines, how much of the card's own memory and of memory borrowed from the PC was in use at the
 //   most, and how little memory the PC had left. For comparing ways of running ComfyUI on a card:
 //   [--comfy-args "--disable-dynamic-vram"] (more options for the ComfyUI Stitch starts) and
@@ -54,6 +56,10 @@ const comfyEnv = Object.fromEntries((arg('--comfy-env') ?? '').split(';').map((k
 const clipRecipe = arg('--clip-recipe') ?? 'h3-fast'
 const clipSeconds = Number(arg('--clip-seconds') ?? 5)
 const clipQuality = arg('--clip-quality') ?? 'auto'
+const clipPicture = arg('--clip-picture') ? resolve(arg('--clip-picture')) : ''
+// --clip-params '{"quality":0.6,"sparse":false}': more of the recipe's own settings for the clip. A quality preset sets
+// size, attention and steps itself: pass --clip-quality custom for these to be what counts.
+const clipParams = arg('--clip-params') ? JSON.parse(arg('--clip-params')) : {}
 /** The ROG Flow Z13's graphics as Windows lists them, with 32 GB set aside. */
 const Z13 = { adapters: [{ name: 'AMD Radeon(TM) 8060S Graphics', vendorId: 0x1002, deviceId: 0x1586, luid: '000000000000aaaa', dedicated: 32 * 2 ** 30, shared: 16 * 2 ** 30, used: 2 ** 30, usedShared: 0, util: 3 }] }
 // A real text model for the steps that want one (info-real): an OpenAI-compatible server and the model's id there.
@@ -1177,9 +1183,17 @@ async function main() {
       check('the clip’s model is here', !!ready, ready)
       const comfy = await run(`const c = (await window.stitch.invoke('comfy:status')).find((x) => x.managed); return c ? { id: c.connectorId, url: c.url, total: c.vramTotal, shared: !!c.sharedMem } : null`)
       log(`ComfyUI plans with ${gib(comfy?.total ?? 0)} GB of the card${comfy?.shared ? ' (it shares the PC’s memory)' : ''}`)
+      // The clip's picture: the image step's, else one from disk. A reference model takes it as its reference.
+      const takes = await run(`const r = window.__stores.useGen.getState().recipes.find((x) => x.id === ${JSON.stringify(clipRecipe)}); const has = (k) => !!r?.params?.some((p) => p.key === k); return { images: has('images'), firstFrame: has('firstFrame') }`)
+      if (!picture && (takes.images || takes.firstFrame)) {
+        const file = clipPicture || join(root, 'resources', 'brand', 'stitch-logo.png')
+        picture = await run(`const a = await window.stitch.invoke('assets:import', [${JSON.stringify(slash(file))}]); await window.__stores.loadCollection('assets', true); return a[0]?.id`)
+        log(`the clip’s picture: ${file}`)
+      }
+      const pictured = !picture ? '' : takes.images ? `images: [${JSON.stringify(picture)}], ` : takes.firstFrame ? `firstFrame: ${JSON.stringify(picture)}, ` : ''
       const before = cardNow()
       const tJob = Date.now()
-      const jobId = await run(`const g = window.__stores.useGen.getState(); const jobs = await g.submit({ recipeId: ${JSON.stringify(clipRecipe)}, params: { prompt: 'the lighthouse lamp turns slowly; waves roll in; nobody speaks', ${picture ? `firstFrame: ${JSON.stringify(picture)}, ` : ''}duration: ${clipSeconds}, videoQuality: ${JSON.stringify(clipQuality)} }, origin: { type: 'generate', id: 'video' } }); return jobs[0]?.id`)
+      const jobId = await run(`const g = window.__stores.useGen.getState(); const jobs = await g.submit({ recipeId: ${JSON.stringify(clipRecipe)}, params: { prompt: 'the lighthouse lamp turns slowly; waves roll in; nobody speaks${picture && takes.images ? ', in the look of @image1' : ''}', ${pictured}duration: ${clipSeconds}, videoQuality: ${JSON.stringify(clipQuality)}, ...${JSON.stringify(clipParams)} }, origin: { type: 'generate', id: 'video' } }); return jobs[0]?.id`)
       check('the clip was queued', !!jobId, jobId)
       const peak = { own: before.own, borrowed: before.borrowed, ram: freemem() }
       let last = ''
@@ -1187,7 +1201,7 @@ async function main() {
       let saidAt = Date.now()
       let done
       for (;;) {
-        const j = await run(`const j = window.__stores.useGen.getState().jobs[${JSON.stringify(jobId ?? '')}]; return j ? { status: j.status, phase: j.phase ?? '', progress: Math.round((j.progress ?? 0) * 100), waiting: j.waiting ?? '', outputs: j.outputs, error: j.error } : null`).catch(() => null)
+        const j = await run(`const j = window.__stores.useGen.getState().jobs[${JSON.stringify(jobId ?? '')}]; return j ? { status: j.status, phase: j.phase ?? '', progress: j.progress?.max ? Math.round((j.progress.value / j.progress.max) * 100) : 0, waiting: j.waiting ?? '', outputs: j.outputs, error: j.error } : null`).catch(() => null)
         const c = cardNow()
         peak.own = Math.max(peak.own, c.own)
         peak.borrowed = Math.max(peak.borrowed, c.borrowed)

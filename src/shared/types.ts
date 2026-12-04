@@ -428,7 +428,8 @@ export interface ComfyConnector extends ConnectorBase {
   /** `alsoGpus`: this PC's other GPUs it can see and borrow for a clip (`GpuSettings.videoSplit`). */
   /** `reserveGb`: GB of what its PyTorch counts on the card that it must leave unused (`--reserve-vram`) — memory a card that shares the PC's would borrow beyond `GpuSettings.borrowGb`. */
   /** `card`: it holds the card's own memory in blocks while it renders (`stitch_card`; dynamic VRAM off, since everything fits). */
-  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[]; reserveGb?: number; card?: boolean }
+  /** `plain`: dynamic VRAM off without holding blocks — a card with next to nothing set aside, where everything is borrowed and dynamic VRAM fails halfway. */
+  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[]; reserveGb?: number; card?: boolean; plain?: boolean }
   /** ComfyUI run by the Stitch on a linked node PC, reached through the authenticated link (`url` is the local tunnel). */
   node?: NodeGpu
 }

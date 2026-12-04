@@ -472,8 +472,13 @@ function sharesMemory(c: ComfyConnector): boolean {
 const localShared = new Set<number>()
 
 /** What a managed ComfyUI is started with for its card's memory. */
-const cardArgs = (card: EngineCard | undefined): { reserveGb?: number; card?: boolean } => ({ ...(card?.reserveGb ? { reserveGb: card.reserveGb } : {}), ...(card?.hold ? { card: true } : {}) })
-const sameCard = (m: ComfyConnector['managed'], card: EngineCard | undefined): boolean => (m?.reserveGb ?? 0) === (card?.reserveGb ?? 0) && !!m?.card === !!card?.hold
+const cardArgs = (card: EngineCard | undefined): { reserveGb?: number; card?: boolean; plain?: boolean } => ({
+  ...(card?.reserveGb ? { reserveGb: card.reserveGb } : {}),
+  ...(card?.hold ? { card: true } : {}),
+  ...(card?.plain && !card.hold ? { plain: true } : {})
+})
+const sameCard = (m: ComfyConnector['managed'], card: EngineCard | undefined): boolean =>
+  (m?.reserveGb ?? 0) === (card?.reserveGb ?? 0) && !!m?.card === !!card?.hold && !!m?.plain === (!!card?.plain && !card.hold)
 
 /**
  * At launch: the managed ComfyUIs' borrowable GPUs (`managed.alsoGpus`) as the settings say now — so the setting's
@@ -493,7 +498,7 @@ async function syncSplitGpus(): Promise<void> {
     const also = splitGpusFor(c.managed.cudaDevice, c.roles, local)
     const card = cards.get(c.managed.cudaDevice)
     if (JSON.stringify(c.managed.alsoGpus ?? []) === JSON.stringify(also) && sameCard(c.managed, card)) continue
-    const { alsoGpus: _was, reserveGb: _kept, card: _held, ...rest } = c.managed
+    const { alsoGpus: _was, reserveGb: _kept, card: _held, plain: _plain, ...rest } = c.managed
     col.put({ ...c, managed: { ...rest, ...(also.length ? { alsoGpus: also } : {}), ...cardArgs(card) } })
   }
 }

@@ -173,7 +173,10 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   // only ComfyUI's plain model loading uses; its dynamic VRAM asks the driver itself, and with the whole card to plan
   // with nothing needs streaming anyway.
   const holdsCard = !onCpu && !!c.managed?.card && bundledComfy()?.dir === dir
-  if (holdsCard && !more.some((a) => /^--(disable-dynamic-vram|highvram|gpu-only|novram|lowvram)$/.test(a))) args.push('--disable-dynamic-vram')
+  // Such a card with next to nothing set aside (`managed.plain`): everything it holds is borrowed from the PC, and
+  // dynamic VRAM fails there once AMD's runtime calls nothing free — at half of what PyTorch counts (`engineCard`).
+  const plain = holdsCard || (!onCpu && !!c.managed?.plain && bundledComfy()?.dir === dir)
+  if (plain && !more.some((a) => /^--(disable-dynamic-vram|highvram|gpu-only|novram|lowvram)$/.test(a))) args.push('--disable-dynamic-vram')
   // Renders land in the temp folder until Stitch has them (`comfy/outputs.ts`), and ComfyUI empties its temp folder
   // whenever it starts or stops: each instance gets its own, so one starting never deletes another's render.
   if (!args.includes('--temp-directory')) args.push('--temp-directory', join(app.getPath('userData'), 'comfy-temp', c.id.replace(/[^\w.-]+/g, '_')))
