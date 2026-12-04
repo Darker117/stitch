@@ -32,7 +32,7 @@ export function measuredRate(jobs: GenJob[], recipe: Pick<RecipeInfo, 'id' | 'ki
  * Seconds one job will take: measured on this PC when it has run that model (at that quality), else the model's own
  * estimate (`RecipeInfo.estSeconds`, for a 5 s clip at Draft or one picture) scaled by the preset.
  */
-export function jobSeconds(recipe: RecipeInfo | undefined, params: Record<string, unknown>, jobs: GenJob[], vramGb?: number): number {
+export function jobSeconds(recipe: RecipeInfo | undefined, params: Record<string, unknown>, jobs: GenJob[], vramGb?: number, shared = false): number {
   if (!recipe) return 0
   if (recipe.id === VIDEO_EDIT_RECIPE) return editJobSeconds(params, jobs)
   const units = unitsOf(recipe, params)
@@ -42,7 +42,7 @@ export function jobSeconds(recipe: RecipeInfo | undefined, params: Record<string
   // A model without its own estimate: a minute a picture, three a clip second (slow is the safer guess).
   const est = recipe.estSeconds ?? (recipe.kind === 'video' ? 900 : 60)
   const base = recipe.kind === 'video' ? est / 5 : est
-  const preset = resolveQuality(q as VideoQuality | undefined, vramGb)
+  const preset = resolveQuality(q as VideoQuality | undefined, vramGb, shared)
   return base * units * (recipe.kind === 'video' && preset ? PRESET_COST[preset] : 1)
 }
 

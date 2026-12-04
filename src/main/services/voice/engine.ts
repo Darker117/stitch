@@ -1,6 +1,7 @@
 // Local voice engines. Stitch keeps one managed Python 3.12 env under
-// <userData>/voice-engine — a shared runtime (PyTorch, CUDA 12.8 when an NVIDIA GPU
-// is present) plus each engine's own packages, installed on demand:
+// <userData>/voice-engine — a shared runtime (PyTorch: CUDA 12.8 with an NVIDIA GPU,
+// AMD's ROCm build with a Radeon ROCm runs, else the processor's) plus each engine's
+// own packages, installed on demand:
 //   qwen3   Qwen3-TTS  — cloning, preset speakers, voice design (GPU)
 //   kokoro  Kokoro-82M — 54 preset voices in 9 languages (GPU, CPU fallback)
 //   pocket  Pocket TTS — Kyutai's 100M CPU model with voice cloning (CPU)
@@ -19,7 +20,11 @@ import { promisify } from 'node:util'
 import type { DetectResult, VoiceEngineId, VoiceEngineStatus } from '@shared/ipc'
 import type { Asset, VoiceConnector, VoiceKind } from '@shared/types'
 import type { VoiceLentState, VoiceRemoteState } from '@shared/voice-node'
+import { ROCM_INDEX } from '@shared/comfy-engine'
+import { gfxOf, rocmExtras, shortGpuName } from '@shared/gpus'
+import { voiceCards, voiceTorchLabel, voiceTorchMoves, voiceTorchOf, wantedVoiceTorch, type VoiceTorch } from '@shared/voice-torch'
 import { emit } from '../../ipc'
+import { isOnline } from '../../online'
 import { getSecret } from '../../settings'
 import { db } from '../../store'
 import { voiceGpu } from '../gpu'
@@ -263,7 +268,16 @@ interface Marker {
   cuda_available?: boolean
   arch?: string[]
   devices?: string[]
-  torchVariant?: 'cu128' | 'cpu'
+  torchVariant?: VoiceTorch
+  /** AMD's build: its ROCm runtime (HIP) and the chips whose kernels are in (`device-gfx1151`). */
+  hip?: string | null
+  extras?: string
+  /** AMD's build: the card ran what voice models need when it was last checked (false = the engine stays on the processor). */
+  gpuOk?: boolean
+  gpuNote?: string
+  gpuCheckedAt?: number
+  /** A move to the build this PC's cards take that didn't work: not tried again by itself for a while. */
+  moveFailed?: { to: VoiceTorch; at: number; note: string }
   /** Whole env (venv + managed Python) at the last install/remove. */
   envBytes?: number
   /** Distributions of the bare runtime (PyTorch & co.) — never claimed by an engine. */
@@ -297,11 +311,11 @@ function writeMarker(m: Marker): void {
   markerCache = { at: Date.now(), value: m }
 }
 
-/** PyTorch build in the shared runtime ('cpu' when no NVIDIA GPU was found or it was forced). */
-export function torchVariant(): 'cu128' | 'cpu' | undefined {
+/** PyTorch build in the shared runtime: CUDA's, AMD's for ROCm, or the processor's (no card it runs on was found, or it was forced). */
+export function torchVariant(): VoiceTorch | undefined {
   const m = readMarker()
   if (!m?.torch) return undefined
-  return m.torchVariant ?? (/\+cu\d+/.test(m.torch) ? 'cu128' : 'cpu')
+  return m.torchVariant ?? voiceTorchOf(m.torch)
 }
 
 /** The shared runtime (Python + PyTorch) is in place. */
@@ -385,6 +399,13 @@ export function onMaintenance(fn: () => Promise<void>): void {
   maintenance.add(fn)
 }
 
+const envUsers = new Set<() => boolean>()
+
+/** Others that run programs in the env (the music tools) say when one is running: nothing swaps PyTorch under it by itself. */
+export function addEnvUser(busy: () => boolean): void {
+  envUsers.add(busy)
+}
+
 export function remoteEngine(engine: LocalEngineId): { name: string; installed: boolean } | undefined {
   try {
     return router?.engineOnNode(engine)
@@ -437,6 +458,12 @@ function snapshot(): VoiceEngineStatus {
     engines = undefined
   }
   const base: VoiceEngineStatus = { ...st, installed: isInstalled(), models: modelStates(), log: st.log.slice(-400), engines }
+  // Which PyTorch it runs on, and whether that's the one this PC's cards take.
+  const marker = readMarker()
+  const have = torchVariant()
+  if (have) base.torch = have
+  if (have && wantedSeen && voiceTorchMoves(have, wantedSeen)) base.gpuMove = { to: wantedSeen, ...(marker?.moveFailed?.to === wantedSeen ? { failed: marker.moveFailed.note } : {}) }
+  if (have === 'rocm' && marker?.gpuOk === false) base.gpuNote = marker.gpuNote ?? 'PyTorch doesn’t see the card'
   try {
     const lent = lentProvider?.()
     if (lent?.length) base.lent = lent
@@ -756,9 +783,7 @@ async function health(url = engineUrl(), timeoutMs = 1500): Promise<Health | nul
   }
 }
 
-function shortGpu(name: string): string {
-  return name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '')
-}
+const shortGpu = shortGpuName
 
 function applyHealth(h: Health, url: string): void {
   recordPeaks(h.peaks)
@@ -781,10 +806,35 @@ export function engineUsable(id: LocalEngineId): boolean {
 
 let gpuCache: { at: number; list: DetectResult['gpus'] } | null = null
 
-/** The cards the voice engine can run on: its PyTorch is CUDA's, so NVIDIA ones — on a PC with AMD cards it runs on the processor. */
-async function gpuList(): Promise<DetectResult['gpus']> {
-  if (!gpuCache || Date.now() - gpuCache.at > 60_000) gpuCache = { at: Date.now(), list: (await detectGpus()).filter((g) => (g.vendor ?? 'nvidia') === 'nvidia') }
+/** The cards models run on here (NVIDIA's, else the AMD ones ROCm runs). */
+async function cards(): Promise<DetectResult['gpus']> {
+  if (!gpuCache || Date.now() - gpuCache.at > 60_000) gpuCache = { at: Date.now(), list: await detectGpus() }
   return gpuCache.list
+}
+
+/** Which PyTorch build this PC's cards take: CUDA 12.8 with an NVIDIA GPU, AMD's ROCm build with a Radeon, else the processor's (override: STITCH_VOICE_TORCH=cpu|cu128|rocm). */
+async function wantedTorch(): Promise<VoiceTorch> {
+  wantedSeen = wantedVoiceTorch(await cards(), process.env.STITCH_VOICE_TORCH)
+  return wantedSeen
+}
+
+let wantedSeen: VoiceTorch | undefined
+
+/** The build the env has — or, before it's set up, would get by the last look at this PC's cards (CUDA's before any look). */
+export function expectedTorch(): VoiceTorch {
+  return torchVariant() ?? wantedSeen ?? 'cu128'
+}
+
+/**
+ * The cards the voice engine can run on: the ones its PyTorch is for — NVIDIA's with the CUDA build, AMD's with the
+ * ROCm build. With the processor's build on a PC with AMD cards (set up before Stitch ran voices on them) there are
+ * none until the engine has moved over (`moveTorch`).
+ */
+async function gpuList(): Promise<DetectResult['gpus']> {
+  const have = torchVariant()
+  // AMD's build that couldn't run voice models on the card when it was checked: the processor, until a check passes.
+  if (have === 'rocm' && readMarker()?.gpuOk === false) return []
+  return voiceCards(await cards(), have ?? (await wantedTorch()))
 }
 
 /** An automated flow (services/flows) runs the engine on this GPU, or the CPU, while it lasts. */
@@ -832,11 +882,13 @@ function engineEnv(extra: Record<string, string | undefined> = {}): NodeJS.Proce
     CUDA_DEVICE_ORDER: 'PCI_BUS_ID',
     NO_COLOR: '1'
   }
-  for (const k of ['PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV', 'CONDA_PREFIX', 'CUDA_VISIBLE_DEVICES', 'HF_TOKEN']) delete env[k]
+  for (const k of ['PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV', 'CONDA_PREFIX', 'CUDA_VISIBLE_DEVICES', 'HIP_VISIBLE_DEVICES', 'HF_TOKEN']) delete env[k]
   for (const [k, v] of Object.entries(extra)) {
     if (v === undefined) delete env[k]
     else env[k] = v
   }
+  // AMD's PyTorch picks its card by ROCm's own variable — the same list (on an AMD PC the numbers are ROCm's).
+  if (env.CUDA_VISIBLE_DEVICES !== undefined && extra.HIP_VISIBLE_DEVICES === undefined) env.HIP_VISIBLE_DEVICES = env.CUDA_VISIBLE_DEVICES
   return env
 }
 
@@ -978,10 +1030,50 @@ function runLogged(cmd: string, args: string[], env: NodeJS.ProcessEnv, quiet = 
 
 const VERIFY_RUNTIME = [
   'import json, sys, torch',
-  'info = {"python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "cuda_available": torch.cuda.is_available()}',
-  'info["arch"] = torch.cuda.get_arch_list() if torch.cuda.is_available() else []',
-  'info["devices"] = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())] if torch.cuda.is_available() else []',
+  // AMD's build answers through torch.cuda too (ROCm's HIP); torch.version.hip names its runtime.
+  'info = {"python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "hip": getattr(torch.version, "hip", None), "cuda_available": torch.cuda.is_available()}',
+  'n = torch.cuda.device_count() if info["cuda_available"] else 0',
+  'info["arch"] = []',
+  'try:',
+  '    info["arch"] = list(torch.cuda.get_arch_list()) if n else []',
+  'except Exception:',
+  '    pass',
+  'info["devices"] = [torch.cuda.get_device_name(i) for i in range(n)]',
+  // AMD: ROCm's name for each chip — known from the driver before any tensor runs, so the right kernels can be added.
+  'info["gcn"] = []',
+  'try:',
+  '    info["gcn"] = [str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", "") or "") for i in range(n)]',
+  'except Exception as e:',
+  '    info["note"] = (type(e).__name__ + ": " + str(e))[:300]',
   'print("@@verify " + json.dumps(info))'
+].join('\n')
+
+/**
+ * What voice models and the music tools run, on the card: convolutions, an LSTM, attention, an FFT and half precision.
+ * A build can list a card it can't run these on (kernels missing for the chip, an old driver) — the engine then stays on
+ * the processor. AMD's convolution library (MIOpen) is left out, as the voice server leaves it out.
+ */
+const VERIFY_GPU = [
+  'import json, torch',
+  'out = {"ok": False}',
+  'try:',
+  '    if getattr(torch.version, "hip", None):',
+  '        torch.backends.cudnn.enabled = False',
+  '    d = "cuda:0"',
+  '    with torch.no_grad():',
+  '        x = torch.randn(2, 16, 400, device=d)',
+  '        y = torch.nn.Conv1d(16, 16, 5, padding=2).to(d)(x)',
+  '        y = torch.nn.ConvTranspose1d(16, 16, 4, stride=2, padding=1).to(d)(y)',
+  '        h, _ = torch.nn.LSTM(16, 16, batch_first=True, bidirectional=True).to(d)(y.transpose(1, 2))',
+  '        a = torch.nn.functional.scaled_dot_product_attention(h[:, None], h[:, None], h[:, None])',
+  '        s = torch.stft(torch.randn(4000, device=d), 512, window=torch.hann_window(512, device=d), return_complex=True).abs()',
+  '        z = torch.nn.Linear(32, 32).to(d).half()(a[:, 0].half()).float()',
+  '        out["ok"] = bool(torch.isfinite(a).all().item() and torch.isfinite(s).all().item() and torch.isfinite(z).all().item())',
+  '    if not out["ok"]:',
+  '        out["note"] = "the card returned numbers that are not finite"',
+  'except Exception as e:',
+  '    out["note"] = (type(e).__name__ + ": " + str(e))[:300]',
+  'print("@@verify " + json.dumps(out))'
 ].join('\n')
 
 /** Imports the engine, reports its version and the size of the distributions it added. argv: module dist extra-json added-json */
@@ -1008,9 +1100,18 @@ interface RuntimeInfo {
   python: string
   torch: string
   cuda: string | null
+  hip?: string | null
   cuda_available: boolean
   arch: string[]
   devices: string[]
+  /** AMD: ROCm's name for each card's chip ("gfx1151"). */
+  gcn?: string[]
+  note?: string
+}
+
+/** What a check says, as the marker keeps it. */
+function runtimeFacts(info: RuntimeInfo): Pick<Marker, 'python' | 'torch' | 'cuda' | 'hip' | 'cuda_available' | 'arch' | 'devices'> {
+  return { python: info.python, torch: info.torch, cuda: info.cuda, hip: info.hip ?? null, cuda_available: info.cuda_available, arch: info.gcn?.some(Boolean) ? info.gcn.filter(Boolean) : info.arch, devices: info.devices }
 }
 
 function parseVerify<T>(out: string): T {
@@ -1061,12 +1162,56 @@ function claimable(names: Iterable<string>, marker: Marker | null): string[] {
 /** Bare distribution name of a requirement spec ("misaki[en,zh]>=0.9.4" → "misaki"). */
 const specName = (spec: string): string => normPkg(spec.split(/[\s@<>=[;]/)[0])
 
-/** Which PyTorch build to install: CUDA 12.8 with an NVIDIA GPU, else CPU (override: STITCH_VOICE_TORCH=cpu|cu128). */
-async function wantedTorch(): Promise<'cu128' | 'cpu'> {
-  const forced = process.env.STITCH_VOICE_TORCH?.trim().toLowerCase()
-  if (forced === 'cpu' || forced === 'cu128') return forced
-  return (await gpuList()).length ? 'cu128' : 'cpu'
+const TORCH_STEP: Record<VoiceTorch, string> = {
+  cu128: 'Installing PyTorch for CUDA 12.8 (≈3 GB, first time only)',
+  rocm: 'Installing AMD’s PyTorch for ROCm (≈4 GB, first time only)',
+  cpu: 'Installing PyTorch for the CPU (no GPU it runs on was found)'
 }
+
+/** The kernels AMD's PyTorch needs for this PC's cards, as a pip extra (`device-gfx1151`; every chip's when a card isn't known). */
+async function amdExtras(): Promise<string> {
+  const forced = process.env.STITCH_VOICE_ROCM_EXTRAS?.trim()
+  if (forced) return forced
+  return rocmExtras((await cards()).filter((g) => g.vendor === 'amd').flatMap((g) => (g.gfx ?? '').split('+')))
+}
+
+/** `uv pip install` arguments for a build: its packages and its index (AMD's torch carries the chips' kernels as an extra). */
+function torchInstall(variant: VoiceTorch, extras?: string, pin?: string): string[] {
+  const index = variant === 'cu128' ? TORCH_INDEX : variant === 'rocm' ? ROCM_INDEX : TORCH_CPU_INDEX
+  const ex = variant === 'rocm' && extras ? `[${extras}]` : ''
+  return [`torch${ex}${pin ? `==${pin}` : ''}`, 'torchaudio', '--index-url', index]
+}
+
+/**
+ * AMD: the kernels in the env must be the ones for the chips PyTorch found — a card the name table read wrong, or one
+ * it doesn't know, gets its own added (the driver names the chip before any tensor runs).
+ */
+async function fitKernels(uv: string, env: NodeJS.ProcessEnv, info: RuntimeInfo, extras: string | undefined): Promise<{ info: RuntimeInfo; extras?: string }> {
+  const found = (info.gcn ?? []).map(gfxOf).filter((g): g is string => !!g)
+  if (!found.length) return { info, extras }
+  const need = rocmExtras(found)
+  const have = new Set((extras ?? '').split(',').filter(Boolean))
+  if (have.has('device-all') || need.split(',').every((e) => have.has(e))) return { info, extras }
+  logLine(`This PC's GPU is ${[...new Set(found)].join(', ')} — adding its kernels`)
+  await runLogged(uv, ['pip', 'install', '--python', venvPython(), ...torchInstall('rocm', need, info.torch)], env)
+  return { info: parseVerify<RuntimeInfo>(await runLogged(venvPython(), ['-c', VERIFY_RUNTIME], env)), extras: need }
+}
+
+/** Runs what voice models need on the card the engine would use (`VERIFY_GPU`). */
+async function gpuCheck(env: NodeJS.ProcessEnv): Promise<{ ok: boolean; note?: string }> {
+  try {
+    const list = voiceCards(await cards(), 'rocm').map((g) => g.index)
+    const gpu = voiceGpu(list)
+    return parseVerify<{ ok: boolean; note?: string }>(await runLogged(venvPython(), ['-c', VERIFY_GPU], gpu === undefined ? env : { ...env, CUDA_VISIBLE_DEVICES: String(gpu), HIP_VISIBLE_DEVICES: String(gpu) }))
+  } catch (err) {
+    return { ok: false, note: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+const gpuUnseen = (variant: VoiceTorch, note?: string): string =>
+  variant === 'rocm'
+    ? `Warning: PyTorch doesn’t run on your AMD GPU — voices run on the CPU (slow) until it does. Updating the AMD graphics driver (AMD Software: Adrenalin Edition) usually fixes this.${note ? ` (${note})` : ''}`
+    : 'Warning: PyTorch sees no CUDA GPU — GPU engines will run on the CPU (slow).'
 
 /** Pin torch so engine installs never swap the CUDA build for PyPI's CPU one. */
 function writeConstraints(torch: string | undefined): void {
@@ -1113,7 +1258,10 @@ async function doInstall(id: LocalEngineId): Promise<void> {
   await stopForMaintenance()
   installCanceled = false
   const hadRuntime = runtimeInstalled()
-  const stepNames = [...(hadRuntime ? ['Prepare'] : ['Find uv', 'Python 3.12', 'PyTorch']), def.name, 'Verify']
+  // An env on another PyTorch than this PC's cards take (the processor's, on a PC with an AMD card) moves over first.
+  const want = await wantedTorch()
+  const moving = hadRuntime && moveDue(want, readMarker(), true)
+  const stepNames = [...(hadRuntime ? ['Prepare', ...(moving ? ['PyTorch', 'Check'] : [])] : ['Find uv', 'Python 3.12', 'PyTorch']), def.name, 'Verify']
   st.busy = 'installing'
   st.installing = id
   st.error = undefined
@@ -1135,6 +1283,7 @@ async function doInstall(id: LocalEngineId): Promise<void> {
     let marker: Marker = readMarker() ?? { installedAt: Date.now(), engines: {} }
 
     if (!hadRuntime) marker = await installRuntime(uv, env, marker, step)
+    else if (moving) marker = await switchTorch(uv, env, marker, want, step)
     writeConstraints(marker.torch)
 
     step(`Installing ${def.name}`)
@@ -1191,24 +1340,168 @@ async function installRuntime(uv: string, env: NodeJS.ProcessEnv, marker: Marker
   }
 
   const variant = await wantedTorch()
-  const index = variant === 'cu128' ? TORCH_INDEX : TORCH_CPU_INDEX
-  step(variant === 'cu128' ? 'Installing PyTorch for CUDA 12.8 (≈3 GB, first time only)' : 'Installing PyTorch for the CPU (no NVIDIA GPU found)')
-  await runLogged(uv, ['pip', 'install', '--python', py, 'torch', 'torchaudio', '--index-url', index], env)
+  const extras = variant === 'rocm' ? await amdExtras() : undefined
+  step(TORCH_STEP[variant])
+  await runLogged(uv, ['pip', 'install', '--python', py, ...torchInstall(variant, extras)], env)
   // No global -U: upgrading everything would swap the CUDA torch for PyPI's CPU build.
   await runLogged(uv, ['pip', 'install', '--python', py, 'soundfile', 'numpy', 'huggingface_hub'], env)
   let info = parseVerify<RuntimeInfo>(await runLogged(py, ['-c', VERIFY_RUNTIME], env))
-  if (variant === 'cu128' && !/\+cu\d+/.test(info.torch)) {
-    logLine(`PyTorch ${info.torch} is a CPU build — reinstalling the CUDA 12.8 build`)
-    await runLogged(uv, ['pip', 'install', '--python', py, '--reinstall-package', 'torch', '--reinstall-package', 'torchaudio', 'torch', 'torchaudio', '--index-url', TORCH_INDEX], env)
+  if (variant !== 'cpu' && voiceTorchOf(info.torch) !== variant) {
+    logLine(`PyTorch ${info.torch} isn’t the build this PC’s GPU takes — reinstalling ${voiceTorchLabel(variant)}`)
+    await runLogged(uv, ['pip', 'install', '--python', py, '--reinstall-package', 'torch', '--reinstall-package', 'torchaudio', ...torchInstall(variant, extras)], env)
     info = parseVerify<RuntimeInfo>(await runLogged(py, ['-c', VERIFY_RUNTIME], env))
   }
-  logLine(`Python ${info.python} · torch ${info.torch} · CUDA ${info.cuda ?? 'n/a'}`)
-  if (info.devices.length) logLine(`GPUs: ${info.devices.join(', ')} · kernels ${info.arch.join(' ')}`)
-  else if (variant === 'cu128') logLine('Warning: PyTorch sees no CUDA GPU — GPU engines will run on the CPU (slow).')
+  let kernels = extras
+  if (variant === 'rocm') ({ info, extras: kernels } = await fitKernels(uv, env, info, extras))
+  // AMD's build: the card has to run what voice models need, or the engine stays on the processor.
+  const gpu = variant === 'rocm' ? (info.cuda_available ? await gpuCheck(env) : { ok: false, note: info.note }) : undefined
+  marker = withRuntime(marker, info, variant, kernels, gpu)
   const base = await installedPackages(uv, env)
-  marker = { ...marker, ...info, torchVariant: variant, installedAt: marker.installedAt || Date.now(), engines: marker.engines ?? {}, basePackages: base ? [...base] : undefined }
+  marker = { ...marker, installedAt: marker.installedAt || Date.now(), engines: marker.engines ?? {}, basePackages: base ? [...base] : undefined }
   writeMarker(marker)
+  gpuCache = null
   return marker
+}
+
+/** A check of the runtime into the marker, with what it says in the log. */
+function withRuntime(marker: Marker, info: RuntimeInfo, variant: VoiceTorch, extras: string | undefined, gpu: { ok: boolean; note?: string } | undefined): Marker {
+  const facts = runtimeFacts(info)
+  logLine(`Python ${info.python} · torch ${info.torch} · ${variant === 'rocm' ? `ROCm (HIP ${info.hip ?? '?'})` : `CUDA ${info.cuda ?? 'n/a'}`}`)
+  if (info.devices.length) logLine(`GPUs: ${info.devices.join(', ')} · kernels ${(facts.arch ?? []).join(' ')}`)
+  if (variant !== 'cpu' && (!info.devices.length || gpu?.ok === false)) logLine(gpuUnseen(variant, gpu?.note ?? info.note))
+  const { extras: _was, gpuOk: _ok, gpuNote: _note, gpuCheckedAt: _at, moveFailed: _failed, ...rest } = marker
+  return {
+    ...rest,
+    ...facts,
+    torchVariant: variant,
+    ...(variant === 'rocm' && extras ? { extras } : {}),
+    ...(gpu ? { gpuOk: gpu.ok, gpuCheckedAt: Date.now(), ...(gpu.ok || !gpu.note ? {} : { gpuNote: gpu.note }) } : {})
+  }
+}
+
+/** A failed move is tried again by itself after this long (AMD's index and its drivers move fast). */
+const MOVE_RETRY_MS = 14 * 24 * 3600_000
+
+/** The env's PyTorch isn't the build this PC's cards take, and moving it hasn't just failed. */
+function moveDue(want: VoiceTorch, m: Marker | null, again = false): boolean {
+  if (!m?.torch || !voiceTorchMoves(m.torchVariant ?? voiceTorchOf(m.torch), want)) return false
+  return again || !(m.moveFailed?.to === want && Date.now() - m.moveFailed.at < MOVE_RETRY_MS)
+}
+
+/**
+ * The env's PyTorch swapped for the build this PC's cards take — AMD's, on a PC that set its voices up when Stitch ran
+ * them on the processor there. It goes in over the old one, must run what voice models need on the card (`VERIFY_GPU`)
+ * and every installed engine must still import; when any of that fails the build before comes back and the try is
+ * remembered (`moveFailed`).
+ */
+async function switchTorch(uv: string, env: NodeJS.ProcessEnv, marker: Marker, want: VoiceTorch, step: (label: string) => void): Promise<Marker> {
+  const py = venvPython()
+  const was = { torch: marker.torch!, variant: marker.torchVariant ?? voiceTorchOf(marker.torch) ?? 'cpu' }
+  const before = await installedPackages(uv, env)
+  const extras = want === 'rocm' ? await amdExtras() : undefined
+  step(`Moving voices to your GPU — ${TORCH_STEP[want].replace(/^Installing /, '')}`)
+  try {
+    await runLogged(uv, ['pip', 'install', '--python', py, '--reinstall-package', 'torch', '--reinstall-package', 'torchaudio', ...torchInstall(want, extras)], env)
+    let info = parseVerify<RuntimeInfo>(await runLogged(py, ['-c', VERIFY_RUNTIME], env))
+    if (voiceTorchOf(info.torch) !== want) throw new Error(`PyTorch stayed ${info.torch}`)
+    let kernels = extras
+    if (want === 'rocm') ({ info, extras: kernels } = await fitKernels(uv, env, info, extras))
+    const gpu = info.cuda_available ? await gpuCheck(env) : { ok: false, note: info.note }
+    if (!gpu.ok) throw new Error(`PyTorch doesn’t run on the GPU${gpu.note ? ` (${gpu.note})` : ''}`)
+    step('Checking the installed voice engines on it')
+    for (const id of LOCAL_ENGINE_IDS) {
+      if (!marker.engines?.[id]) continue
+      const def = LOCAL_ENGINES[id]
+      await runLogged(py, ['-c', VERIFY_ENGINE, def.module, def.dist, JSON.stringify(VERIFY_EXTRA[id] ?? []), '[]'], env)
+    }
+    const after = await installedPackages(uv, env)
+    const added = before && after ? [...after].filter((p) => !before.has(p)) : []
+    const next: Marker = { ...withRuntime(marker, info, want, kernels, gpu), basePackages: [...new Set([...(marker.basePackages ?? []), ...added])], envBytes: dirSize(venvDir()) + dirSize(pythonDir()) }
+    writeMarker(next)
+    writeConstraints(next.torch)
+    gpuCache = null
+    sizesDirty = true
+    logLine(`✓ Voices now run on ${info.devices[0] ?? 'the GPU'}`)
+    return next
+  } catch (err) {
+    const note = installCanceled ? 'canceled' : err instanceof Error ? err.message : String(err)
+    logLine(`✗ ${note} — putting PyTorch ${was.torch} back`)
+    try {
+      await runLogged(uv, ['pip', 'install', '--python', py, '--reinstall-package', 'torch', '--reinstall-package', 'torchaudio', ...torchInstall(was.variant, undefined, was.torch)], env)
+      const after = await installedPackages(uv, env)
+      const stray = before && after ? [...after].filter((p) => !before.has(p)) : []
+      if (stray.length) await runLogged(uv, ['pip', 'uninstall', '--python', py, ...stray], env)
+    } catch (back) {
+      logLine(`✗ Couldn’t put it back (${back instanceof Error ? back.message : back}) — reinstall the voice engine if it doesn’t start.`)
+    }
+    const failed: Marker = installCanceled ? marker : { ...marker, moveFailed: { to: want, at: Date.now(), note: note.slice(0, 300) } }
+    writeMarker(failed)
+    writeConstraints(failed.torch)
+    return failed
+  }
+}
+
+/**
+ * Voices on the card this PC has: an env on another PyTorch than its cards take moves over (`switchTorch`). By itself
+ * a while after Stitch starts when the engine isn't running; `again` = also soon after a failed try.
+ */
+export function moveTorch(again = false): Promise<void> {
+  return queued('torch-move', () => doMoveTorch(again))
+}
+
+async function doMoveTorch(again: boolean): Promise<void> {
+  const marker = readMarker()
+  if (!marker || !runtimeInstalled() || !isLocalUrl(engineUrl())) return
+  const want = await wantedTorch()
+  if (!moveDue(want, marker, again)) return
+  await stopForMaintenance()
+  installCanceled = false
+  const stepNames = ['Prepare', 'PyTorch', 'Verify']
+  st.busy = 'installing'
+  st.error = undefined
+  st.log = []
+  let n = 0
+  const step = (label: string): void => {
+    n = Math.min(stepNames.length, n + 1)
+    st.activity = { label, step: n, steps: stepNames.length, stepNames }
+    logLine(`▸ ${label}`)
+    changed()
+  }
+  try {
+    step('Preparing to move voices to your GPU')
+    const uv = await ensureUv()
+    await switchTorch(uv, engineEnv({ UV_PYTHON_INSTALL_DIR: pythonDir(), UV_NO_PROGRESS: '1' }), marker, want, step)
+  } catch (err) {
+    logLine(`✗ ${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    installChild = null
+    st.busy = 'idle'
+    st.activity = undefined
+    changed()
+  }
+}
+
+/** AMD's build that failed its check on the card (an old driver): looked at again now and then, so a fixed driver counts. */
+async function recheckGpu(): Promise<void> {
+  const m = readMarker()
+  if (!m || torchVariant() !== 'rocm' || m.gpuOk !== false || Date.now() - (m.gpuCheckedAt ?? 0) < 3600_000 || st.busy !== 'idle') return
+  const env = engineEnv()
+  let info: RuntimeInfo
+  try {
+    info = parseVerify<RuntimeInfo>(await runLogged(venvPython(), ['-c', VERIFY_RUNTIME], env))
+  } catch {
+    return
+  }
+  const gpu = info.cuda_available ? await gpuCheck(env) : { ok: false, note: info.note }
+  const now = readMarker()
+  if (!now || now.torch !== m.torch) return
+  const { gpuNote: _note, ...rest } = now
+  writeMarker({ ...rest, gpuOk: gpu.ok, gpuCheckedAt: Date.now(), ...(gpu.ok || !gpu.note ? {} : { gpuNote: gpu.note }) })
+  if (gpu.ok) {
+    gpuCache = null
+    logLine(`PyTorch runs on ${info.devices[0] ?? 'the GPU'} now — voices use it from the next start`)
+    changed()
+  }
 }
 
 // ─── Extra tools in the shared env (services/music: stem separation, audio → MIDI) ──
@@ -1288,7 +1581,9 @@ async function doInstallExtra(o: ExtraInstall): Promise<ExtraInstallResult> {
   }
   o.signal?.addEventListener('abort', abort)
   const hadRuntime = runtimeInstalled()
-  const stepNames = [...(hadRuntime ? ['Prepare'] : ['Find uv', 'Python 3.12', 'PyTorch']), o.label, 'Verify']
+  const want = await wantedTorch()
+  const moving = hadRuntime && moveDue(want, readMarker())
+  const stepNames = [...(hadRuntime ? ['Prepare', ...(moving ? ['PyTorch', 'Check'] : [])] : ['Find uv', 'Python 3.12', 'PyTorch']), o.label, 'Verify']
   st.busy = 'installing'
   st.error = undefined
   let n = 0
@@ -1307,6 +1602,7 @@ async function doInstallExtra(o: ExtraInstall): Promise<ExtraInstallResult> {
     const py = venvPython()
     let marker: Marker = readMarker() ?? { installedAt: Date.now(), engines: {} }
     if (!hadRuntime) marker = await installRuntime(uv, env, marker, step)
+    else if (moving) marker = await switchTorch(uv, env, marker, want, step)
     writeConstraints(marker.torch)
 
     step(`Installing ${o.label}`)
@@ -1532,6 +1828,8 @@ async function doStart(): Promise<void> {
   lastChild = proc
   spawnedGpu = gpu?.index
   stopping = false
+  // AMD's PyTorch that couldn't run on the card when it was checked (an old driver): looked at again, for the next start.
+  if (!gpu && torchVariant() === 'rocm') setTimeout(() => void recheckGpu().catch(() => {}), 25_000).unref()
   const reader = makeLineReader()
   proc.stdout?.on('data', reader)
   proc.stderr?.on('data', reader)
@@ -1832,4 +2130,24 @@ export function initEngine(): void {
       })
       .catch(() => {})
   }, 8000).unref()
+  if (process.env.STITCH_VOICE_NO_MOVE !== '1') setTimeout(() => void autoMove(), 150_000).unref()
+}
+
+/**
+ * A voice env on the processor's PyTorch on a PC whose AMD card runs voices (every such PC set up before Stitch ran
+ * them there): moved over by itself while nothing uses the env — the engine isn't up, nothing installs, no music tool
+ * runs, no linked PC is being served. Otherwise it looks again later; the next engine install moves it too.
+ */
+async function autoMove(tries = 0): Promise<void> {
+  try {
+    if (!runtimeInstalled() || !isLocalUrl(engineUrl()) || !moveDue(await wantedTorch(), readMarker())) return
+    const busy = !!child || st.running || st.busy !== 'idle' || inflight > 0 || (downloadProc && downloadProc.exitCode === null) || !!lentProvider?.()?.length || [...envUsers].some((fn) => fn())
+    if (busy || !(await isOnline())) {
+      if (tries < 48) setTimeout(() => void autoMove(tries + 1), 15 * 60_000).unref()
+      return
+    }
+    await moveTorch()
+  } catch (err) {
+    console.warn('[voice] moving the engine to the GPU:', err instanceof Error ? err.message : err)
+  }
 }

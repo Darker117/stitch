@@ -8,7 +8,7 @@ import { db, loadCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 
 /** What a render's results carry (read back after it ran), not what it was asked to do. */
-const RESULT_KEYS = new Set(['lettering', 'inspection', 'storyPagePanels', 'comfyPromptId', 'burnedFrom', 'gpuVramGb', 'splitGpus'])
+const RESULT_KEYS = new Set(['lettering', 'inspection', 'storyPagePanels', 'comfyPromptId', 'burnedFrom', 'gpuVramGb', 'gpuShared', 'splitGpus'])
 
 const jobOf = (a: Asset): GenJob | undefined => Object.values(useGen.getState().jobs).find((j) => j.outputs?.includes(a.id))
 

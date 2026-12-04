@@ -2,6 +2,9 @@
 # at a time and reads, after each, what PyTorch counts free, what Windows says is in use of the card's own memory and
 # of memory borrowed from the PC, and how much memory the PC has left. Stops while the PC still has room.
 #
+# (Stitch's own check of this — the ceiling, and whether taking the card's memory up front works — is
+# resources/comfy-nodes/stitch_card/room_check.py; its core.py says why the ceiling exists.)
+#
 # First measured on a ROG Flow Z13 (Radeon 8060S, 96 GB set aside of 128, Windows left with 31.6 GB; PyTorch
 # 2.15.0+rocm10.2.0): the blocks a program asks for go to the card's own memory until it holds about 31.4 GiB, and every
 # block after that is borrowed from the PC — whatever the block size, per program (two programs each get theirs), with

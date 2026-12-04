@@ -21,11 +21,17 @@
 //   on AMD's PyTorch for ROCm with that chip's kernels (≈4 GB from AMD's index, uv's cache after the first time), lists
 //   the Radeon, offers llama.cpp's ROCm build — and, with no Radeon in this PC, runs ComfyUI on the processor. No GPU
 //   is used. On a real AMD PC the same thing on its own card is `--real-comfy --gpu 0 --only engine,image`.
+//   --real-comfy … --only engine,image,clip [--clip-recipe h3-fast] [--clip-seconds 5] [--clip-quality auto|draft|balanced|best]
+//   — a real clip from the picture the image step made, on this PC's card (only with the user's OK): how long it took,
+//   ComfyUI's own speed lines, how much of the card's own memory and of memory borrowed from the PC was in use at the
+//   most, and how little memory the PC had left. For comparing ways of running ComfyUI on a card:
+//   [--comfy-args "--disable-dynamic-vram"] (more options for the ComfyUI Stitch starts) and
+//   [--comfy-env "COMFYUI_ENABLE_MIOPEN=1;STITCH_COMFY_CARD=off"] (its environment; also Stitch's own dev switches).
 import { spawn, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { freemem, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -43,6 +49,11 @@ const amd = has('--amd')
 const real = has('--real-comfy') || amd
 const userModels = arg('--models') ? resolve(arg('--models')) : ''
 const realGpu = Number(arg('--gpu') ?? (amd ? 0 : 1))
+const comfyArgs = arg('--comfy-args') ?? ''
+const comfyEnv = Object.fromEntries((arg('--comfy-env') ?? '').split(';').map((kv) => kv.trim()).filter((kv) => kv.includes('=')).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]))
+const clipRecipe = arg('--clip-recipe') ?? 'h3-fast'
+const clipSeconds = Number(arg('--clip-seconds') ?? 5)
+const clipQuality = arg('--clip-quality') ?? 'auto'
 /** The ROG Flow Z13's graphics as Windows lists them, with 32 GB set aside. */
 const Z13 = { adapters: [{ name: 'AMD Radeon(TM) 8060S Graphics', vendorId: 0x1002, deviceId: 0x1586, luid: '000000000000aaaa', dedicated: 32 * 2 ** 30, shared: 16 * 2 ** 30, used: 2 ** 30, usedShared: 0, util: 3 }] }
 // A real text model for the steps that want one (info-real): an OpenAI-compatible server and the model's id there.
@@ -281,7 +292,7 @@ async function main() {
   // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
   // The ChatGPT plan connector talks to a stand-in Codex, never the user's own or their account.
   writeFileSync(join(work, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${join(root, 'scripts', 'mock-codex.mjs')}" %*\r\n`)
-  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_HARU_DIR: slash(haruDir || join(work, 'haru')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')), ...(amd ? { STITCH_GPUS_FAKE: JSON.stringify(Z13) } : {}) }
+  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_HARU_DIR: slash(haruDir || join(work, 'haru')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')), ...(amd ? { STITCH_GPUS_FAKE: JSON.stringify(Z13) } : {}), ...(comfyArgs ? { STITCH_COMFY_ARGS: comfyArgs } : {}), ...comfyEnv }
   delete env.ELECTRON_RUN_AS_NODE
   // --no-git: a PC without Git (ComfyUI Manager failed to load there, and Stitch's ComfyUI setup with it)
   if (has('--no-git')) {
@@ -1142,6 +1153,68 @@ async function main() {
       check('the clip is in the library', a?.kind === 'video' && a.duration > 2, JSON.stringify(a))
     } catch (err) {
       check('video flow', false, err.message)
+    }
+  }
+
+  // A real clip on this PC's card, measured (see the header): only when asked for by name.
+  if (real && only?.has('clip')) {
+    console.log(`\na clip on this PC’s card (${clipRecipe}, ${clipSeconds} s, quality ${clipQuality}${comfyArgs ? `, ComfyUI with ${comfyArgs}` : ''}${Object.keys(comfyEnv).length ? `, ${Object.entries(comfyEnv).map(([k, v]) => `${k}=${v}`).join(' ')}` : ''})`)
+    try {
+      const gib = (n) => (n / 2 ** 30).toFixed(1)
+      /** Windows' counters: bytes of the cards' own memory in use, and of memory borrowed from the PC. */
+      const cardNow = () => {
+        const out = spawnSync('typeperf', ['\\GPU Adapter Memory(*)\\Dedicated Usage', '\\GPU Adapter Memory(*)\\Shared Usage', '-sc', '1'], { encoding: 'utf8', windowsHide: true }).stdout ?? ''
+        const rows = out.split(/\r?\n/).filter((r) => r.startsWith('"'))
+        if (rows.length < 2) return { own: 0, borrowed: 0 }
+        const names = rows[0].split('","').slice(1)
+        const values = rows[1].split('","').slice(1).map((v) => Number(v.replace(/"/g, '')) || 0)
+        let own = 0
+        let borrowed = 0
+        names.forEach((n, i) => (/Dedicated Usage/.test(n) ? (own += values[i]) : /Shared Usage/.test(n) ? (borrowed += values[i]) : 0))
+        return { own, borrowed }
+      }
+      const ready = await until(`const g = window.__stores.useGen.getState(); await g.refreshRecipes?.(); const r = g.recipes.find((x) => x.id === ${JSON.stringify(clipRecipe)}); return r?.available ? r.name : false`, `${clipRecipe} on this PC’s ComfyUI (its files in --models)`, 180_000)
+      check('the clip’s model is here', !!ready, ready)
+      const comfy = await run(`const c = (await window.stitch.invoke('comfy:status')).find((x) => x.managed); return c ? { id: c.connectorId, url: c.url, total: c.vramTotal, shared: !!c.sharedMem } : null`)
+      log(`ComfyUI plans with ${gib(comfy?.total ?? 0)} GB of the card${comfy?.shared ? ' (it shares the PC’s memory)' : ''}`)
+      const before = cardNow()
+      const tJob = Date.now()
+      const jobId = await run(`const g = window.__stores.useGen.getState(); const jobs = await g.submit({ recipeId: ${JSON.stringify(clipRecipe)}, params: { prompt: 'the lighthouse lamp turns slowly; waves roll in; nobody speaks', ${picture ? `firstFrame: ${JSON.stringify(picture)}, ` : ''}duration: ${clipSeconds}, videoQuality: ${JSON.stringify(clipQuality)} }, origin: { type: 'generate', id: 'video' } }); return jobs[0]?.id`)
+      check('the clip was queued', !!jobId, jobId)
+      const peak = { own: before.own, borrowed: before.borrowed, ram: freemem() }
+      let last = ''
+      let movedAt = Date.now()
+      let saidAt = Date.now()
+      let done
+      for (;;) {
+        const j = await run(`const j = window.__stores.useGen.getState().jobs[${JSON.stringify(jobId ?? '')}]; return j ? { status: j.status, phase: j.phase ?? '', progress: Math.round((j.progress ?? 0) * 100), waiting: j.waiting ?? '', outputs: j.outputs, error: j.error } : null`).catch(() => null)
+        const c = cardNow()
+        peak.own = Math.max(peak.own, c.own)
+        peak.borrowed = Math.max(peak.borrowed, c.borrowed)
+        peak.ram = Math.min(peak.ram, freemem())
+        if (j && ['done', 'error', 'canceled'].includes(j.status)) {
+          done = j
+          break
+        }
+        const sig = JSON.stringify([j?.status, j?.phase, j?.progress, j?.waiting])
+        if (sig !== last) (last = sig), (movedAt = Date.now())
+        if (Date.now() - saidAt > 60_000) {
+          saidAt = Date.now()
+          log(`${Math.round((Date.now() - tJob) / 1000)} s: ${j?.status ?? '?'} ${j?.phase || j?.waiting || ''} ${j?.progress ?? 0}% · the card ${gib(c.own)} GB of its own + ${gib(c.borrowed)} borrowed · the PC has ${gib(freemem())} GB free`)
+        }
+        if (Date.now() - movedAt > 20 * 60_000) throw new Error(`no progress for 20 min — ${last}`)
+        if (Date.now() - tJob > 3 * 60 * 60_000) throw new Error('three hours: giving up')
+        await new Promise((r) => setTimeout(r, 4000))
+      }
+      const took = Math.round((Date.now() - tJob) / 1000)
+      check('the clip finished', done.status === 'done', JSON.stringify(done).slice(0, 400))
+      const said = await run(`return await window.stitch.invoke('comfy:logs', ${JSON.stringify(comfy?.id ?? '')})`).catch(() => [])
+      for (const l of said.filter((x) => /it\/s|s\/it|Prompt executed|Requested to load|loaded (completely|partially)|Device:|Total VRAM|Stitch card|dynamic|kitchen|quant|Traceback|Error|out of memory/i.test(x)).slice(-30)) console.log(`     ${l.replace(/\u001b\[[0-9;]*m/g, '').slice(0, 260)}`)
+      const held = await fetch(`${comfy?.url ?? ''}/stitch/card`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      log(held ? `ComfyUI ${held.active ? `held ${gib(held.bytes)} GB of the card for its models (${held.sizes.map(gib).join(' + ')})` : `held no blocks${held.note ? ` (${held.note})` : ''}`}; dynamic VRAM ${held.dynamic ? 'on' : 'off'}` : 'ComfyUI runs without Stitch’s card node')
+      log(`the clip took ${took} s · at the most ${gib(peak.own)} GB of the card’s own memory and ${gib(peak.borrowed)} GB borrowed from the PC were in use (${gib(before.own)} + ${gib(before.borrowed)} before it) · the PC had ${gib(peak.ram)} GB free at its lowest`)
+    } catch (err) {
+      check('a clip on this PC’s card', false, err.message)
     }
   }
 

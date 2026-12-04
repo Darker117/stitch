@@ -18,6 +18,7 @@ import { emit, handle } from '../../ipc'
 import { dataDir, db } from '../../store'
 import { kindForPath, saveBytes } from '../assets'
 import { allInstances } from './index'
+import { holdCard } from './card'
 import type { Instance } from './jobs'
 import { copyRef, dropCopy } from './outputs'
 import { setKnownClasses } from './saved-workflows'
@@ -425,6 +426,8 @@ export function registerCanvas(): void {
   handle('comfy:canvasRun', async (connectorId) => {
     const { frame, inst } = canvasFrame(connectorId)
     watch(inst)
+    // A Radeon that shares the PC's memory: its ComfyUI takes the card's own memory up front, like before any render.
+    await holdCard(inst.connector)
     const r = await inFrame<{ ready?: boolean; promptId?: string; number?: number; errors?: unknown }>(frame, RUN_JS, 60_000)
     if (r.ready === false) throw new Error('ComfyUI is still loading — try again in a moment.')
     if (!r.promptId) throw new Error(r.errors ? `ComfyUI refused it: ${JSON.stringify(r.errors).slice(0, 1500)}` : 'ComfyUI didn’t queue it.')

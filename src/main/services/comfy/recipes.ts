@@ -1425,12 +1425,12 @@ const VIDEO_QUALITY_PARAM: ParamSpec = {
 }
 
 /**
- * The preset a job asked for, resolved for the GPU it runs on (`gpuVramGb`, set at dispatch); undefined = Custom. A job
+ * The preset a job asked for, resolved for the GPU it runs on (`gpuVramGb` / `gpuShared`, set at dispatch); undefined = Custom. A job
  * that doesn't say is Auto, like the setting's default — unless it set the resolution, attention or steps itself.
  */
 const presetKey = (p: Params): VideoPreset | undefined => {
   const own = ['quality', 'sparse', 'sparseKeep', 'turbo', 'steps', 'refSize'].some((k) => p[k] !== undefined)
-  return resolveQuality(p.videoQuality ?? (own ? 'custom' : 'auto'), typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined)
+  return resolveQuality(p.videoQuality ?? (own ? 'custom' : 'auto'), typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined, p.gpuShared === true)
 }
 const presetOf = (p: Params): H3Preset | undefined => {
   const q = presetKey(p)

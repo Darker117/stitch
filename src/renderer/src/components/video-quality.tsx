@@ -18,12 +18,22 @@ export function useRenderVram(): number | undefined {
   }, [comfy])
 }
 
+/** That GPU is part of the processor and shares the PC's memory (Auto stops at Balanced there). */
+export function useRenderShared(): boolean {
+  const comfy = useGen((s) => s.comfy)
+  return useMemo(() => {
+    const up = comfy.filter((c) => c.online && c.vramTotal)
+    return up.length > 0 && !!up.reduce((a, b) => ((b.vramTotal ?? 0) > (a.vramTotal ?? 0) ? b : a)).sharedMem
+  }, [comfy])
+}
+
 const PRESET_LABEL = { draft: 'Draft', balanced: 'Balanced', best: 'Best' } as const
 
 export function VideoQualityField({ value, onChange, help }: { value: VideoQuality | undefined; onChange: (q: VideoQuality) => void; help?: string }): React.JSX.Element {
   const vram = useRenderVram()
+  const shared = useRenderShared()
   const q = value ?? 'auto'
-  const auto = presetForVram(vram)
+  const auto = presetForVram(vram, shared)
   const hint = VIDEO_QUALITIES.find((x) => x.value === q)?.hint ?? ''
   return (
     <Field

@@ -31,7 +31,7 @@ export interface ProductionEta {
 /** Pictures a reference sheet still needs: a character's portrait and panels, a place's or a thing's views. */
 const SHEET_PICTURES = { character: 8, location: 6, prop: 4, style: 2 } as const
 
-export function productionEta(p: Production, opts: { vramGb?: number } = {}): ProductionEta {
+export function productionEta(p: Production, opts: { vramGb?: number; shared?: boolean } = {}): ProductionEta {
   const gen = useGen.getState()
   const jobs = Object.values(gen.jobs)
   const recipes = gen.recipes
@@ -42,7 +42,7 @@ export function productionEta(p: Production, opts: { vramGb?: number } = {}): Pr
   let measured = false
   const add = (recipe: RecipeInfo | undefined, params: Record<string, unknown>): void => {
     if (!recipe) return
-    const s = jobSeconds(recipe, params, jobs, opts.vramGb)
+    const s = jobSeconds(recipe, params, jobs, opts.vramGb, opts.shared)
     if (jobs.some((j) => j.recipeId === recipe.id && j.status === 'done' && j.finishedAt)) measured = true
     // A job already running: only what's left of it.
     work.push(s)

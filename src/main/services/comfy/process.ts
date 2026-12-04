@@ -164,7 +164,16 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   else if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', [c.managed.cudaDevice, ...(c.managed.alsoGpus ?? [])].join(','))
   // A card that shares the PC's memory: PyTorch counts what it could borrow as the card's too — ComfyUI leaves that
   // unused beyond what Settings → GPUs lets models borrow (`managed.reserveGb`, Stitch's own PyTorch only).
+  // STITCH_COMFY_ARGS (dev: measuring on a real card): more options for the ComfyUIs Stitch runs — they win over Stitch's own.
+  const more = (process.env.STITCH_COMFY_ARGS ?? '').split(/\s+/).filter(Boolean)
+  args.push(...more)
   if (!onCpu && c.managed?.reserveGb && bundledComfy()?.dir === dir && !args.includes('--reserve-vram')) args.push('--reserve-vram', String(c.managed.reserveGb))
+  // Such a card with a lot set aside: its ComfyUI takes the card's own memory in blocks before a render
+  // (`resources/comfy-nodes/stitch_card`, asked by `comfy/card.ts`) and PyTorch serves everything from them — which
+  // only ComfyUI's plain model loading uses; its dynamic VRAM asks the driver itself, and with the whole card to plan
+  // with nothing needs streaming anyway.
+  const holdsCard = !onCpu && !!c.managed?.card && bundledComfy()?.dir === dir
+  if (holdsCard && !more.some((a) => /^--(disable-dynamic-vram|highvram|gpu-only|novram|lowvram)$/.test(a))) args.push('--disable-dynamic-vram')
   // Renders land in the temp folder until Stitch has them (`comfy/outputs.ts`), and ComfyUI empties its temp folder
   // whenever it starts or stops: each instance gets its own, so one starting never deletes another's render.
   if (!args.includes('--temp-directory')) args.push('--temp-directory', join(app.getPath('userData'), 'comfy-temp', c.id.replace(/[^\w.-]+/g, '_')))
@@ -187,7 +196,7 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   const child = spawn(pythonFor(dir), args, {
     cwd: dir,
     // STITCH_SPLIT_DATA: what the split across GPUs measured on this PC, in Stitch's folder (not the ComfyUI install's)
-    env: { ...process.env, PYTHONUNBUFFERED: '1', CUDA_DEVICE_ORDER: 'PCI_BUS_ID', STITCH_SPLIT_DATA: join(app.getPath('userData'), 'data', 'comfy-split.json'), __COMFY_CLI_SESSION__: session, GIT_PYTHON_REFRESH: 'quiet' },
+    env: { ...process.env, PYTHONUNBUFFERED: '1', CUDA_DEVICE_ORDER: 'PCI_BUS_ID', STITCH_SPLIT_DATA: join(app.getPath('userData'), 'data', 'comfy-split.json'), __COMFY_CLI_SESSION__: session, GIT_PYTHON_REFRESH: 'quiet', ...(holdsCard ? { STITCH_CARD: '1' } : {}) },
     windowsHide: true
   })
   const proc: Proc = { child, state: 'starting', logs: [], onState }

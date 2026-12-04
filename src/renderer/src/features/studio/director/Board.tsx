@@ -12,7 +12,7 @@ import type { Production, RefSheet, Shot } from '@shared/production'
 import { PRODUCTION_KINDS } from '@shared/production'
 import type { ID } from '@shared/types'
 import { presetForVram, VIDEO_QUALITIES, type VideoQuality } from '@shared/video-quality'
-import { useRenderVram } from '@/components/video-quality'
+import { useRenderShared, useRenderVram } from '@/components/video-quality'
 import { etaWords, finishWords } from '@/lib/render-eta'
 import { errorText } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -100,8 +100,9 @@ function ClipSettings({ p }: { p: Production }): React.JSX.Element | null {
 /** The production's clip quality: Auto (what it comes to on this PC) or a preset. */
 function QualityChip({ p }: { p: Production }): React.JSX.Element {
   const vram = useRenderVram()
+  const shared = useRenderShared()
   const q = p.quality ?? 'auto'
-  const label = q === 'auto' ? `Auto · ${PRESET[presetForVram(vram)]}` : PRESET[q]
+  const label = q === 'auto' ? `Auto · ${PRESET[presetForVram(vram, shared)]}` : PRESET[q]
   return (
     <Menu
       trigger={
@@ -116,7 +117,7 @@ function QualityChip({ p }: { p: Production }): React.JSX.Element {
         <MenuItem key={x.value} icon={q === x.value ? <Check /> : <span className="size-3.5" />} onSelect={() => void updateProduction(p.id, (cur) => ({ ...cur, quality: x.value as VideoQuality }))}>
           <span className="flex flex-col">
             <span>{x.label}</span>
-            <span className="text-[11px] text-fg-3">{x.value === 'auto' ? `${PRESET[presetForVram(vram)]} on ${vram ? `your ${Math.round(vram)} GB GPU` : 'this PC'}` : x.hint}</span>
+            <span className="text-[11px] text-fg-3">{x.value === 'auto' ? `${PRESET[presetForVram(vram, shared)]} on ${vram ? `your ${Math.round(vram)} GB GPU` : 'this PC'}` : x.hint}</span>
           </span>
         </MenuItem>
       ))}
@@ -205,8 +206,9 @@ function RenderTime({ p, rendering }: { p: Production; rendering: boolean }): Re
   const jobs = useGen((s) => s.jobs)
   const comfy = useGen((s) => s.comfy)
   const vram = useRenderVram()
+  const shared = useRenderShared()
   // The job list and ComfyUIs feed the estimate (measured times, GPUs up).
-  const eta = useMemo(() => productionEta(p, { vramGb: vram }), [p, jobs, comfy, vram]) // eslint-disable-line react-hooks/exhaustive-deps
+  const eta = useMemo(() => productionEta(p, { vramGb: vram, shared }), [p, jobs, comfy, vram, shared]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!eta.clips && !eta.keyframes && !eta.sheets) return null
   const parts = [eta.sheets ? `${eta.sheets} sheet${eta.sheets === 1 ? '' : 's'}` : '', eta.keyframes ? `${eta.keyframes} keyframe${eta.keyframes === 1 ? '' : 's'}` : '', eta.clips ? `${eta.clips} clip${eta.clips === 1 ? '' : 's'}` : ''].filter(Boolean)
   const gpus = `${eta.lanes} GPU${eta.lanes === 1 ? '' : 's'}`

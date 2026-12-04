@@ -25,6 +25,7 @@ import {
   initEngine,
   installEngine,
   installingEngine,
+  moveTorch,
   torchVariant as installedTorch,
   pocketCloningDownloaded,
   POCKET_LANGUAGES as POCKET_LANGS,
@@ -340,6 +341,7 @@ export function registerVoice(): void {
   handle('voice:engineInstall', () => install('qwen3'))
   handle('voice:engineStart', () => startVoice())
   handle('voice:engineStop', () => stopVoice())
+  handle('voice:moveToGpu', () => moveTorch(true))
   handle('voice:engineDownload', (id) => downloadVoiceModel(id))
 
   handle('voice:engines', () => listEngines())

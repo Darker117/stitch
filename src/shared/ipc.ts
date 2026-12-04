@@ -198,6 +198,8 @@ export interface ComfyStatus {
   gpu?: string
   vramTotal?: number
   vramFree?: number
+  /** Its card is part of the processor and shares the PC's memory (Auto clip quality stops at Balanced there). */
+  sharedMem?: boolean
   queueRemaining: number
   version?: string
   /** Why it crashed or couldn't start (a Python error line, "No ComfyUI install found"…). */
@@ -216,7 +218,20 @@ export interface DetectResult {
   ffmpeg?: string
   /** The cards models can run on: NVIDIA's, else the AMD ones ROCm runs (`@shared/gpus`). */
   /** `memoryMB` = what models may use; a card that shares the PC's memory also says its own (`ownMB`) and the most it can borrow (`sharedMB`). */
-  gpus: { index: number; name: string; memoryMB: number; vendor?: GpuVendor; gfx?: string; integrated?: boolean; ownMB?: number; sharedMB?: number }[]
+  gpus: {
+    index: number
+    name: string
+    memoryMB: number
+    vendor?: GpuVendor
+    gfx?: string
+    integrated?: boolean
+    ownMB?: number
+    sharedMB?: number
+    /** A card on AMD's PyTorch: what Stitch's ComfyUI can really hold there when that's less (`GpuLive.memComfy`), why, and whether taking the card's memory up front works. */
+    comfyMB?: number
+    comfyNote?: string
+    comfyHold?: boolean
+  }[]
 }
 
 // ─── Voice ───────────────────────────────────────────────────────────────────
@@ -335,6 +350,15 @@ export interface VoiceEngineStatus {
   remote?: import('./voice-node').VoiceRemoteState
   /** This PC (a node) runs voice for linked mains. */
   lent?: import('./voice-node').VoiceLentState[]
+  /** The PyTorch the engine's Python runs on (CUDA's, AMD's for ROCm, the processor's); unset = not set up yet. */
+  torch?: import('./voice-torch').VoiceTorch
+  /**
+   * That PyTorch isn't the build this PC's cards take (the processor's, on a PC with an AMD card): Stitch moves it over
+   * by itself while the engine is idle (`voice:moveToGpu` = now). `failed` = why the last try didn't work.
+   */
+  gpuMove?: { to: import('./voice-torch').VoiceTorch; failed?: string }
+  /** AMD's PyTorch couldn't run voice models on the card when it was checked (an old driver): they run on the processor. */
+  gpuNote?: string
 }
 
 // ─── Editor ──────────────────────────────────────────────────────────────────
@@ -547,6 +571,17 @@ export interface GpuLive {
   memShared?: number
   /** `memTotal` is a limit Stitch keeps its engines to — their drivers count borrowed memory by themselves (`@shared/gpus borrowFor`). */
   memLimit?: boolean
+  /** Such a card: bytes of its own memory in use now, by every program. */
+  memOwnUsed?: number
+  /**
+   * Such a card on AMD's PyTorch: bytes Stitch's ComfyUI can really hold on it — AMD's runtime gives one program only
+   * part of the card's own memory unless it's taken up front (`@shared/gpus cardBudget`). Unset = `memTotal`.
+   */
+  memComfy?: number
+  /** What the check of that found, in words for Settings → GPUs. */
+  comfyNote?: string
+  /** Taking the card's memory up front works here (`GpuSettings.keepOnCard` switches it). */
+  comfyHold?: boolean
   /** Bytes models may use: a card's memory; a card that shares the PC's = its own plus what Settings → GPUs lets it borrow. */
   memTotal: number
   memUsed: number
@@ -1008,6 +1043,8 @@ export interface IpcInvoke {
   'voice:engineInstall': [[], void]
   'voice:engineStart': [[], void]
   'voice:engineStop': [[], void]
+  /** Move the voice engine's Python to the PyTorch this PC's cards take (AMD's ROCm build), now — also after a failed try. */
+  'voice:moveToGpu': [[], void]
   /** Download a local model's weights (e.g. 'base-1.7b', 'kokoro-82m', 'pocket-english') without loading it. */
   'voice:engineDownload': [[modelId: string], void]
   /** All voice engines (local + cloud) — see `VoiceEngineInfo`. Stable: also used by the Model Manager. */
@@ -1131,6 +1168,11 @@ export interface IpcInvoke {
   'comfyEngine:updateTorch': [[], void]
   /** Back to the PyTorch before the last update. */
   'comfyEngine:rollbackTorch': [[], void]
+  /**
+   * A Radeon that shares the PC's memory: measure again how much of its own memory ComfyUI can hold
+   * (`GpuLive.memComfy` / `comfyNote`). ComfyUI stops for about a minute; renders in progress finish first.
+   */
+  'comfyEngine:checkCard': [[], void]
   /** Remove its code and Python (`data` = its custom nodes and workflows too, to the Recycle Bin). */
   'comfyEngine:remove': [[opts?: { data?: boolean } | null], void]
   /** Drives it can go on (the setup intro, Settings). */

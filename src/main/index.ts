@@ -41,6 +41,7 @@ import { registerPool, shutdownPool } from './services/pool'
 import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
 import { isStudioAppOrigin, registerStudioApps, shutdownStudioApps } from './services/studio-apps'
 import { setBeforeRender } from './services/comfy/jobs'
+import { holdCard } from './services/comfy/card'
 import { makeRoomForRender, makeRoomForText, registerGpuMemory } from './services/gpu-memory'
 import { registerServe, shutdownServe } from './services/serve'
 import { registerFlows } from './services/flows'
@@ -439,6 +440,8 @@ void app.whenReady().then(() => {
       const freed = await makeRoomForRender([dev], inst.connector.id, note)
       if (freed.length) console.log(`[comfy] let go of ${freed.join(', ')} for a clip on ${inst.connector.name}`)
     }
+    // A Radeon that shares the PC's memory: its ComfyUI takes the card's own memory up front, so the models stay there.
+    await holdCard(inst.connector, note)
   })
   step('registerComfy', () => registerComfy())
   step('registerVoice', () => registerVoice())

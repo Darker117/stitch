@@ -15,16 +15,16 @@ import { join } from 'node:path'
 import type { Character, CharacterVoice, VoiceChatPick, VoiceConnector } from '@shared/types'
 import type { VoiceChatElevenModels, VoiceChatEngineOffer, VoiceChatSession, VoiceChatStatus, VoiceChatVoiceOption } from '@shared/voice-chat'
 import { tagModel } from '@shared/audio-tags'
+import { VOICE_RUNTIME_BYTES } from '@shared/voice-torch'
 import { emit, handle } from '../../ipc'
 import { getSecret, getSettings, updateSettings } from '../../settings'
 import { db } from '../../store'
 import { elevenBase, elevenModels, elevenVoices } from './elevenlabs'
-import { downloadModel, engineDir, engineInstalled, engineStatus, engineUrl, ensureEngine, envProcessEnv, envPython, installEnvExtra, isLocalUrl, LOCAL_ENGINES, localEngineRunning, modelDownloaded, onEngineChange, runtimeInstalled, serverScript, setEnvExtras } from './engine'
+import { downloadModel, engineDir, engineInstalled, engineStatus, engineUrl, ensureEngine, envProcessEnv, envPython, expectedTorch, installEnvExtra, isLocalUrl, LOCAL_ENGINES, localEngineRunning, modelDownloaded, onEngineChange, runtimeInstalled, serverScript, setEnvExtras } from './engine'
 import { KOKORO_VOICES, kokoroRequest } from './kokoro'
 import { LOCAL_SPEAKERS, qwenRequest, sizeFor } from './local'
 import { POCKET_VOICES, pocketRequest } from './pocket'
 import { setHaruRealtime } from './haru'
-import { detectGpus } from '../system'
 
 const MB = 1024 * 1024
 const DOWNLOAD_BYTES = 680 * MB
@@ -95,15 +95,13 @@ function anyEngine(): boolean {
  */
 const fastVoice = (): boolean => engineInstalled('kokoro') || engineInstalled('pocket')
 
-/** About what the voice engine's Python + PyTorch download when nothing of it is here yet. */
-const RUNTIME_BYTES = { gpu: 3000 * MB, cpu: 300 * MB }
-/** This PC has an NVIDIA GPU (the runtime is the CUDA build then) — looked up once, for the setup card's size. */
-let nvidia = true
+/** About what the voice engine's Python + PyTorch download when nothing of it is here yet (by the build this PC's cards take). */
+const runtimeBytes = (): number => VOICE_RUNTIME_BYTES[expectedTorch()]
 
 /** What setting voice chat up adds when no voice here answers in real time: Kokoro (and the runtime under it). */
 function adds(): VoiceChatStatus['adds'] {
   if (fastVoice()) return undefined
-  return { voice: 'kokoro', bytes: LOCAL_ENGINES.kokoro.downloadBytes, runtime: runtimeInstalled() ? undefined : RUNTIME_BYTES[nvidia ? 'gpu' : 'cpu'] }
+  return { voice: 'kokoro', bytes: LOCAL_ENGINES.kokoro.downloadBytes, runtime: runtimeInstalled() ? undefined : runtimeBytes() }
 }
 
 export function voiceChatStatus(): VoiceChatStatus {
@@ -410,7 +408,7 @@ function engineOffers(): VoiceChatEngineOffer[] {
     name: ENGINE_LABEL[id],
     hint: ENGINE_HINT[id],
     installed: engineInstalled(id),
-    downloadBytes: LOCAL_ENGINES[id].downloadBytes + (runtimeInstalled() ? 0 : RUNTIME_BYTES[nvidia ? 'gpu' : 'cpu'])
+    downloadBytes: LOCAL_ENGINES[id].downloadBytes + (runtimeInstalled() ? 0 : runtimeBytes())
   }))
 }
 
@@ -560,10 +558,6 @@ export function registerVoiceChat(hooks: { installEngine: (id: 'kokoro' | 'pocke
   onEngineChange(() => {
     if (upstream && !localEngineRunning()) upstream = undefined
   })
-  void detectGpus().then(
-    (list) => (nvidia = list.some((g) => (g.vendor ?? 'nvidia') === 'nvidia')),
-    () => {}
-  )
   // A Haru call's server: the listening half only (Haru speaks itself). Its voice clip is read by the voice voice chat
   // would speak with (else by one of this PC's local voices).
   setHaruRealtime({ missing: haruMissing, start: () => startServer(undefined), voices: { pick: clipVoice, local: localVoices } })

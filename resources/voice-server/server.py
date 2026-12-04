@@ -273,10 +273,22 @@ class Engine:
             self.vram_total = int(props.total_memory)
             self.dtype = getattr(torch, self.args.dtype)
             visible = os.environ.get("CUDA_VISIBLE_DEVICES", "all")
-            log(f"Using {props.name} ({props.total_memory / 1024**3:.1f} GB) · CUDA_VISIBLE_DEVICES={visible} · torch {torch.__version__}")
+            hip = getattr(torch.version, "hip", None)
+            if hip:
+                # An AMD card (PyTorch on ROCm answers through torch.cuda). Its convolution library (MIOpen) searches
+                # for a kernel on every new shape — seconds each on speech of ever-changing length — and is the part
+                # of ROCm with the most gaps: PyTorch's own convolutions and LSTMs run instead.
+                torch.backends.cudnn.enabled = False
+                arch = str(getattr(props, "gcnArchName", "") or "")
+                # Cards before RDNA 3 (gfx103x and older) have no fast bfloat16: half precision there.
+                if self.args.dtype == "bfloat16" and arch[:6] in ("gfx103", "gfx101", "gfx102", "gfx900", "gfx906", "gfx803"):
+                    self.dtype = torch.float16
+                log(f"Using {props.name} ({props.total_memory / 1024**3:.1f} GB) · ROCm {hip} · {arch or 'AMD'} · torch {torch.__version__}")
+            else:
+                log(f"Using {props.name} ({props.total_memory / 1024**3:.1f} GB) · CUDA_VISIBLE_DEVICES={visible} · torch {torch.__version__}")
         else:
             self.dtype = torch.float32
-            log(f"No CUDA device available — running on CPU (slow). torch {torch.__version__}")
+            log(f"No GPU PyTorch can use — running on CPU (slow). torch {torch.__version__}")
         if not self.args.no_flash_attn and self.device.startswith("cuda"):
             try:
                 import flash_attn  # noqa: F401

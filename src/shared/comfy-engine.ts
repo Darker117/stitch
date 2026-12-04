@@ -58,6 +58,8 @@ export interface ComfyEngineInstalled {
   devices?: string[]
   /** Bytes PyTorch counted on each of them (a card that shares the PC's memory: its own plus what it could borrow). */
   deviceMem?: number[]
+  /** AMD cards that share the PC's memory: how much of their own memory one PyTorch program gets (the own-memory check). */
+  ownRoom?: import('./gpus').TorchRoomCheck[]
   installedAt: number
   /** The version before the last update (Use previous version). */
   previous?: { version: string; dir: string }

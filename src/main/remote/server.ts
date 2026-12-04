@@ -63,6 +63,7 @@ const BLOCKED = new Set<string>([
   'comfyEngine:rollback',
   'comfyEngine:updateTorch',
   'comfyEngine:rollbackTorch',
+  'comfyEngine:checkCard',
   'comfyEngine:remove',
   'comfyEngine:places',
   'comfyEngine:openFolder',

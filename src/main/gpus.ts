@@ -186,7 +186,18 @@ export function gpuStats(): Promise<GpuLive[]> {
   running ??= (async () => {
     let gpus = await nvidiaGpusNow()
     const borrow = borrowSetting()
-    if (!gpus.length && process.platform === 'win32') gpus = amdCompute(await gpuAdapters(), hipOrder(), borrow)
+    if (!gpus.length && process.platform === 'win32') {
+      gpus = amdCompute(await gpuAdapters(), hipOrder(), borrow)
+      if (notes) {
+        gpus = gpus.map((g) => {
+          try {
+            return { ...g, ...notes!(g) }
+          } catch {
+            return g
+          }
+        })
+      }
+    }
     cache = { at: Date.now(), gpus, borrow }
     running = null
     return gpus
@@ -194,9 +205,21 @@ export function gpuStats(): Promise<GpuLive[]> {
   return running
 }
 
+let notes: ((g: GpuLive) => Partial<GpuLive>) | undefined
+/** What Stitch's ComfyUI can hold on a card that shares the PC's memory (`comfy/engine.ts cardNote`), added to each card. */
+export function setGpuNotes(fn: (g: GpuLive) => Partial<GpuLive>): void {
+  notes = fn
+  cache = null
+}
+
+/** Something the list is made from changed: the next look is a fresh one. */
+export function gpusChanged(): void {
+  cache = null
+}
+
 /** The same cards, as the setup pages list them. */
 export async function detectGpus(): Promise<DetectResult['gpus']> {
-  return (await gpuStats()).map((g) => ({ index: g.index, name: g.name, memoryMB: Math.round(g.memTotal / MB), vendor: g.vendor ?? 'nvidia', ...(g.gfx ? { gfx: g.gfx } : {}), ...(g.integrated ? { integrated: true, ownMB: Math.round((g.memOwn ?? g.memTotal) / MB), sharedMB: Math.round((g.memShared ?? 0) / MB) } : {}) }))
+  return (await gpuStats()).map((g) => ({ index: g.index, name: g.name, memoryMB: Math.round(g.memTotal / MB), vendor: g.vendor ?? 'nvidia', ...(g.gfx ? { gfx: g.gfx } : {}), ...(g.integrated ? { integrated: true, ownMB: Math.round((g.memOwn ?? g.memTotal) / MB), sharedMB: Math.round((g.memShared ?? 0) / MB) } : {}), ...(g.memComfy ? { comfyMB: Math.round(g.memComfy / MB) } : {}), ...(g.comfyNote ? { comfyNote: g.comfyNote } : {}), ...(g.comfyHold ? { comfyHold: true } : {}) }))
 }
 
 /** What this PC's models run on. */

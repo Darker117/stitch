@@ -143,6 +143,8 @@ export interface ComputeGpu {
   memShared?: number
   /** `memTotal` is a limit Stitch keeps its engines to (their drivers count borrowed memory by themselves). */
   memLimit?: boolean
+  /** Bytes of its own memory in use now, by every program. */
+  memOwnUsed?: number
 }
 
 const GiB = 2 ** 30
@@ -199,10 +201,116 @@ export function amdCompute(adapters: GpuAdapter[], hipOrder?: string[], borrowGb
       memUsed: Math.min(memTotal, (a.used ?? 0) + (borrow ? (a.usedShared ?? 0) : 0)),
       ...(a.util !== undefined ? { util: a.util } : {}),
       gfx: t.gfx.join('+'),
-      ...(t.integrated ? { integrated: true, memOwn: a.dedicated, memShared: a.shared, ...(borrow !== undefined ? { memLimit: true } : {}) } : {})
+      ...(t.integrated ? { integrated: true, memOwn: a.dedicated, memShared: a.shared, memOwnUsed: Math.min(a.dedicated, a.used ?? 0), ...(borrow !== undefined ? { memLimit: true } : {}) } : {})
     })
   })
   return out
+}
+
+/**
+ * What a program on AMD's PyTorch (ROCm) gets of a card that shares the PC's memory. Measured on a Radeon 8060S with
+ * 96 GB set aside: a program's blocks land in the card's own memory until it holds about 31 GiB — whatever is still
+ * free there — and every block after that is borrowed from the PC, until nothing more can be borrowed and the next
+ * one fails. Stitch measures it per PC (`comfy/engine.ts` own-memory check) and keeps ComfyUI to what it finds.
+ */
+export interface TorchRoom {
+  /** Bytes of the card's own memory one program gets before its blocks are borrowed (undefined = all of it). */
+  ceiling?: number
+  /** How much PyTorch's "free" figure falls per byte borrowed (2 on that Radeon; 1 = what it should be). */
+  factor?: number
+}
+
+/** A measured ceiling this close under the card's own memory isn't one. */
+const NO_CEILING = 2 * GiB
+/** Kept under a measured ceiling: the block that crosses it still lands in the card's own memory whole. */
+const CEILING_MARGIN = GiB
+
+/** Bytes of the card's own memory a PyTorch program can use: all of it, or what it gets before it starts borrowing. */
+export function torchOwn(own: number, room?: TorchRoom): number {
+  const c = room?.ceiling
+  return c !== undefined && c > 0 && c < own - NO_CEILING ? Math.max(GiB, c - CEILING_MARGIN) : own
+}
+
+/** Bytes ComfyUI may hold on such a card: what lands in its own memory, plus what Settings → GPUs lets it borrow. */
+export function torchBudget(own: number, borrow: number, room?: TorchRoom): number {
+  return torchOwn(own, room) + Math.max(0, borrow)
+}
+
+/**
+ * GB of what PyTorch counts on the card (`counted` — its own memory plus most of what it could borrow) that ComfyUI must
+ * leave free to keep to that budget (`--reserve-vram`): PyTorch's count, minus the own memory a program really gets,
+ * minus what it may borrow — times `factor`, since PyTorch's free figure falls that much per byte borrowed. ComfyUI's
+ * own 0.6 GB for Windows is in the figure (the option replaces it). Undefined = nothing to hold back.
+ */
+export function torchReserveGb(counted: number, own: number, borrow: number, room?: TorchRoom): number | undefined {
+  const keep = counted - torchOwn(own, room) - Math.max(1, room?.factor ?? 1) * Math.max(0, borrow)
+  if (!(counted > 0) || keep < GiB / 2) return undefined
+  return Math.round((keep / GiB + 0.6) * 10) / 10
+}
+
+/** What the own-memory check found (`TorchRoomCheck.ceiling` null = a program got all it asked for, up to `held`). */
+export interface TorchRoomCheck {
+  index: number
+  /** The card's own and borrowable memory when it was measured, and the PyTorch it was measured with: another split or build is measured again. */
+  own: number
+  shared: number
+  torch: string
+  ceiling: number | null
+  factor?: number
+  /** Bytes the check held when it stopped. */
+  held: number
+  at: number
+  note?: string
+  /**
+   * Bytes of two blocks a program asked for while it held nothing — the first just under the ceiling, then the second —
+   * that both came from the card's own memory, and that PyTorch then cut everything it was asked for from. ComfyUI
+   * takes them before a render (`resources/comfy-nodes/stitch_card`), so its models stay in the card's own memory.
+   */
+  blocks?: number[]
+  /** Why there are none (the last try's words). */
+  blocksNote?: string
+}
+
+/** Left of the card's own memory for Windows and the screen when ComfyUI takes its blocks. */
+export const CARD_MARGIN = 2 * GiB
+/** Blocks are only worth holding when they give models this much more than the ceiling does. */
+const HOLD_GAIN = 4 * GiB
+
+/** Does the check have blocks that give ComfyUI more of the card than it would get without? */
+export function holdsCard(c: TorchRoomCheck | undefined): boolean {
+  if (!c?.blocks?.length || c.ceiling === null) return false
+  return c.blocks.reduce((a, b) => a + b, 0) >= c.ceiling + HOLD_GAIN
+}
+
+/**
+ * The blocks to ask for now, `ownFree` bytes of the card's own memory being free: the measured ones, smaller when
+ * something else (a text model) is on the card. Undefined = not worth it now — ComfyUI then keeps to the ceiling.
+ */
+export function cardBlocks(c: TorchRoomCheck | undefined, ownFree: number): number[] | undefined {
+  if (!c || !holdsCard(c)) return undefined
+  const room = ownFree - CARD_MARGIN
+  const first = Math.min(c.blocks![0], room)
+  const second = c.blocks![1] ? Math.min(c.blocks![1], room - first) : 0
+  const sizes = second >= GiB ? [first, second] : [first]
+  return sizes.reduce((a, b) => a + b, 0) >= (c.ceiling ?? 0) + HOLD_GAIN / 2 ? sizes.map((n) => Math.floor(n)) : undefined
+}
+
+/**
+ * Bytes ComfyUI may count on such a card: the blocks it holds for a render when the check found some, else what a
+ * program gets before the driver starts borrowing — plus, either way, what Settings → GPUs lets models borrow.
+ */
+export function cardBudget(own: number, borrow: number, c?: TorchRoomCheck): number {
+  if (c && holdsCard(c)) return Math.min(own - CARD_MARGIN, c.blocks!.reduce((a, b) => a + b, 0)) + Math.max(0, borrow)
+  return torchBudget(own, borrow, roomOf(c))
+}
+
+/** Is a kept check still about this card as it is now? */
+export function roomCheckFits(c: TorchRoomCheck | undefined, own: number, shared: number, torch: string | undefined): boolean {
+  return !!c && c.torch === torch && Math.abs(c.own - own) < GiB / 2 && Math.abs(c.shared - shared) < GiB
+}
+
+export function roomOf(c: TorchRoomCheck | undefined): TorchRoom | undefined {
+  return c && c.ceiling !== null ? { ceiling: c.ceiling, ...(c.factor ? { factor: c.factor } : {}) } : undefined
 }
 
 /** An APU with little memory set aside for its graphics: models won't fit until that's raised. */

@@ -42,6 +42,8 @@ export interface Instance {
   gpu?: string
   vramTotal?: number
   vramFree?: number
+  /** Its card is part of the processor and shares the PC's memory (a lot of memory, a slower chip). */
+  sharedMem?: boolean
   queueRemaining: number
   version?: string
   /** Its command line (`/system_stats`): where it keeps outputs (`comfy/outputs.ts`). */
@@ -752,7 +754,7 @@ export const SPLIT_NODE = 'StitchSplitGPUs'
 /** Will this run use dense attention? The split node works on dense attention only (FastH3's and FastH3 Omni's sparse attention picks blocks over the whole sequence; H3 Reference has none). */
 function denseRun(job: GenJob, inst: Instance): boolean {
   if (job.recipeId === H3_REF2VA_RECIPE) return true
-  const q = resolveQuality(job.params.videoQuality, inst.vramTotal ? inst.vramTotal / 1024 ** 3 : undefined)
+  const q = resolveQuality(job.params.videoQuality, inst.vramTotal ? inst.vramTotal / 1024 ** 3 : undefined, inst.sharedMem)
   return q ? !H3_PRESETS[q].sparse : job.params.sparse === false
 }
 
@@ -964,6 +966,7 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   delete params.komaLayout
   // The GPU it renders on: quality presets ("Auto") and the lip-sync pass's chunks are sized for it.
   if (inst.vramTotal && params.gpuVramGb === undefined) params.gpuVramGb = Math.round((inst.vramTotal / 1024 ** 3) * 10) / 10
+  if (inst.sharedMem && params.gpuShared === undefined) params.gpuShared = true
   // Other GPUs lent to it (splitPartners): the recipe adds Stitch's split node.
   params.splitGpus = lending.has(job.id)
   // Image, music and 3D recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").

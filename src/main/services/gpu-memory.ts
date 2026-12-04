@@ -14,6 +14,7 @@ import { db } from '../store'
 import { linkedNodes } from '../cluster'
 import { gpuStats } from '../cluster/hardware'
 import { allInstances } from './comfy'
+import { releaseCard } from './comfy/card'
 import { llamaState, stopLlama } from './llama'
 import { lmStudioLoaded, lmStudioUnloadAll } from './llm/lmstudio'
 import { ollamaLoaded, ollamaUnloadAll } from './llm/ollama'
@@ -323,6 +324,8 @@ export async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: stri
         signal: AbortSignal.timeout(10_000)
       })
       if (!res.ok) throw new Error(`ComfyUI answered ${res.status}`)
+      // A Radeon that shares the PC's memory: the blocks of the card it held for its models go back too.
+      if (inst.queueRemaining === 0) await releaseCard(inst.connector)
       return { ok: true, note: inst.queueRemaining > 0 ? 'Frees up after the generation it’s running.' : undefined }
     }
     case 'lmstudio': {

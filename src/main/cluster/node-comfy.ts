@@ -13,6 +13,8 @@ import type { NodeService } from '@shared/ipc'
 import type { ComfyConnector } from '@shared/types'
 import { db } from '../store'
 import { launchComfy, processLogs, processState, stopComfy } from '../services/comfy/process'
+import { engineCard } from '../services/comfy/engine'
+import { gpuStats } from '../gpus'
 
 const COMFY_PORT_BASE = 8290
 
@@ -132,6 +134,8 @@ async function startNow(gpu: number): Promise<void> {
   try {
     // A stopping one keeps its port: launchComfy starts again once it has exited.
     const port = st === 'stopping' && ours ? ours.managed!.port : await comfyPort(gpu)
+    const card = (await gpuStats().catch(() => [])).find((g) => g.index === gpu)
+    const reserveGb = card ? engineCard(card)?.reserveGb : undefined
     const c: ComfyConnector = {
       id: `node-comfy-gpu${gpu}`,
       name: `ComfyUI for linked PC · GPU ${gpu}`,
@@ -140,7 +144,8 @@ async function startNow(gpu: number): Promise<void> {
       roles: [],
       enabled: true,
       createdAt: Date.now(),
-      managed: { cudaDevice: gpu, port }
+      // A Radeon that shares this PC's memory: its ComfyUI keeps to what one program really gets of the card.
+      managed: { cudaDevice: gpu, port, ...(reserveGb ? { reserveGb } : {}) }
     }
     comfys.set(gpu, c)
     launchComfy(c, () => hooks.pushServices())

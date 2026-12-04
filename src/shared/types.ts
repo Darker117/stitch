@@ -82,6 +82,12 @@ export interface GpuSettings {
    * for a card with 12 GB or more of its own; a smaller share is left to the engines' drivers.
    */
   borrowGb?: number | null
+  /**
+   * Such a card with a lot set aside: Stitch's ComfyUI takes the card's own memory in two big blocks before a render,
+   * so its models stay there (AMD's runtime otherwise gives one program only part of it — `@shared/gpus TorchRoomCheck`).
+   * Unset = on wherever the check found it works; false = off (ComfyUI keeps to what a program gets by itself).
+   */
+  keepOnCard?: boolean
 }
 
 export interface AppSettings {
@@ -421,7 +427,8 @@ export interface ComfyConnector extends ConnectorBase {
   /** When set, Stitch launches and owns this ComfyUI process. */
   /** `alsoGpus`: this PC's other GPUs it can see and borrow for a clip (`GpuSettings.videoSplit`). */
   /** `reserveGb`: GB of what its PyTorch counts on the card that it must leave unused (`--reserve-vram`) — memory a card that shares the PC's would borrow beyond `GpuSettings.borrowGb`. */
-  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[]; reserveGb?: number }
+  /** `card`: it holds the card's own memory in blocks while it renders (`stitch_card`; dynamic VRAM off, since everything fits). */
+  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[]; reserveGb?: number; card?: boolean }
   /** ComfyUI run by the Stitch on a linked node PC, reached through the authenticated link (`url` is the local tunnel). */
   node?: NodeGpu
 }

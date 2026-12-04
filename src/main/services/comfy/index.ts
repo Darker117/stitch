@@ -10,12 +10,13 @@ import { comfyPlan, enabledGpus, remotePool, type Device } from '../gpu'
 import { isLinked, nodeLink, setWantedRemoteComfy } from '../../cluster'
 import { shortGpuName } from '@shared/gpus'
 import { detectGpus } from '../system'
-import { gpuStats } from '../../gpus'
+import { gpusChanged, gpuStats } from '../../gpus'
 import { ComfyClient } from './client'
 import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { extraModelPathsFile, launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
 import { HELPER_FILES, RECIPES } from './recipes'
-import { cancelEngineWork, checkEngineUpdate, checkTorchUpdate, engineChanged, enginePlaces, engineReserveGb, engineStatus, initEngine, installEngine, openEngineFolder, removeEngine, rollbackEngine, rollbackTorch, setEngineHooks, shutdownEngine, updateEngine, updateTorch, wantsAutoStart } from './engine'
+import { cardGone } from './card'
+import { cancelEngineWork, checkEngineUpdate, checkOwnRoom, checkTorchUpdate, engineCard, engineChanged, enginePlaces, engineStatus, initEngine, installEngine, openEngineFolder, removeEngine, rollbackEngine, rollbackTorch, setEngineHooks, shutdownEngine, updateEngine, updateTorch, wantsAutoStart, type EngineCard } from './engine'
 import { exposeStatus, initExpose, shutdownExpose } from './expose'
 import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
 import { setCopyCleaner } from '../assets'
@@ -98,6 +99,7 @@ function statusOf(inst: Instance): ComfyStatus {
     gpu: inst.gpu,
     vramTotal: inst.vramTotal,
     vramFree: inst.vramFree,
+    ...(inst.sharedMem ? { sharedMem: true } : {}),
     queueRemaining: inst.queueRemaining,
     version: inst.version
   }
@@ -132,8 +134,11 @@ async function poll(): Promise<void> {
         const dev = stats.devices?.[0]
         inst.online = true
         inst.gpu = dev?.name?.replace(/^cuda:\d+\s*/, '').replace(/\s*:\s*cudaMallocAsync$/, '')
-        inst.vramTotal = dev?.vram_total
-        inst.vramFree = dev?.vram_free
+        // A Radeon that shares the PC's memory: ComfyUI counts more than it can really hold there (`comfyCap`).
+        const cap = dev ? comfyCap(inst.connector) : undefined
+        inst.vramTotal = cap && dev ? Math.min(dev.vram_total, cap) : dev?.vram_total
+        inst.vramFree = cap && dev ? Math.max(0, Math.min(dev.vram_free, cap - Math.max(0, dev.vram_total - dev.vram_free))) : dev?.vram_free
+        inst.sharedMem = sharesMemory(inst.connector)
         inst.version = stats.system?.comfyui_version
         inst.argv = Array.isArray(stats.system?.argv) ? stats.system.argv : undefined
         if (!inst.client.connected) inst.client.connect()
@@ -149,6 +154,7 @@ async function poll(): Promise<void> {
         misses.set(inst.connector.id, n)
         if (was && n < 3 && inst.client.connected) return
         inst.online = false
+        cardGone(inst.connector.id)
         if (was) instanceLost(inst)
       }
     })
@@ -384,7 +390,8 @@ function registerEngine(): void {
       const r = await fetch(`${inst.connector.url.replace(/\/+$/, '')}/object_info`, { signal: AbortSignal.timeout(30_000) })
       return r.ok ? ((await r.json()) as Record<string, unknown>) : undefined
     },
-    expose: () => exposeStatus()
+    expose: () => exposeStatus(),
+    relaunchWith: () => syncSplitGpus()
   })
   initEngine()
   initExpose(() => allInstances(), () => engineChanged())
@@ -405,6 +412,7 @@ function registerEngine(): void {
   handle('comfyEngine:checkTorch', () => checkTorchUpdate())
   handle('comfyEngine:updateTorch', () => updateTorch())
   handle('comfyEngine:rollbackTorch', () => rollbackTorch())
+  handle('comfyEngine:checkCard', () => checkOwnRoom(true))
   handle('comfyEngine:remove', (opts) => removeEngine(opts ?? {}))
   handle('comfyEngine:places', () => enginePlaces())
   handle('comfyEngine:openFolder', () => openEngineFolder())
@@ -433,14 +441,39 @@ function splitGpusFor(gpu: number, roles: GenKind[], local: number[]): number[] 
  * A card that shares the PC's memory: what its ComfyUI must leave unused of what PyTorch counts there, so models keep to
  * the card's own memory plus what Settings → GPUs lets it borrow (`managed.reserveGb` → `--reserve-vram`).
  */
-async function reserveByGpu(): Promise<Map<number, number>> {
-  const out = new Map<number, number>()
+async function cardByGpu(): Promise<Map<number, EngineCard>> {
+  const out = new Map<number, EngineCard>()
+  localCaps.clear()
+  localShared.clear()
+  gpusChanged() // what a card's ComfyUI may hold follows the settings and the engine's check: a fresh look
   for (const g of await gpuStats().catch(() => [])) {
-    const gb = g.memLimit ? engineReserveGb(g.index, g.memTotal) : undefined
-    if (gb) out.set(g.index, gb)
+    const card = engineCard(g)
+    if (card) out.set(g.index, card)
+    if (g.memComfy) localCaps.set(g.index, g.memComfy)
+    if (g.integrated) localShared.add(g.index)
   }
   return out
 }
+
+/** Bytes this PC's ComfyUIs can really hold per card, where that's less than what they count (`GpuLive.memComfy`). */
+const localCaps = new Map<number, number>()
+
+/** The same for any ComfyUI: this PC's, or a linked PC's (its own Stitch says). */
+function comfyCap(c: ComfyConnector): number | undefined {
+  if (c.node) return nodeLink(c.node.node)?.hw?.gpus.find((g) => g.index === c.node!.gpu)?.memComfy
+  return c.managed?.cudaDevice === undefined ? undefined : localCaps.get(c.managed.cudaDevice)
+}
+
+/** Is its card part of the processor (it shares the PC's memory)? */
+function sharesMemory(c: ComfyConnector): boolean {
+  if (c.node) return !!nodeLink(c.node.node)?.hw?.gpus.find((g) => g.index === c.node!.gpu)?.integrated
+  return c.managed?.cudaDevice !== undefined && localShared.has(c.managed.cudaDevice)
+}
+const localShared = new Set<number>()
+
+/** What a managed ComfyUI is started with for its card's memory. */
+const cardArgs = (card: EngineCard | undefined): { reserveGb?: number; card?: boolean } => ({ ...(card?.reserveGb ? { reserveGb: card.reserveGb } : {}), ...(card?.hold ? { card: true } : {}) })
+const sameCard = (m: ComfyConnector['managed'], card: EngineCard | undefined): boolean => (m?.reserveGb ?? 0) === (card?.reserveGb ?? 0) && !!m?.card === !!card?.hold
 
 /**
  * At launch: the managed ComfyUIs' borrowable GPUs (`managed.alsoGpus`) as the settings say now — so the setting's
@@ -454,14 +487,14 @@ async function syncSplitGpus(): Promise<void> {
   // Borrowing another GPU for a clip is CUDA's (the split node, the encoder on the second card): NVIDIA cards only.
   const local = gpus.every(isNvidia) ? enabledGpus(gpus.map((g) => g.index)) : []
   const col = db('connectors')
-  const reserve = await reserveByGpu()
+  const cards = await cardByGpu()
   for (const c of comfyConnectors()) {
     if (!c.managed || c.node || c.managed.cudaDevice === undefined || processState(c.id) !== 'stopped') continue
     const also = splitGpusFor(c.managed.cudaDevice, c.roles, local)
-    const keep = reserve.get(c.managed.cudaDevice)
-    if (JSON.stringify(c.managed.alsoGpus ?? []) === JSON.stringify(also) && (c.managed.reserveGb ?? 0) === (keep ?? 0)) continue
-    const { alsoGpus: _was, reserveGb: _kept, ...rest } = c.managed
-    col.put({ ...c, managed: { ...rest, ...(also.length ? { alsoGpus: also } : {}), ...(keep ? { reserveGb: keep } : {}) } })
+    const card = cards.get(c.managed.cudaDevice)
+    if (JSON.stringify(c.managed.alsoGpus ?? []) === JSON.stringify(also) && sameCard(c.managed, card)) continue
+    const { alsoGpus: _was, reserveGb: _kept, card: _held, ...rest } = c.managed
+    col.put({ ...c, managed: { ...rest, ...(also.length ? { alsoGpus: also } : {}), ...cardArgs(card) } })
   }
 }
 
@@ -498,7 +531,7 @@ export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<v
   // Borrowing another GPU for a clip is CUDA's (the split node, the encoder on the second card): NVIDIA cards only.
   const local = gpus.length && gpus.every(isNvidia) ? enabledGpus(gpus.map((g) => g.index)) : []
   const alsoFor = (p: { gpu?: number; roles: GenKind[] }): number[] => (p.gpu === undefined ? [] : splitGpusFor(p.gpu, p.roles, local))
-  const reserve = gpus.length ? await reserveByGpu() : new Map<number, number>()
+  const cards = gpus.length ? await cardByGpu() : new Map<number, EngineCard>()
 
   for (const c of managed) {
     if (!wanted.has(c.id)) {
@@ -511,14 +544,14 @@ export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<v
     const port = MANAGED_BASE_PORT + i
     const prev = col.get(id)
     const also = alsoFor(p)
-    const keep = p.gpu === undefined ? undefined : reserve.get(p.gpu)
+    const card = p.gpu === undefined ? undefined : cards.get(p.gpu)
     const changed =
       !prev ||
       prev.category !== 'comfy' ||
       prev.managed?.port !== port ||
       JSON.stringify(prev.roles) !== JSON.stringify(p.roles) ||
       JSON.stringify(prev.managed?.alsoGpus ?? []) !== JSON.stringify(also) ||
-      (prev.managed?.reserveGb ?? 0) !== (keep ?? 0)
+      !sameCard(prev.managed, card)
     col.put({
       id,
       name: p.gpu === undefined ? 'ComfyUI · CPU' : `ComfyUI · ${names.get(p.gpu) ?? `GPU ${p.gpu}`}`,
@@ -527,7 +560,7 @@ export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<v
       roles: p.roles,
       enabled: true,
       createdAt: prev?.createdAt ?? Date.now(),
-      managed: { ...(p.gpu === undefined ? {} : { cudaDevice: p.gpu }), port, ...(also.length ? { alsoGpus: also } : {}), ...(keep ? { reserveGb: keep } : {}) }
+      managed: { ...(p.gpu === undefined ? {} : { cudaDevice: p.gpu }), port, ...(also.length ? { alsoGpus: also } : {}), ...cardArgs(card) }
     })
     if (changed && processState(id) !== 'stopped') stopComfy(id)
   })

@@ -12,11 +12,12 @@ import { delimiter, dirname, join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { MusicToolRun, MusicToolsStatus, Song, SongStem, StemOptions } from '@shared/music'
 import type { Asset, ID } from '@shared/types'
+import { VOICE_RUNTIME_BYTES } from '@shared/voice-torch'
 import { emit } from '../../ipc'
 import { getSettings } from '../../settings'
 import { db } from '../../store'
 import { newAssetPath, registerAsset } from '../assets'
-import { engineDir, envProcessEnv, envPython, installEnvExtra, runtimeInstalled, setEnvExtras, torchVariant, voiceDeviceState } from '../voice/engine'
+import { addEnvUser, engineDir, envProcessEnv, envPython, expectedTorch, installEnvExtra, runtimeInstalled, setEnvExtras, torchVariant, voiceDeviceState } from '../voice/engine'
 import { ffmpeg, needFfmpeg } from './ffmpeg'
 
 export type ToolId = 'stems' | 'midi' | 'voice'
@@ -101,7 +102,6 @@ const WEIGHTS: { file: string; bytes: number; splits: StemOptions['split'][] }[]
   { file: 'mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt', bytes: 871 * MB, splits: ['full'] }
 ]
 
-const RUNTIME_BYTES = { cu128: 3200 * MB, cpu: 250 * MB }
 
 // ─── Paths & records ─────────────────────────────────────────────────────────
 
@@ -242,7 +242,7 @@ export function toolsStatus(): MusicToolsStatus {
   const runtime = runtimeInstalled()
   const recs = readRecords()
   const state = (t: ToolId): 'missing' | 'installing' | 'ready' => (installing.has(t) ? 'installing' : toolInstalled(t) ? 'ready' : 'missing')
-  const runtimeCost = runtime ? 0 : RUNTIME_BYTES[torchVariant() ?? 'cu128']
+  const runtimeCost = runtime ? 0 : VOICE_RUNTIME_BYTES[expectedTorch()]
   const pkg = (t: ToolId): number => (runtime && recs[t] ? 0 : runtime ? TOOLS[t].pkgBytes : TOOLS[t].pkgBytesBare)
   return {
     runtime: runtime ? 'ready' : 'missing',
@@ -631,5 +631,7 @@ function sweepWork(): void {
 
 export function initTools(): void {
   setEnvExtras(extrasForEngine)
+  // A tool run holds the env's PyTorch open: nothing swaps it by itself meanwhile.
+  addEnvUser(() => installing.size > 0 || [...runs.values()].some((j) => j.run.state === 'running' || j.run.state === 'queued' || j.run.state === 'installing'))
   setTimeout(sweepWork, 15_000)
 }

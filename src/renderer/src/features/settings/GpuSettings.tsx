@@ -3,12 +3,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Box, Check, Clapperboard, Cpu, ImageIcon, MessageSquareText, Mic2, Power, Server } from 'lucide-react'
 import { SHARE_HINT, shortGpuName } from '@shared/gpus'
-import type { DetectResult, GpuLive } from '@shared/ipc'
+import type { DetectResult, GpuLive, VoiceEngineStatus } from '@shared/ipc'
 import type { GpuSettings as Gpu, GpuTarget, GpuWorkload, NodeGpu } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes } from '@/lib/utils'
 import { rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
+import { useVoiceEngine } from '@/lib/voice'
 import { Button, Chip } from '@/components/ui/button'
 import { SliderField, SwitchRow } from '@/components/ui/controls'
 import { Badge, SectionTitle, StatusDot } from '@/components/ui/misc'
@@ -73,6 +74,68 @@ function SplitMeasured(): React.JSX.Element | null {
 
 const short = shortGpuName
 
+/** Where voices run on a PC whose cards are AMD's: on the card with AMD's PyTorch, else on the processor (and how it gets to the card). */
+function AmdVoiceNote({ voice }: { voice: VoiceEngineStatus | null }): React.JSX.Element {
+  const [asked, setAsked] = useState(false)
+  const rest = 'Haru needs an NVIDIA card, and VoiceStudio runs on the processor here.'
+  if (voice?.gpuMove) {
+    const moving = voice.busy === 'installing'
+    const move = (): void => {
+      setAsked(true)
+      void invoke('voice:moveToGpu')
+        .catch((err) => toast.error('Couldn’t move the voice engine', errorText(err)))
+        .finally(() => setAsked(false))
+    }
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-fg-3">
+        <span className="min-w-0 flex-1">
+          {voice.gpuMove.failed
+            ? `Voices still run on the processor: moving the voice engine to this card didn’t work (${voice.gpuMove.failed}).`
+            : 'Voices still run on the processor: the voice engine was set up before Stitch ran it on AMD cards. Stitch moves it over by itself while it’s idle (about 4 GB), and the music tools with it.'}{' '}
+          {rest}
+        </span>
+        <Button size="sm" loading={asked || moving} onClick={move}>
+          {voice.gpuMove.failed ? 'Try again' : 'Move it now'}
+        </Button>
+      </div>
+    )
+  }
+  if (voice?.gpuNote) {
+    return (
+      <p className="mt-3 text-[12px] text-warning">
+        Voices run on the processor: PyTorch can’t run them on this card yet ({voice.gpuNote}). Updating the AMD graphics driver (AMD Software: Adrenalin Edition) usually fixes it. {rest}
+      </p>
+    )
+  }
+  return <p className="mt-3 text-[12px] text-fg-3">The voice engine and the music tools (stems, the singing voice) run on this card. {rest}</p>
+}
+
+/**
+ * A Radeon that shares the PC's memory: what Stitch's ComfyUI can hold of it (AMD's runtime gives one program only part
+ * of the card's own memory unless it's taken up front), the switch for taking it up front, and measuring again.
+ */
+function CardRoom({ note, canHold, on, onChange, onMeasured }: { note: string; canHold: boolean; on: boolean; onChange: (v: boolean) => void; onMeasured: () => void }): React.JSX.Element {
+  const [measuring, setMeasuring] = useState(false)
+  const measure = (): void => {
+    setMeasuring(true)
+    void invoke('comfyEngine:checkCard')
+      .then(onMeasured)
+      .catch((err) => toast.error('Couldn’t measure the card’s memory', errorText(err)))
+      .finally(() => setMeasuring(false))
+  }
+  return (
+    <div className="mt-4 space-y-3 border-t border-line pt-4">
+      {canHold && <SwitchRow label="Keep models on the card" help="When a render starts, ComfyUI takes the card’s own memory in one go, so its models stay on the card instead of spilling into the PC’s memory. Free GPU memory gives it back." checked={on} onChange={onChange} />}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-fg-3">
+        <span className="min-w-0 flex-1">{note}</span>
+        <Button size="sm" loading={measuring} onClick={measure}>
+          Measure again
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /** A column of the assignment table: a GPU on this PC or on a linked PC. */
 interface Col {
   key: string
@@ -101,6 +164,7 @@ export function GpuSettings(): React.JSX.Element {
   const [modelsFor, setModelsFor] = useState<{ id: string; name: string } | null>(null)
   const compact = useCompact()
   const voiceNeeds = useVoiceNeeds()
+  const voice = useVoiceEngine()
 
   useEffect(() => {
     void invoke('gpu:list').then(setGpus)
@@ -115,8 +179,16 @@ export function GpuSettings(): React.JSX.Element {
   const nodeGpu = (r: NodeGpu): GpuLive | undefined => nodes.find((n) => n.id === r.node)?.gpus.find((g) => g.index === r.gpu)
   /** A linked PC's GPU may take the voice engine when a voice model this PC uses fits it. */
   const voiceFits = (t: GpuTarget): boolean => !isNode(t) || voiceGpuFit(voiceNeeds, nodeGpu(t)?.memTotal).ok
-  /** The voice engine's PyTorch is CUDA's: of this PC's cards only NVIDIA ones can take it (on AMD cards it runs on the processor). */
-  const localVoice = (t: GpuTarget): boolean => isNode(t) || (gpus.find((x) => x.index === t)?.vendor ?? 'nvidia') === 'nvidia'
+  /**
+   * The voice engine's PyTorch is for one vendor's cards: NVIDIA's (CUDA), or AMD's own build on AMD cards — there it
+   * runs on the processor while its Python still has the processor's build (set up before Stitch ran voices on AMD
+   * cards) or the card failed its check.
+   */
+  const localVoice = (t: GpuTarget): boolean => {
+    if (isNode(t)) return true
+    const vendor = gpus.find((x) => x.index === t)?.vendor ?? 'nvidia'
+    return vendor === 'nvidia' || (vendor === 'amd' && (!voice?.torch || voice.torch === 'rocm') && !voice?.gpuNote)
+  }
   const cols: Col[] = [
     ...enabled.map((g) => ({ key: `local:${g}`, target: g, label: short(gpus.find((x) => x.index === g)?.name ?? `GPU ${g}`) })),
     ...remote
@@ -147,9 +219,10 @@ export function GpuSettings(): React.JSX.Element {
     setApplying(true)
     try {
       const borrowed = (draft.borrowGb ?? null) !== (settings.gpu.borrowGb ?? null)
+      const kept = (draft.keepOnCard !== false) !== (settings.gpu.keepOnCard !== false)
       await update({ gpu: { ...draft, enabled }, llama: { off: text } })
       await invoke('gpu:apply')
-      if (borrowed) void invoke('gpu:list').then(setGpus)
+      if (borrowed || kept) void invoke('gpu:list').then(setGpus)
       toast.success(draft.managed || remote.length ? 'GPU layout applied' : 'Using your own ComfyUI', draft.managed || remote.length ? 'Stitch is starting ComfyUI on the selected GPUs.' : undefined)
       if (llama?.state === 'running' && JSON.stringify(text) !== JSON.stringify(settings.llama.off ?? [])) toast.info('Text engine', 'The new GPUs apply the next time a model loads.')
       else if (llama?.state === 'running' && borrowed) toast.info('Text engine', 'The new memory limit applies the next time a model loads.')
@@ -299,6 +372,12 @@ export function GpuSettings(): React.JSX.Element {
               format={(v) => (v > 0 ? `${gb(s.own + v)} · ${gb(v)} borrowed` : `${gb(s.own)} · its own memory only`)}
               onChange={(v) => setBorrow(v, s.auto)}
             />
+            {s.g.comfyNote && <CardRoom note={s.g.comfyNote} canHold={!!s.g.comfyHold} on={draft.keepOnCard !== false} onChange={(v) =>
+                  setDraft((d) => {
+                    const { keepOnCard: _was, ...rest } = d
+                    return v && settings.gpu.keepOnCard === undefined ? rest : { ...rest, keepOnCard: v }
+                  })
+                } onMeasured={() => void invoke('gpu:list').then(setGpus)} />}
           </div>
         ))}
         {nodes.map((n) => (
@@ -448,7 +527,7 @@ export function GpuSettings(): React.JSX.Element {
             }
             return kinds.size ? <NodeModelNeeds key={n.id} nodeId={n.id} nodeName={n.name} kinds={[...kinds].map(([kind, pinned]) => ({ kind, pinned }))} onManage={() => setModelsFor({ id: n.id, name: n.name })} /> : null
           })}
-        {gpus.length > 0 && gpus.every((g) => g.vendor === 'amd') && <p className="mt-3 text-[12px] text-fg-3">Voices run on the processor on this PC — the voice engine and Haru need an NVIDIA card.</p>}
+        {gpus.length > 0 && gpus.every((g) => g.vendor === 'amd') && <AmdVoiceNote voice={voice} />}
         {/* Voice pinned to a linked PC's GPU: its voice engine there (install, weights, start / stop). */}
         {(() => {
           const v = draft.assign.voice

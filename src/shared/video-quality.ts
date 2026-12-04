@@ -16,15 +16,19 @@ export const VIDEO_QUALITIES: { value: VideoQuality; label: string; hint: string
 /**
  * Auto: Best from 15 GB (a 16 GB RTX 4080 / 5060 Ti renders FastH3 at native 768p with full attention fine — measured;
  * sparse attention is what smears and morphs), Balanced from 11 GB, else Draft. Unknown VRAM: Balanced.
+ * `shared` = graphics built into the processor (Ryzen AI: a Radeon 8060S with most of the PC's memory set aside): the
+ * memory is there but the chip is several times slower than the cards Best was measured on, and Best costs 2× a
+ * Balanced clip — so Auto stops at Balanced there (Best stays a choice).
  */
-export function presetForVram(gb: number | undefined): VideoPreset {
+export function presetForVram(gb: number | undefined, shared = false): VideoPreset {
   if (!gb || !Number.isFinite(gb)) return 'balanced'
-  return gb >= 15 ? 'best' : gb >= 11 ? 'balanced' : 'draft'
+  const byMemory = gb >= 15 ? 'best' : gb >= 11 ? 'balanced' : 'draft'
+  return shared && byMemory === 'best' ? 'balanced' : byMemory
 }
 
-export function resolveQuality(q: unknown, vramGb?: number): VideoPreset | undefined {
+export function resolveQuality(q: unknown, vramGb?: number, shared = false): VideoPreset | undefined {
   if (q === 'draft' || q === 'balanced' || q === 'best') return q
-  if (q === 'auto') return presetForVram(vramGb)
+  if (q === 'auto') return presetForVram(vramGb, shared)
   return undefined
 }
 

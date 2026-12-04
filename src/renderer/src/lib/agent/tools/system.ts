@@ -178,11 +178,11 @@ export const tools: AppTool[] = [
       name: 'comfyui_engine',
       group: 'system',
       description:
-        'Stitch’s own ComfyUI (Settings → GPUs → ComfyUI): status (version, where, in use, updates, the address for other apps); setup (downloads Python + PyTorch, ~7 GB — always the user’s yes); check_update; update (to the latest release or `version`: installed next to the one in use, checked against Stitch’s recipes, switched once renders are done — ask first); rollback (back to the version before); update_torch (the newest PyTorch / CUDA for this PC now — Stitch also does this by itself, tested first, about 3 GB) / rollback_torch (back to the PyTorch before); use ("bundled" = Stitch’s own, "external" = the user’s own ComfyUI folder / Stability Matrix); auto_start / auto_update (true/false); expose (other apps: on, host "local" | "lan", port, cors — opening it to the network always needs the user’s yes).',
+        'Stitch’s own ComfyUI (Settings → GPUs → ComfyUI): status (version, where, in use, updates, the address for other apps); setup (downloads Python + PyTorch, ~7 GB — always the user’s yes); check_update; update (to the latest release or `version`: installed next to the one in use, checked against Stitch’s recipes, switched once renders are done — ask first); rollback (back to the version before); update_torch (the newest PyTorch / CUDA for this PC now — Stitch also does this by itself, tested first, about 3 GB) / rollback_torch (back to the PyTorch before); check_card (a Radeon that shares the PC’s memory — Ryzen AI graphics: measure again how much of the card’s own memory ComfyUI can hold; ComfyUI stops for about a minute; status lists what was found under cards); use ("bundled" = Stitch’s own, "external" = the user’s own ComfyUI folder / Stability Matrix); auto_start / auto_update (true/false); expose (other apps: on, host "local" | "lan", port, cors — opening it to the network always needs the user’s yes).',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['status', 'setup', 'check_update', 'update', 'rollback', 'update_torch', 'rollback_torch', 'use', 'auto_start', 'auto_update', 'expose'] },
+          action: { type: 'string', enum: ['status', 'setup', 'check_update', 'update', 'rollback', 'update_torch', 'rollback_torch', 'check_card', 'use', 'auto_start', 'auto_update', 'expose'] },
           version: { type: 'string', description: 'update: a release ("0.43.0"); default the latest.' },
           dir: { type: 'string', description: 'setup: the folder (default the suggested drive).' },
           which: { type: 'string', enum: ['bundled', 'external'], description: 'use: which ComfyUI Stitch runs.' },
@@ -212,7 +212,18 @@ export const tools: AppTool[] = [
         torch_update: s.torch.latest ? { latest: s.torch.latest, available: !!s.torch.available, failed: s.torch.failed } : undefined,
         other_apps: s.expose.on ? { urls: s.expose.urls, answering: s.expose.target?.name, error: s.expose.error } : 'off'
       })
-      if (action === 'status') return ok(view(st))
+      // Cards that share the PC's memory: what ComfyUI can really hold on them (AMD's runtime gives one program only part).
+      const cards = async (): Promise<Record<string, unknown>> => {
+        const noted = (await invoke('gpu:list').catch(() => [])).filter((g) => g.comfyNote)
+        return noted.length ? { cards: noted.map((g) => ({ gpu: g.index, name: g.name, comfyui_can_hold_gb: Math.round(((g.comfyMB ?? g.memoryMB) / 1024) * 10) / 10, keeps_models_on_the_card: !!g.comfyHold && useSettings.getState().settings?.gpu.keepOnCard !== false, note: g.comfyNote })) } : {}
+      }
+      if (action === 'status') return ok({ ...view(st), ...(await cards()) })
+      if (action === 'check_card') {
+        if (!st.installed) return fail('Stitch’s ComfyUI isn’t set up yet (action setup).')
+        if (!confirmed(args, ctx, 'caution')) return askFirst('Measuring the card’s memory', 'Stitch’s ComfyUI stops for about a minute (renders in progress finish first) and starts again with what it found')
+        await invoke('comfyEngine:checkCard')
+        return ok({ measured: true, ...(await cards()) })
+      }
       const e = useSettings.getState().settings?.comfyEngine ?? {}
       if (action === 'setup') {
         if (st.installed) return ok({ note: `ComfyUI ${st.installed.version} is already set up.`, ...view(st) })

@@ -170,6 +170,13 @@ def install_tqdm_hook():
         pass
 
 
+def amd_card(torch):
+    """On an AMD card (PyTorch on ROCm): PyTorch's own convolutions instead of MIOpen's, which searches for a kernel on
+    every new shape and is the part of ROCm with the most gaps (the voice server does the same)."""
+    if getattr(torch.version, "hip", None) and torch.cuda.is_available():
+        torch.backends.cudnn.enabled = False
+
+
 # ─── Stems ───────────────────────────────────────────────────────────────────
 
 
@@ -183,6 +190,7 @@ def run_stems(args):
     import torch
 
     cuda = torch.cuda.is_available()
+    amd_card(torch)
     shifts = 2 if cuda else 1
     split = args.split
     stages = [("vocals", "Separating vocals", 1.0, 1)]
@@ -414,6 +422,7 @@ def run_voice(args):
     import torch
 
     cuda = torch.cuda.is_available()
+    amd_card(torch)
     emit(progress=0.0, activity="Listening to both voices", device=torch.cuda.get_device_name(0) if cuda else "CPU")
     sr = 44100
     src, _ = librosa.load(args.source, sr=sr, mono=True)

@@ -120,6 +120,43 @@ const doubled = [
 same('listed once', m.realAdapters(doubled).map((a) => a.luid), ['1'])
 same('no AMD card on an NVIDIA PC', m.amdCompute(doubled), [])
 
+// What one PyTorch program really gets of a card that shares the PC's memory (AMD's runtime: 98 % of the smaller of
+// the card's two regions, then the PC's memory — a Z13 with 96 GB set aside: 31.4 GB)
+const own = 96.25 * GB
+const counted = 107.9 * GB
+const room = { ceiling: 31.4 * GB, factor: 2 }
+same('own memory in use is listed', m.amdCompute(z13, undefined, 0).map((g) => g.memOwnUsed / GB), [2])
+same('a program gets up to the ceiling, less a block', m.torchOwn(own, room) / GB, 30.4)
+same('no ceiling measured: all of it', m.torchOwn(own, undefined) / GB, 96.25)
+same('a ceiling at the card’s own size isn’t one', m.torchOwn(own, { ceiling: 95 * GB }) / GB, 96.25)
+same('what ComfyUI may hold: that, plus what it may borrow', [m.torchBudget(own, 0, room) / GB, m.torchBudget(own, 8 * GB, room) / GB], [30.4, 38.4])
+same('ComfyUI leaves the rest of PyTorch’s count unused', m.torchReserveGb(counted, own, 0, room), 78.1)
+same('…less twice what it may borrow (the runtime counts borrowed memory double)', m.torchReserveGb(counted, own, 8 * GB, room), 62.1)
+same('without a ceiling: what PyTorch counts past the card’s own', m.torchReserveGb(counted, own, 0, undefined), 12.3)
+same('nothing to hold back', [m.torchReserveGb(96.3 * GB, own, 0, undefined), m.torchReserveGb(0, own, 0, room)], [undefined, undefined])
+const check = { index: 0, own, shared: 15.8 * GB, torch: '2.15.0+rocm10.2.0', ceiling: 31.4 * GB, factor: 2, held: 31 * GB, at: 1, blocks: [30.4 * GB, 59.8 * GB] }
+same('a check is about this card as it is', [m.roomCheckFits(check, own, 15.8 * GB, '2.15.0+rocm10.2.0'), m.roomCheckFits(check, 64 * GB, 31 * GB, '2.15.0+rocm10.2.0'), m.roomCheckFits(check, own, 15.8 * GB, '2.16.0+rocm10.3.0'), m.roomCheckFits(undefined, own, 0, 'x')], [true, false, false, false])
+same('two blocks up front give more than the ceiling', [m.holdsCard(check), m.holdsCard({ ...check, blocks: undefined }), m.holdsCard({ ...check, blocks: [30.4 * GB] }), m.holdsCard({ ...check, ceiling: null })], [true, false, false, false])
+const blocksAt = (free) => m.cardBlocks(check, free * GB)?.map((n) => Math.round((n / GB) * 10) / 10)
+same('the measured blocks on a free card', blocksAt(95), [30.4, 59.8])
+same('a text model on the card: the second block is what’s left', blocksAt(60), [30.4, 27.6])
+same('…and with little free, nothing is held (ComfyUI keeps to the ceiling)', [blocksAt(34), blocksAt(20)], [undefined, undefined])
+same('what ComfyUI plans with: the blocks, else the ceiling', [Math.round(m.cardBudget(own, 0, check) / GB), m.cardBudget(own, 0, { ...check, blocks: undefined }) / GB, m.cardBudget(own, 4 * GB, undefined) / GB], [90, 30.4, 100.25])
+
+// Which PyTorch the voice engine's Python gets (the music tools share it), and Auto clip quality on processor graphics
+await build({ entryPoints: [join(root, 'src/shared/voice-torch.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'v.mjs'), logLevel: 'error' })
+const v = await import(pathToFileURL(join(dir, 'v.mjs')).href)
+rmSync(join(dir, 'v.mjs'), { force: true })
+same('the build an installed PyTorch is', ['2.11.0+cu128', '2.15.0+rocm10.2.0', '2.11.0+cpu', '2.11.0', undefined].map(v.voiceTorchOf), ['cu128', 'rocm', 'cpu', 'cpu', undefined])
+same('the build this PC’s cards take', [v.wantedVoiceTorch([{ vendor: 'amd' }]), v.wantedVoiceTorch([{ vendor: 'amd' }, {}]), v.wantedVoiceTorch([]), v.wantedVoiceTorch([{ vendor: 'amd' }], 'cpu')], ['rocm', 'cu128', 'cpu', 'cpu'])
+same('voices set up on the processor’s build move to an AMD card’s', [v.voiceTorchMoves('cpu', 'rocm'), v.voiceTorchMoves('cu128', 'rocm'), v.voiceTorchMoves('rocm', 'rocm'), v.voiceTorchMoves('cu128', 'cpu'), v.voiceTorchMoves(undefined, 'rocm')], [true, true, false, false, false])
+same('the cards a build runs on', [v.voiceCards([{ vendor: 'amd', index: 0 }], 'rocm').length, v.voiceCards([{ vendor: 'amd', index: 0 }], 'cpu').length, v.voiceCards([{ index: 0 }], 'cu128').length], [1, 0, 1])
+await build({ entryPoints: [join(root, 'src/shared/video-quality.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'q.mjs'), logLevel: 'error' })
+const q = await import(pathToFileURL(join(dir, 'q.mjs')).href)
+rmSync(join(dir, 'q.mjs'), { force: true })
+same('Auto clip quality by memory', [q.presetForVram(16), q.presetForVram(12), q.presetForVram(8), q.presetForVram(undefined)], ['best', 'balanced', 'draft', 'balanced'])
+same('…stops at Balanced on graphics built into the processor', [q.presetForVram(90, true), q.presetForVram(12, true), q.presetForVram(8, true), q.resolveQuality('auto', 90, true), q.resolveQuality('best', 90, true)], ['balanced', 'balanced', 'draft', 'balanced', 'best'])
+
 if (process.argv.includes('--helper') && process.platform === 'win32') {
   const win = process.env.SystemRoot ?? 'C:\\Windows'
   const csc = join(win, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')

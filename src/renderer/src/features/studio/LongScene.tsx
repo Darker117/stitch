@@ -10,7 +10,7 @@ import { errorText, fileUrl, invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { etaWords, finishWords, jobSeconds } from '@/lib/render-eta'
 import { resolveQuality, type VideoQuality } from '@shared/video-quality'
-import { useRenderVram } from '@/components/video-quality'
+import { useRenderShared, useRenderVram } from '@/components/video-quality'
 import { ease, spring } from '@/lib/motion'
 import { continueScene, nextModel, planBeats } from '@/lib/long-scene'
 import { db, useCollection, useDoc } from '@/stores/db'
@@ -39,16 +39,17 @@ export function LongSceneForm({ value, onChange, recipe, prompt, people, quality
   const recipes = useGen((s) => s.recipes)
   const jobs = useGen((s) => s.jobs)
   const vram = useRenderVram()
+  const shared = useRenderShared()
   const next = recipes.find((r) => r.id === nextModel(recipe.id))
   const [planning, setPlanning] = useState(false)
   const seconds = useMemo(() => planSegments(value.seconds), [value.seconds])
   const fresh = value.beats.length === seconds.length
   // this PC's own render times at the quality chosen (FastH3 Omni, like FastH3, renders in 8 steps)
   const q = (quality ?? 'auto') as VideoQuality
-  const preset = resolveQuality(q, vram)
+  const preset = resolveQuality(q, vram, shared)
   const est = useMemo(() => {
     const list = Object.values(jobs)
-    return seconds.reduce((t, s, i) => t + jobSeconds(i === 0 ? recipe : next, { videoQuality: q, duration: s }, list, vram), 0)
+    return seconds.reduce((t, s, i) => t + jobSeconds(i === 0 ? recipe : next, { videoQuality: q, duration: s }, list, vram, shared), 0)
   }, [jobs, seconds, recipe, next, q, vram])
   const plan = async (): Promise<void> => {
     if (!prompt.trim()) return void toast.info('Describe the scene first', 'The prompt says what happens; the text model splits it into the clips.')

@@ -45,10 +45,11 @@ import {
   type TorchVariant
 } from '@shared/comfy-engine'
 import { validateWorkflow } from '@shared/comfy-workflows'
-import { gfxOf, rocmExtras, type GpuBackend } from '@shared/gpus'
+import { CARD_MARGIN, cardBudget, gfxOf, holdsCard, OWN_ENOUGH, rocmExtras, roomCheckFits, roomOf, shortGpuName, torchReserveGb, type GpuBackend, type TorchRoomCheck } from '@shared/gpus'
+import type { GpuLive } from '@shared/ipc'
 import { emit } from '../../ipc'
 import { drives, existsSoon } from '../../drives'
-import { gpuBackend, gpuStats, nvidiaGpus, setHipOrder } from '../../gpus'
+import { gpuBackend, gpusChanged, gpuStats, nvidiaGpus, setGpuNotes, setHipOrder } from '../../gpus'
 import { getSettings, updateSettings } from '../../settings'
 import { detectGpus, detectStabilityMatrix } from '../system'
 import { fetchUv } from '../voice/engine'
@@ -191,6 +192,8 @@ interface EngineHooks {
   /** /object_info of a ComfyUI this PC runs now (the version in use), when one is online. */
   currentInfo: () => Promise<Record<string, unknown> | undefined>
   expose: () => ComfyExposeStatus
+  /** What a card's ComfyUI is started with changed (its memory check): the stopped ones take it at their next start. */
+  relaunchWith: () => Promise<void>
 }
 
 let hooks: EngineHooks | undefined
@@ -253,17 +256,64 @@ export function engineOnCpu(): boolean {
 }
 
 /**
- * GB of what the engine's PyTorch counts on card `index` that ComfyUI must leave unused so it keeps to `allowed` bytes
- * (`--reserve-vram`). A Radeon that shares the PC's memory: ROCm counts its own memory plus three quarters of what it
- * could borrow (measured on a Radeon 8060S: 96.25 GiB of its own, 107.9 counted) — models keep to what Settings →
- * GPUs lets them use. ComfyUI's own 0.6 GB for Windows is in the figure (the option replaces it).
+ * How Stitch's ComfyUI runs on a Radeon that shares the PC's memory. ROCm counts the card's own memory plus most of
+ * what it could borrow (measured on a Radeon 8060S: 96.25 GiB of its own, 107.9 counted) — but one program gets only
+ * part of the card's own memory before AMD's runtime takes the PC's instead (`checkOwnRoom` measures it). So its
+ * ComfyUI leaves unused what it can't really have (`reserveGb` → `--reserve-vram`: PyTorch's count, less the own
+ * memory a program gets, less what Settings → GPUs lets it borrow), and where taking the card's memory up front works
+ * (`hold`) it does that before a render and plans with those blocks.
  */
-export function engineReserveGb(index: number, allowed: number): number | undefined {
+export function engineCard(g: GpuLive): EngineCard | undefined {
   const cur = installedEngine()
-  if (!cur || torchKind(cur.torch) !== 'rocm') return undefined
-  const counted = cur.deviceMem?.[index]
-  if (!counted || counted - allowed < 2 ** 29) return undefined
-  return Math.round(((counted - allowed) / 2 ** 30 + 0.6) * 10) / 10
+  // Stitch's own ComfyUI on AMD's PyTorch only: another ComfyUI (the user's own) runs as it's set up.
+  if (!cur || torchKind(cur.torch) !== 'rocm' || !g.integrated || g.memOwn === undefined || !bundledComfy()) return undefined
+  const check = roomFor(cur, g)
+  // A small share (nothing set aside to speak of): no limit of Stitch's — the driver decides, as before.
+  if (!g.memLimit) return check ? { hold: false, check } : undefined
+  const borrow = Math.max(0, g.memTotal - g.memOwn)
+  const counted = cur.deviceMem?.[g.index]
+  const hold = holdsCard(check) && keepOnCard()
+  const seen = check && !hold ? { ...check, blocks: undefined } : check
+  return { reserveGb: counted ? torchReserveGb(counted, g.memOwn, borrow, roomOf(check)) : undefined, hold, budget: cardBudget(g.memOwn, borrow, seen), check }
+}
+
+export interface EngineCard {
+  /** `--reserve-vram` for its ComfyUI. */
+  reserveGb?: number
+  /** Its ComfyUI takes the card's memory in blocks before a render (`stitch_card`). */
+  hold: boolean
+  /** Bytes its ComfyUI can really hold. */
+  budget?: number
+  check?: TorchRoomCheck
+}
+
+/** Settings → GPUs → Keep models on the card (on unless switched off); `STITCH_COMFY_CARD=off|on` in dev. */
+function keepOnCard(): boolean {
+  const env = process.env.STITCH_COMFY_CARD?.trim().toLowerCase()
+  if (env === 'off' || env === '0') return false
+  if (env === 'on' || env === '1') return true
+  return getSettings().gpu.keepOnCard !== false
+}
+
+/** The check of this card, when it's still about the card as it is (same memory set aside, same PyTorch). */
+function roomFor(cur: ComfyEngineInstalled, g: { index: number; memOwn?: number; memShared?: number }): TorchRoomCheck | undefined {
+  const c = cur.ownRoom?.find((c) => c.index === g.index)
+  return g.memOwn !== undefined && roomCheckFits(c, g.memOwn, g.memShared ?? 0, cur.torch) ? c : undefined
+}
+
+const gb = (n: number): string => (n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)
+
+/** What the list of cards says about one (`gpus.ts setGpuNotes`): what ComfyUI can hold there, and why. */
+function cardNote(g: GpuLive): Partial<GpuLive> {
+  const card = engineCard(g)
+  const c = card?.check
+  if (!card || !c || g.memOwn === undefined) return {}
+  const out: Partial<GpuLive> = { ...(card.budget !== undefined && card.budget < g.memTotal - 2 ** 30 ? { memComfy: card.budget } : {}), ...(holdsCard(c) ? { comfyHold: true } : {}) }
+  if (c.ceiling === null) return out
+  const part = `AMD’s runtime gives one program ${gb(c.ceiling)} GB of this card’s own ${gb(g.memOwn)} GB before it starts taking the PC’s memory instead.`
+  if (card.hold) return { ...out, comfyNote: `${part} ComfyUI takes ${gb(c.blocks!.reduce((a, b) => a + b, 0))} GB of the card up front when a render starts, so its models stay on the card; Free GPU memory gives it back.` }
+  if (holdsCard(c)) return { ...out, comfyNote: `${part} Keep models on the card is off, so ComfyUI keeps to that.` }
+  return { ...out, comfyNote: `${part} ComfyUI keeps to that${c.blocksNote ? ` (taking more up front didn’t work here: ${c.blocksNote})` : ''}.` }
 }
 
 export function engineChanged(): void {
@@ -357,7 +407,7 @@ function killChild(): void {
 }
 
 /** A command, its output in the engine log; resolves with stdout. */
-function runLogged(cmd: string, args: string[], opts: { cwd?: string; quiet?: boolean; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
+function runLogged(cmd: string, args: string[], opts: { cwd?: string; quiet?: boolean; timeoutMs?: number; env?: NodeJS.ProcessEnv; anyExit?: boolean } = {}): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     if (canceled) return reject(new Error('Canceled'))
     if (!opts.quiet) logLine(`$ ${parsePath(cmd).base} ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`)
@@ -391,7 +441,7 @@ function runLogged(cmd: string, args: string[], opts: { cwd?: string; quiet?: bo
       if (timer) clearTimeout(timer)
       if (child === proc) child = null
       if (canceled) return reject(new Error('Canceled'))
-      if (code === 0) return resolvePromise(out)
+      if (code === 0 || opts.anyExit) return resolvePromise(out)
       const hint = tail.filter((l) => /error|failed|not found|denied|No solution|unsatisf|because|Traceback|Exception/i.test(l)).slice(-2).join(' · ')
       reject(new Error(`${parsePath(cmd).base} exited with code ${code}${hint ? ` — ${hint}` : ''}`))
     })
@@ -713,6 +763,8 @@ export function installEngine(opts: { dir?: string } = {}): Promise<void> {
     if (getSettings().comfyEngine?.use === 'external') updateSettings({ comfyEngine: { use: 'bundled' } })
     if (getSettings().comfyEngine?.install) updateSettings({ comfyEngine: { install: false } })
     await hooks?.installed()
+    // A card that shares the PC's memory: how much of it ComfyUI can hold is measured once it's up.
+    scheduleRoomCheck(20_000)
   })
 }
 
@@ -1091,6 +1143,7 @@ async function switchTorch(uv: string, want: TorchBuild, cur: ComfyEngineInstall
       writeConstraints(t)
       const { extras: _extras, gpuSeen: _seen, devices: _devices, deviceMem: _mem, hip: _hip, ...rest } = cur
       writeJson(currentFile(), { ...rest, format: FORMAT, ...torchFacts(t, fit.extras), ...(before ? { torchBefore: before } : {}) })
+      scheduleRoomCheck(60_000) // another PyTorch: its runtime may give a program more, or less, of the card
       return t
     } catch (err) {
       if (before) {
@@ -1210,6 +1263,11 @@ export function initEngine(): void {
   void refreshBackend()
   // A PyTorch that didn't see the card when it was checked (an old driver): looked at again, so a driver update is enough.
   setTimeout(() => void recheckGpu(), 25_000).unref()
+  // A card that shares the PC's memory: what ComfyUI can hold there goes into the list of cards, and is measured
+  // once per PyTorch and per split of the memory (a minute with ComfyUI stopped, while nothing renders).
+  setGpuNotes(cardNote)
+  scheduleRoomCheck(45_000)
+  setInterval(() => void autoRoomCheck(), 6 * 60 * 60_000).unref()
   setTimeout(autoUpdateTick, 3 * 60_000).unref()
   setInterval(autoUpdateTick, 6 * 60 * 60_000).unref()
   setTimeout(autoTorchTick, 4 * 60_000).unref()
@@ -1245,6 +1303,161 @@ async function recheckGpu(): Promise<void> {
   } catch {
     /* next start */
   }
+}
+
+// ─── A card that shares the PC's memory: how much of its own one program gets ──
+//
+// AMD's ROCm runtime for Windows (ROCclr's PAL backend — palmemory.cpp `Memory::create`) takes a program's memory from
+// the PC instead of the card once the program holds more than 98 % of one of the card's two memory regions — the
+// smaller when both exist. A Radeon 8060S with 96 GB set aside has them as 64 + 32 GB: 31.4 GB a program, measured.
+// The test is made before each block on what the program holds then, so two big blocks asked for up front both come
+// from the card. `resources/comfy-nodes/stitch_card/room_check.py` measures the ceiling here and proves the blocks;
+// ComfyUI's node of the same folder takes them before a render.
+
+function cardScript(): string | undefined {
+  const dirs = app.isPackaged ? [join(process.resourcesPath, 'comfy-nodes')] : [join(app.getAppPath(), 'resources', 'comfy-nodes'), join(__dirname, '../../resources/comfy-nodes'), join(process.cwd(), 'resources', 'comfy-nodes')]
+  const d = dirs.find((d) => existsSync(join(d, 'stitch_card', 'room_check.py')))
+  return d ? join(d, 'stitch_card', 'room_check.py') : undefined
+}
+
+interface RoomLine {
+  phase: string
+  step?: string
+  done?: boolean
+  ok?: boolean
+  ceiling?: number | null
+  factor?: number | null
+  held?: number
+  sizes?: number[]
+  stopped?: number
+  counted?: number
+  note?: string | null
+}
+
+/** One run of the check; its last line (a run the driver ended still says how far it got). */
+async function runRoom(args: string[]): Promise<RoomLine | undefined> {
+  const script = cardScript()
+  if (!script) return undefined
+  const out = await runLogged(venvPython(), ['-I', script, ...args], { quiet: true, timeoutMs: 5 * 60_000, anyExit: true })
+  const lines = out.split(/\r?\n/).filter((l) => l.startsWith('@@room '))
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      return JSON.parse(lines[i].slice(7)) as RoomLine
+    } catch {
+      /* a cut-off line: the one before */
+    }
+  }
+  return undefined
+}
+
+/** The cards whose check is due: never made, or made for another split of the memory or another PyTorch. */
+async function roomDue(force: boolean): Promise<GpuLive[]> {
+  const cur = installedEngine()
+  if (!cur || torchKind(cur.torch) !== 'rocm' || cur.gpuSeen === false || !bundledComfy() || !cardScript()) return []
+  if (/^(off|0)$/i.test(process.env.STITCH_COMFY_ROOM_CHECK ?? '')) return []
+  const gpus = await gpuStats().catch(() => [] as GpuLive[])
+  return gpus.filter((g) => g.vendor === 'amd' && g.integrated && (g.memOwn ?? 0) >= OWN_ENOUGH && (force || !roomFor(cur, g)))
+}
+
+/** With this little of the card's own memory free something else is on it (a text model): the check waits. */
+const ROOM_FREE = 0.7
+
+/**
+ * Measure one card (ComfyUIs stopped by the caller). Undefined = not now (the card is in use).
+ * The second block is tried smaller until the driver gives it from the card: each try is its own program.
+ */
+async function measureRoom(g: GpuLive, torch: string, force: boolean): Promise<TorchRoomCheck | undefined> {
+  gpusChanged()
+  const now = (await gpuStats().catch(() => [] as GpuLive[])).find((x) => x.index === g.index) ?? g
+  const own = now.memOwn ?? 0
+  const free = own - (now.memOwnUsed ?? 0)
+  if (free < own * ROOM_FREE && !force) return undefined
+  const giB = (n: number): string => (n / 2 ** 30).toFixed(2)
+  const check: TorchRoomCheck = { index: g.index, own, shared: now.memShared ?? 0, torch, ceiling: null, held: 0, at: Date.now() }
+  const c = await runRoom(['ceiling', '--device', String(g.index), '--limit', giB(free - CARD_MARGIN)])
+  if (!c?.done) return { ...check, note: `the check stopped${c?.step ? ` (${c.step}${c.held ? ` at ${gb(c.held)} GB` : ''})` : ''}` }
+  check.held = c.held ?? 0
+  if (c.note) check.note = c.note
+  if (typeof c.ceiling !== 'number') {
+    logLine(`Models can use all of ${shortGpuName(g.name)}’s own memory (${gb(check.held)} GB held by one program, none of it borrowed)`)
+    return check
+  }
+  check.ceiling = c.ceiling
+  if (c.factor && c.factor > 1) check.factor = c.factor
+  logLine(`AMD’s runtime gives one program ${gb(c.ceiling)} GB of ${shortGpuName(g.name)}’s own ${gb(own)} GB, then takes the PC’s memory`)
+  if (own - c.ceiling < 6 * 2 ** 30) return check
+  const first = c.ceiling - 2 ** 30
+  const top = free - CARD_MARGIN - first - 2 ** 30
+  for (const share of [1, 0.9, 0.8, 0.65, 0.5]) {
+    const second = top * share
+    if (second < 4 * 2 ** 30) break
+    const r = await runRoom(['blocks', '--device', String(g.index), '--first', giB(first), '--second', giB(second)])
+    if (r?.done && r.ok && r.sizes?.length === 2) {
+      check.blocks = r.sizes
+      delete check.blocksNote
+      logLine(`✓ Taken up front it gives ${gb(r.sizes[0] + r.sizes[1])} GB (${gb(r.sizes[0])} + ${gb(r.sizes[1])}) — ComfyUI does that before a render, so models stay on the card`)
+      break
+    }
+    check.blocksNote = r?.note ?? `the check stopped${r?.step ? ` at “${r.step}”` : ''}`
+    logLine(`  ${gb(first)} + ${gb(second)} GB up front: ${check.blocksNote}`)
+    if (r?.done && r.stopped === 0) break
+  }
+  return check
+}
+
+let roomTries = 0
+let roomTimer: NodeJS.Timeout | undefined
+
+/**
+ * The check, for every card it's due for (`force` = again, whatever is kept): ComfyUIs stop for it — it needs the card
+ * to itself for a minute — and start again with what it found.
+ */
+export function checkOwnRoom(force = false): Promise<void> {
+  return queued('updating', async () => {
+    const due = await roomDue(force)
+    if (!due.length) return
+    stepper(['Memory'])('Measuring how much of the card’s memory models can use')
+    let waiting = false
+    await withComfyStopped(async () => {
+      await sleep(2500) // the card's memory is free once the ComfyUIs are gone
+      for (const g of due) {
+        const cur = installedEngine()
+        if (!cur) return
+        const found = await measureRoom(g, cur.torch ?? '', force)
+        if (!found) {
+          waiting = true
+          logLine(`${shortGpuName(g.name)} is in use — measuring its memory later`)
+          continue
+        }
+        const now = installedEngine()
+        if (!now) return
+        writeJson(currentFile(), { ...now, format: FORMAT, ownRoom: [...(now.ownRoom ?? []).filter((c) => c.index !== g.index), found] })
+      }
+      gpusChanged()
+      await hooks?.relaunchWith().catch(() => {})
+    })
+    if (waiting && !force) scheduleRoomCheck(20 * 60_000)
+  })
+}
+
+function scheduleRoomCheck(ms: number): void {
+  if (roomTimer) clearTimeout(roomTimer)
+  roomTimer = setTimeout(() => {
+    roomTimer = undefined
+    void autoRoomCheck()
+  }, ms)
+  roomTimer.unref()
+}
+
+/** By itself: only while nothing renders and nothing else of the engine runs; a card in use is asked again later. */
+async function autoRoomCheck(): Promise<void> {
+  if (!(await roomDue(false)).length) return
+  if (busy || hooks?.rendering()) {
+    if (++roomTries <= 12) scheduleRoomCheck(15 * 60_000)
+    return
+  }
+  if (++roomTries > 12) return
+  await checkOwnRoom().catch(() => {})
 }
 
 /** Quit: no half-done step keeps running. */
