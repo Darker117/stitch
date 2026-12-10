@@ -37,6 +37,8 @@ import { comfyLogs, comfyServices, initNodeComfy, runningComfyPort, startComfyFo
 import { initNodeModels, MODEL_OPS, receiveModel } from './node-models'
 import { initNodeVoice, receiveVoiceFile, shutdownNodeVoice, stopNodeVoice, VOICE_OPS, voiceServices, voiceTunnelPort } from './node-voice'
 import { pipeBoth, splice } from './tunnel'
+import { initNodeSync, SYNC_OPS, syncFileHttp, syncModelHttp } from './sync/node-sync'
+import { applyGpuLayout } from '../services/comfy'
 
 export interface NodeCtx {
   ip: string
@@ -314,6 +316,8 @@ const OPS: Record<string, Op> = {
   ...VOICE_OPS,
   ...LLAMA_OPS,
   ...WIFI_OPS,
+  // Content sync, once the main's user turned it on (and this PC's user hasn't turned it off) — sync/node-sync.ts.
+  ...SYNC_OPS,
   unlink: (m) => {
     revokeMain(m.id)
     return null
@@ -477,6 +481,26 @@ export async function nodeHttp(req: IncomingMessage, res: ServerResponse, ctx: N
     await receiveBuildFile(req, res, url)
     return true
   }
+  if (url.pathname === '/api/node/sync/file' && (req.method === 'GET' || req.method === 'PUT')) {
+    const main = mainForToken(bearer(req))
+    if (!main) {
+      ctx.limiter.fail(ctx.ip)
+      json(res, 401, { error: 'Not linked' })
+      return true
+    }
+    await syncFileHttp(req, res, url, main)
+    return true
+  }
+  if (url.pathname === '/api/node/sync/model' && req.method === 'GET') {
+    const main = mainForToken(bearer(req))
+    if (!main) {
+      ctx.limiter.fail(ctx.ip)
+      json(res, 401, { error: 'Not linked' })
+      return true
+    }
+    syncModelHttp(req, res, url, main)
+    return true
+  }
   if (url.pathname === '/api/node/voice-file' && req.method === 'PUT') {
     const main = mainForToken(bearer(req))
     if (!main) {
@@ -570,6 +594,15 @@ export function initNode(onChange: () => void): void {
     onlineMains: () => conns.size,
     services: pushServices,
     nodeName
+  })
+  initNodeSync({
+    send: (mainId, msg) => {
+      for (const c of conns) if (c.main.id === mainId) send(c, msg)
+    },
+    online: onlineMainIds,
+    nodeName,
+    changed: () => changed(),
+    applyGpu: () => applyGpuLayout()
   })
 }
 

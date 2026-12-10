@@ -136,9 +136,30 @@ function hereInstead(engine: LocalEngineId, why: string): { note: string } {
 
 type Routed = { audio: (path: string, body: Record<string, unknown>) => Promise<{ bytes: Uint8Array; info: Record<string, string> }> } | { note?: string } | null
 
+/**
+ * Voice on automatic and an engine this PC doesn't have: a linked PC in the GPU pool that has it installed runs it
+ * (its biggest GPU the model fits) — a linked PC's tools work from here like this PC's own.
+ */
+function borrowFor(engine: LocalEngineId, model?: string): NodeGpu | undefined {
+  const need = needFor(model)
+  let best: { t: NodeGpu; mem: number } | undefined
+  for (const r of getSettings().gpu.remote ?? []) {
+    const l = linkOf(r.node)
+    if (!l?.online || !statuses.get(r.node)?.engines[engine as VoiceLocalEngine]?.installed) continue
+    const g = gpuOf(l, r.gpu)
+    if (!g || g.shared === false || g.memTotal < need) continue
+    if (!best || g.memTotal > best.mem) best = { t: { node: r.node, gpu: r.gpu }, mem: g.memTotal }
+  }
+  return best?.t
+}
+
 async function route(engine: LocalEngineId, model?: string): Promise<Routed> {
-  const t = voiceTarget()
-  if (!t) return null
+  let t = voiceTarget()
+  if (!t) {
+    if (engineInstalled(engine)) return null
+    t = borrowFor(engine, model)
+    if (!t) return null
+  }
   let l = linkOf(t.node)
   if (!l) return hereInstead(engine, 'The PC voice is set to isn’t linked any more')
   // A node that is reconnecting gets a moment before the request runs here instead.
@@ -532,7 +553,8 @@ async function summary(engine: LocalEngineId): Promise<{ ok: boolean; message: s
 }
 
 function engineOnNode(engine: LocalEngineId): { name: string; installed: boolean } | undefined {
-  const t = voiceTarget()
+  // On automatic: a linked PC that has an engine this PC lacks makes it usable here (`borrowFor`).
+  const t = voiceTarget() ?? (engineInstalled(engine) ? undefined : borrowFor(engine))
   if (!t) return undefined
   const l = linkOf(t.node)
   return { name: l?.rec.name ?? 'Linked PC', installed: !!statuses.get(t.node)?.engines[engine as VoiceLocalEngine]?.installed }

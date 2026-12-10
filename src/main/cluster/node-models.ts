@@ -58,7 +58,7 @@ function target(folderArg: unknown, nameArg: unknown): { folder: string; name: s
 }
 
 /** An existing file (or its `.part`) in one of this PC's roots for `folder`, by its ComfyUI name. */
-function existing(folderArg: unknown, nameArg: unknown, partial: boolean): string | undefined {
+export function existing(folderArg: unknown, nameArg: unknown, partial: boolean): string | undefined {
   const folder = String(folderArg ?? '')
   const rel = String(nameArg ?? '')
   if (!(folder in LAYOUT)) throw new Error('Unknown models folder')

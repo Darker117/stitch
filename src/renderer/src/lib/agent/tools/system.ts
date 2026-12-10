@@ -3,12 +3,13 @@
 // PCs), starting / stopping ComfyUI, the text engine and the voice engine, freeing GPU memory, installing what a
 // recipe needs, updates and Wallpaper Engine wallpapers. Anything that stops, unloads, downloads or restarts asks
 // for the user's yes first.
-import { Cpu, Download, Gauge, Microchip, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
+import { ArrowLeftRight, Cpu, Download, Gauge, Microchip, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
 import type { LlamaModelLoad, ThemeSettings, UpdateState } from '@shared/types'
 import { strataOf, type StrataInstallRequest, type StrataStatus } from '@shared/strata'
 import { modelTips } from '@shared/model-tips'
 import { withModelLoad } from '@shared/llama'
 import { poolRam, poolSummary, type PoolDevice } from '@shared/pool'
+import type { SyncChoice, SyncCounts, SyncView } from '@shared/cluster-sync'
 import { invoke } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
 import { isPhone } from '@/lib/platform'
@@ -710,6 +711,100 @@ export const tools: AppTool[] = [
         return ok({ device: brief(next) })
       }
       return fail('action is list, set, add or remove.')
+    }
+  },
+  {
+    spec: {
+      name: 'content_sync',
+      group: 'system',
+      description:
+        'Content sync between linked PCs (Settings → Computers): the main and a node it’s linked to hold the same stories, characters, chats, library media (thumbnails and files), songs, timelines, productions, settings for pictures and the profile — and, when switched on, the same model files and LoRAs — kept in step both ways as either side changes them; the main also sets the node’s GPU layout, and renders on the node’s GPUs show up on the main like its own. Deletes on either side go to the other side’s Trash; an edit that loses to a newer one on the other PC is kept there as an older copy. list = every linked PC’s sync state (what it’s doing, what went over, files and model files still on their way, notes). preview (pc) = what each PC holds before the first sync. start (pc, keep: "merge" = both PCs’ content kept and joined (nothing lost — the default), "main" = this PC’s content wins and the node’s own goes to its Trash, "node" = the node’s wins and this PC’s own goes to the Trash) — always the user’s yes first; main / node only when they named that choice. stop (pc) = stop syncing (what’s there stays on both). now (pc) = sync at once. models (pc, on) = model files and LoRAs too (can copy hundreds of GB — ask first). On a node: list shows each main; allow (pc) lets a main sync again after stop turned it off here.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'preview', 'start', 'stop', 'now', 'models', 'allow'] },
+          pc: { type: 'string', description: 'The other PC: its name or id.' },
+          keep: { type: 'string', enum: ['merge', 'main', 'node'], description: 'start: whose content to keep on the first sync.' },
+          on: { type: 'boolean', description: 'models: sync model files and LoRAs too.' },
+          models: { type: 'boolean', description: 'start: model files and LoRAs too (default true — say how much each PC has before asking).' },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Checking content sync', done: 'Checked content sync', icon: ArrowLeftRight, detail: 'action' },
+    run: async (args, ctx) => {
+      const action = str(args.action)
+      const status = await invoke('cluster:status')
+      const views = await invoke('cluster:sync')
+      const peers = status.role === 'main' ? status.nodes.map((n) => ({ id: n.id, name: n.name })) : status.node.mains.map((m) => ({ id: m.id, name: m.name }))
+      const brief = (v: SyncView): Record<string, unknown> => ({
+        pc: v.peerName,
+        id: v.peerId,
+        on: v.on,
+        state: v.phase,
+        ...(v.choice ? { first_sync_kept: v.choice } : {}),
+        ...(v.activity ? { doing: v.activity } : {}),
+        ...(v.error ? { error: v.error } : {}),
+        ...(v.lastAt ? { last_synced: new Date(v.lastAt).toLocaleString() } : {}),
+        sent: { documents: v.docsSent, files: v.filesSent, size: gb(v.bytesSent) ?? '0 GB' },
+        received: { documents: v.docsGot, files: v.filesGot, size: gb(v.bytesGot) ?? '0 GB' },
+        ...(v.filesPending ? { files_on_their_way: v.filesPending, left: gb(v.bytesPending) } : {}),
+        model_files: v.models ? (v.modelsPending ? `on, ${v.modelsPending} still copying` : 'on') : 'off',
+        ...(v.held ? { waiting_for_renders: v.held } : {}),
+        ...(v.conflicts ? { older_copies_kept_in_trash: v.conflicts } : {}),
+        ...(v.notes.length ? { notes: v.notes } : {})
+      })
+      if (action === 'list') {
+        if (!peers.length) return ok({ role: status.role, note: status.role === 'main' ? 'No linked PCs — link one in Settings → Computers first.' : 'No main has linked this PC.' })
+        return ok({ role: status.role, pcs: peers.map((p) => { const v = views.find((x) => x.peerId === p.id); return v ? brief(v) : { pc: p.name, id: p.id, on: false } }) })
+      }
+      const peer = lookup(peers, args.pc, (x) => x.name) ?? (peers.length === 1 && !str(args.pc) ? peers[0] : undefined)
+      if (!peer) return fail(peers.length ? `No linked PC "${str(args.pc)}" — list shows them.` : 'No linked PCs yet.')
+      if (action === 'allow') {
+        if (status.role !== 'node') return fail('allow is for a node: a main turns sync on with start.')
+        await invoke('cluster:syncAllow', peer.id)
+        return ok({ allowed: peer.name })
+      }
+      if (action === 'stop') {
+        if (!confirmed(args, ctx, 'caution')) return askFirst(`Stopping content sync with ${peer.name}`, 'leaves what each PC has where it is; changes stop going across until it’s turned on again')
+        await invoke('cluster:syncStop', peer.id)
+        return ok({ stopped: peer.name })
+      }
+      if (status.role !== 'main') return fail('Sync is started and run from the main PC.')
+      if (action === 'preview') {
+        const pv = await invoke('cluster:syncPreview', peer.id)
+        const counts = (c: SyncCounts): Record<string, unknown> => ({ stories: c.stories, characters: c.characters, chats: c.chats, media: c.media, songs: c.songs, other: c.other, model_files: c.models, model_size: gb(c.modelBytes) ?? '0 GB' })
+        return ok({ this_pc: counts(pv.local), [pv.peerName]: counts(pv.remote), on_both_the_same: pv.same, on_both_but_different: pv.differ, note: 'merge keeps everything (the newer of two differing copies wins, the older goes to the Trash as a copy); main / node replace the other side’s own content (it goes to that PC’s Trash).' })
+      }
+      if (action === 'start') {
+        const keep = (str(args.keep) || 'merge') as SyncChoice
+        if (!['merge', 'main', 'node'].includes(keep)) return fail('keep is merge, main or node.')
+        const what =
+          keep === 'merge'
+            ? 'joins both PCs’ content and keeps it in step from now on — nothing is lost'
+            : keep === 'main'
+              ? `makes ${peer.name} hold exactly this PC’s content: its own stories, characters, chats and media that this PC doesn’t have go to its Trash`
+              : `makes this PC hold exactly ${peer.name}’s content: this PC’s own stories, characters, chats and media that it doesn’t have go to the Trash`
+        // Always the user's yes, whatever the approval mode: it moves a whole PC's content.
+        const models = args.models !== false
+        if (args.confirm !== true) return askFirst(`Syncing content with ${peer.name} (${keep}${models ? ', model files too' : ''})`, `${what}; ${models ? 'model files and LoRAs either PC lacks are copied over (preview says how many and how big); ' : ''}it also lets this PC set ${peer.name}’s GPU layout`)
+        const v = await invoke('cluster:syncStart', peer.id, keep, { models })
+        return ok({ started: brief(v) })
+      }
+      const v = views.find((x) => x.peerId === peer.id)
+      if (!v?.on) return fail(`Content sync with ${peer.name} is off — start turns it on.`)
+      if (action === 'now') {
+        await invoke('cluster:syncNow', peer.id)
+        return ok({ syncing: peer.name })
+      }
+      if (action === 'models') {
+        if (typeof args.on !== 'boolean') return ok({ model_files: v.models })
+        if (args.on && args.confirm !== true) return askFirst(`Syncing model files with ${peer.name}`, 'copies every model and LoRA one PC has and the other doesn’t — it can be hundreds of GB and takes the room on both drives')
+        await invoke('cluster:syncModels', peer.id, args.on)
+        return ok({ model_files: args.on })
+      }
+      return fail('action is list, preview, start, stop, now, models or allow.')
     }
   },
   {

@@ -140,6 +140,19 @@ export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
 }
 
 /**
+ * Top-level settings replaced whole (content sync from a linked PC): each key in `keys` takes its value from `values`,
+ * or goes when `values` has none — a merge would keep what the other PC removed.
+ */
+export function replaceSettingKeys(values: Record<string, unknown>, keys: readonly string[]): AppSettings {
+  const out = { ...(getSettings() as unknown as Record<string, unknown>) }
+  for (const k of keys) {
+    if (values[k] === undefined) delete out[k]
+    else out[k] = values[k]
+  }
+  return save(merge(defaults(), out) as AppSettings)
+}
+
+/**
  * The settings put back to an earlier state (a restore point): the defaults under it — so settings that are newer than
  * it get their defaults — with `keep` (dotted paths: folders, network access, linked PCs) as they are now.
  */

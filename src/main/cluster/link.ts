@@ -1,7 +1,8 @@
 // Main side of a link: one authenticated control WebSocket to the node (requests, hardware and
 // service updates), reconnecting on its own, plus local tunnels to the node's ComfyUI / rpc-server.
-import { createReadStream } from 'node:fs'
+import { createReadStream, createWriteStream, mkdirSync, renameSync, statSync } from 'node:fs'
 import { request } from 'node:http'
+import { basename, dirname } from 'node:path'
 import { Transform } from 'node:stream'
 import { app } from 'electron'
 import WebSocket from 'ws'
@@ -227,6 +228,7 @@ export class NodeLink {
         break
       case 'dl':
       case 'voice':
+      case 'sync':
         this.hooks.push?.(this, msg)
         break
       case 'res': {
@@ -289,6 +291,100 @@ export class NodeLink {
   putBuild(f: { path: string; tag: string; name: string; size: number; sha256?: string }, onSent: (bytes: number) => void): { done: Promise<void>; abort: () => void } {
     const q = new URLSearchParams({ tag: f.tag, name: f.name, size: String(f.size), ...(f.sha256 ? { sha256: f.sha256 } : {}) })
     return this.upload(`/api/node/llama-file?${q}`, { path: f.path, size: f.size, offset: 0 }, onSent)
+  }
+
+  /** A file a synced document points at, to the node (content sync), from byte `offset` (a resume). */
+  putSyncFile(f: { token: string; path: string; size: number; offset: number }, onSent: (bytes: number) => void): { done: Promise<void>; abort: () => void } {
+    const q = new URLSearchParams({ t: f.token, size: String(f.size), offset: String(f.offset) })
+    return this.upload(`/api/node/sync/file?${q}`, f, onSent)
+  }
+
+  /**
+   * A file a synced document points at, from the node into `dest` (content sync): written to `<dest>.part` and
+   * resumed from what that holds, renamed once whole. Resolves with its size.
+   */
+  getSyncFile(token: string, dest: string, onGot: (bytes: number) => void, signal?: AbortSignal): Promise<number> {
+    return this.download(`/api/node/sync/file?${new URLSearchParams({ t: token })}`, dest, onGot, signal)
+  }
+
+  /** A model file from the node into `dest` (model sync) — the same way: `<dest>.part`, resumed, renamed once whole. */
+  getSyncModel(folder: string, name: string, dest: string, onGot: (bytes: number) => void, signal?: AbortSignal): Promise<number> {
+    return this.download(`/api/node/sync/model?${new URLSearchParams({ folder, name })}`, dest, onGot, signal)
+  }
+
+  private download(path: string, dest: string, onGot: (bytes: number) => void, signal?: AbortSignal): Promise<number> {
+    if (!this.address) return Promise.reject(new Error(`${this.rec.name} is offline`))
+    const part = `${dest}.part`
+    let offset = 0
+    try {
+      offset = statSync(part).size
+    } catch {
+      /* none yet */
+    }
+    mkdirSync(dirname(dest), { recursive: true })
+    return new Promise<number>((resolve, reject) => {
+      const req = request({
+        host: host(this.address!).replace(/^\[|\]$/g, ''),
+        port: this.rec.port,
+        method: 'GET',
+        path,
+        headers: { ...this.headers(), ...(offset > 0 ? { Range: `bytes=${offset}-` } : {}) }
+      })
+      let lastMoved = Date.now()
+      const watch = setInterval(() => {
+        if (Date.now() - lastMoved > 30_000) req.destroy(new Error(`${this.rec.name} stopped answering`))
+      }, 5000)
+      const fail = (err: Error): void => {
+        clearInterval(watch)
+        reject(err)
+      }
+      signal?.addEventListener('abort', () => req.destroy(new Error('Canceled')), { once: true })
+      req.on('error', fail)
+      req.on('response', (res) => {
+        if (res.statusCode !== 200 && res.statusCode !== 206) {
+          let body = ''
+          res.on('data', (c: Buffer) => (body += c.toString()))
+          res.on('end', () => {
+            let msg = `${this.rec.name} answered ${res.statusCode}`
+            try {
+              msg = (JSON.parse(body) as { error?: string }).error ?? msg
+            } catch {
+              /* not json */
+            }
+            fail(Object.assign(new Error(msg), { status: res.statusCode }))
+          })
+          return
+        }
+        const total = Number(res.headers['x-stitch-size'])
+        // A whole file sent (no resume there): start the part over.
+        const append = res.statusCode === 206 && offset > 0
+        const out = createWriteStream(part, { flags: append ? 'a' : 'w' })
+        let got = append ? offset : 0
+        res.on('data', (chunk: Buffer) => {
+          got += chunk.length
+          lastMoved = Date.now()
+          onGot(chunk.length)
+        })
+        res.on('error', (err) => {
+          out.close()
+          fail(err)
+        })
+        out.on('error', fail)
+        out.on('finish', () => {
+          clearInterval(watch)
+          try {
+            const have = statSync(part).size
+            if (Number.isFinite(total) && have !== total) return reject(new Error(`The copy of ${basename(dest)} is incomplete (${have} of ${total} bytes)`))
+            renameSync(part, dest)
+            resolve(have)
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)))
+          }
+        })
+        res.pipe(out)
+      })
+      req.end()
+    })
   }
 
   private upload(path: string, f: { path: string; size: number; offset: number }, onSent: (bytes: number) => void): { done: Promise<void>; abort: () => void } {

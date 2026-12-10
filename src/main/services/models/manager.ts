@@ -16,7 +16,7 @@ import { existsSoon } from '../../drives'
 import { basesForComfy, comfyYamlFor, comfyYamlRoots, inside, insideRoots, knownBase, LAYOUT, MODEL_EXT, modelBases, modelRoots, modelsHome, normalizeBase } from './home'
 import { cachedLibrary, listLocal, stemOf } from './library'
 
-const SIDECARS = ['.cm-info.json', '.civitai.info', '.preview.jpeg', '.preview.jpg', '.preview.png', '.preview.webp', '.preview.gif', '.preview.mp4', '.preview.webm', '.sha256']
+export const SIDECARS = ['.cm-info.json', '.civitai.info', '.preview.jpeg', '.preview.jpg', '.preview.png', '.preview.webp', '.preview.gif', '.preview.mp4', '.preview.webm', '.sha256']
 
 const voiceModelsDir = (): string => join(app.getPath('userData'), 'voice-engine', 'hf')
 

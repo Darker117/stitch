@@ -33,6 +33,11 @@ export interface StoredMain {
   createdAt: number
   lastSeenAt?: number
   lastAddress?: string
+  /**
+   * Content sync with this main (cluster/sync): `on` = the main syncs with this PC (it says so when it starts or
+   * stops), `refused` = this PC's user turned it off here (the main's requests are refused until they allow it again).
+   */
+  sync?: { on?: boolean; choice?: 'main' | 'node' | 'merge'; since?: number; refused?: boolean; lastAt?: number }
 }
 
 interface ClusterFile {
@@ -142,6 +147,14 @@ export function mainForToken(token: string | undefined | null): StoredMain | und
   if (!token || token.length < 20) return undefined
   const h = hashToken(token)
   return load().mains.find((m) => sameHash(m.tokenHash, h))
+}
+
+export function patchMain(id: string, patch: Partial<Pick<StoredMain, 'sync'>>): StoredMain | undefined {
+  const m = load().mains.find((x) => x.id === id)
+  if (!m) return undefined
+  Object.assign(m, patch)
+  save()
+  return m
 }
 
 export function touchMain(id: string, address?: string): void {

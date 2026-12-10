@@ -323,6 +323,15 @@ export function GpuSettings(): React.JSX.Element {
 
   return (
     <div className="space-y-8">
+      {settings.cluster?.role === 'node' && settings.cluster.managedBy && (
+        <div className="flex items-start gap-3 rounded-2xl border border-line bg-white/[0.02] p-3.5 text-[12px] leading-relaxed text-fg-2">
+          <Server className="mt-0.5 size-4 shrink-0 text-accent" />
+          <span>
+            <b className="text-fg">{settings.cluster.managedBy.name}</b> sets this PC’s GPU layout — which GPUs Stitch uses here and which work each one takes. Change it on {settings.cluster.managedBy.name}, in Settings → GPUs; changes made here are replaced when it sends its layout again. Turn content sync off in Settings → Computers to set it here.
+          </span>
+        </div>
+      )}
+
       <GpuMemoryPanel />
 
       <ComfyEnginePanel />

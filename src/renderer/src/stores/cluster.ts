@@ -2,6 +2,7 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import type { IncomingTransfer, ModelTransfer } from '@shared/cluster-models'
+import type { SyncView } from '@shared/cluster-sync'
 import type { ClusterStatus, LlamaStatus } from '@shared/ipc'
 import { invoke, on } from '@/lib/api'
 
@@ -12,6 +13,8 @@ interface ClusterState {
   transfers: ModelTransfer[]
   /** Node: what linked mains are putting on this PC (see useIncoming). */
   incoming: IncomingTransfer[]
+  /** Content sync with each linked PC (see useSync). */
+  sync: SyncView[] | null
   set: (s: ClusterStatus) => void
   refresh: () => Promise<void>
 }
@@ -21,7 +24,8 @@ let subscribed = false
 function subscribe(set: (s: Partial<ClusterState>) => void): void {
   if (subscribed) return
   subscribed = true
-  on('cluster:changed', (status) => set({ status }))
+  on('cluster:changed', (status) => set({ status, ...(status.sync ? { sync: status.sync } : {}) }))
+  on('cluster:sync', (sync) => set({ sync }))
   on('llama:status', (llama) => set({ llama }))
   void invoke('llama:status').then((llama) => set({ llama }))
 }
@@ -31,10 +35,12 @@ export const useCluster = create<ClusterState>((set) => ({
   llama: null,
   transfers: [],
   incoming: [],
-  set: (status) => set({ status }),
+  sync: null,
+  set: (status) => set({ status, ...(status.sync ? { sync: status.sync } : {}) }),
   refresh: async () => {
     subscribe(set)
-    set({ status: await invoke('cluster:status') })
+    const status = await invoke('cluster:status')
+    set({ status, ...(status.sync ? { sync: status.sync } : {}) })
   }
 }))
 
@@ -99,4 +105,14 @@ export function useIncoming(): IncomingTransfer[] {
       .catch(() => {})
   }, [])
   return list
+}
+
+/** Content sync with one linked PC (by its id: a node on the main, a main on a node), live. */
+export function useSync(peerId: string): SyncView | undefined {
+  const list = useCluster((s) => s.sync)
+  useEffect(() => {
+    subscribe(useCluster.setState)
+    if (!useCluster.getState().sync) void invoke('cluster:sync').then((sync) => useCluster.setState({ sync })).catch(() => {})
+  }, [])
+  return useMemo(() => list?.find((v) => v.peerId === peerId), [list, peerId])
 }

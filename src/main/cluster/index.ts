@@ -17,6 +17,9 @@ import { modelsForget, modelsOnline, modelsPush, registerClusterModels } from '.
 import { registerVoiceRemote, voiceForget, voiceOnline, voicePush } from './voice-remote'
 import { closeLinkWindow, dropMains, initNode, linkWindow, nodeHttp, nodeLinkStatus, nodeName, nodeServices, nodeUpgrade, openLinkWindow, revokeMain, shutdownNode, stopAllServices } from './node'
 import { forgetNode, getNode, listNodes, saveNode } from './store'
+import { flushSync, initSyncEngine, setModelSync, startSync, stopSync, syncForget, syncNow, syncOnline, syncPreview, syncPush, syncViews } from './sync/engine'
+import { modelsChangedFor } from './sync/models'
+import { nodeSyncViews, setNodeSync } from './sync/node-sync'
 
 const links = new Map<string, NodeLink>()
 /** PCs added by address (other subnet / Tailscale), shown like discovered ones for a while. */
@@ -104,7 +107,8 @@ export function status(): ClusterStatus {
       services: nodeServices()
     },
     found: found(),
-    nodes: [...links.values()].map((l) => ({ ...l.view(), offline: nodeReadiness(l.id), wifi: wifiNotes.get(l.id) }))
+    nodes: [...links.values()].map((l) => ({ ...l.view(), offline: nodeReadiness(l.id), wifi: wifiNotes.get(l.id) })),
+    sync: role() === 'main' ? syncViews() : nodeSyncViews()
   }
 }
 
@@ -156,6 +160,7 @@ export function setWantedRemoteComfy(list: NodeGpu[], startNow: boolean): void {
 function onLinkOnline(l: NodeLink): void {
   modelsOnline(l)
   voiceOnline(l)
+  syncOnline(l)
   void offlineReady(l)
   if (getSettings().comfyAutoLaunch) autoStart = true
   if (!autoStart) return
@@ -164,7 +169,20 @@ function onLinkOnline(l: NodeLink): void {
 
 function addLink(rec: ReturnType<typeof getNode> & object): NodeLink {
   links.get(rec.id)?.close()
-  const l = new NodeLink(rec, { changed, online: onLinkOnline, push: (link, msg) => (msg.t === 'voice' ? voicePush(link, msg) : modelsPush(link, msg)) })
+  const l = new NodeLink(rec, {
+    changed,
+    online: onLinkOnline,
+    push: (link, msg) => {
+      if (msg.t === 'voice') return voicePush(link, msg)
+      if (msg.t === 'sync') return syncPush(link, msg)
+      if (msg.t === 'models') {
+        // Its model files changed: content sync looks at them at its next round.
+        modelsChangedFor(link.id)
+        syncPush(link, { t: 'sync' })
+      }
+      modelsPush(link, msg)
+    }
+  })
   links.set(rec.id, l)
   l.connect()
   // This PC's own Wi-Fi is hosted for linked PCs too (when there's no internet).
@@ -295,6 +313,7 @@ async function unlink(id: string): Promise<void> {
   forgetNodeBuild(id)
   modelsForget(id)
   voiceForget(id)
+  syncForget(id)
   l?.close()
   links.delete(id)
   forgetNode(id)
@@ -350,6 +369,24 @@ export function registerCluster(): void {
   handle('cluster:unlink', (id) => unlink(id))
   handle('cluster:revokeMain', (id) => revokeMain(id))
   registerClusterModels((id) => links.get(id))
+  // Content sync: every linked PC's library, stories, characters, chats, music, models… kept in step (sync/*).
+  initSyncEngine((id) => links.get(id), () => [...links.values()])
+  handle('cluster:sync', () => (role() === 'main' ? syncViews() : nodeSyncViews()))
+  handle('cluster:syncPreview', (id) => syncPreview(id))
+  handle('cluster:syncStart', (id, choice, opts) => startSync(id, choice, opts ?? undefined))
+  handle('cluster:syncStop', async (id) => {
+    // A main stops syncing with a node; a node turns sync with a main off here (its requests are refused).
+    if (role() === 'main') await stopSync(id)
+    else setNodeSync(id, false)
+    changed()
+  })
+  handle('cluster:syncAllow', (id) => {
+    if (role() !== 'node') throw new Error('Only a node allows a main to sync with it')
+    setNodeSync(id, true)
+    changed()
+  })
+  handle('cluster:syncNow', (id) => syncNow(id))
+  handle('cluster:syncModels', (id, on) => setModelSync(id, on))
   // Linked PCs: their builds kept here, this PC's own Wi-Fi hosted for them too when there's no internet.
   addMirrorAudience(() => links.size > 0)
   // A new build here: linked PCs say what they'd need for it before the mirror looks.
@@ -380,6 +417,7 @@ export function registerCluster(): void {
 }
 
 export function shutdownCluster(): void {
+  flushSync()
   finder.stop()
   responder.stop()
   for (const l of links.values()) l.close()

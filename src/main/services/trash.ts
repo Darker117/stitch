@@ -248,6 +248,23 @@ export function trashDoc(col: CollectionName, id: ID, opts: DbDeleteOpts = {}, e
   return true
 }
 
+/**
+ * A document's older version that lost to a newer edit (content sync between linked PCs: edited on both): kept in the
+ * Trash as a copy under a new id, so restoring it brings it back beside the newer one instead of over it. Only for
+ * documents people keep (`trashLook`); never library media or songs (a copy would share their file).
+ */
+export function trashCopy(col: CollectionName, doc: AnyDoc, reason: string): boolean {
+  if (col === 'assets' || col === 'songs') return false
+  const look = trashLook(col, doc)
+  if (!look || trashTrivial(col, doc)) return false
+  const copy = { ...doc, id: nanoid(12) }
+  const eid = nanoid(10)
+  const entry: TrashEntry = { id: eid, ...look, title: `${look.title} (older copy)`, items: [{ col, id: copy.id }], bytes: writePayload(eid, { items: [{ col, doc: copy }] }), deletedAt: Date.now(), by: 'app', reason }
+  db('trash').put(entry)
+  indexEntry(entry)
+  return true
+}
+
 /** Folders with no document of their own (VoiceStudio's voices and projects): an entry that holds only them. */
 export function trashFolders(look: Pick<TrashEntry, 'tab' | 'what' | 'title' | 'detail'>, paths: string[], by: 'user' | 'app' = 'user'): TrashEntry | null {
   const live = paths.filter((p) => existsSync(p))

@@ -312,6 +312,7 @@ class Collection<T extends { id: ID }> {
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id: doc.id, op: 'put', doc })
     for (const fn of putHooks.get(this.name) ?? []) fn(doc)
+    for (const fn of anyHooks) fn(this.name, doc.id, 'put')
     return doc
   }
 
@@ -336,6 +337,7 @@ class Collection<T extends { id: ID }> {
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id, op: 'delete' })
     for (const fn of deleteHooks.get(this.name) ?? []) fn(old)
+    for (const fn of anyHooks) fn(this.name, id, 'delete')
   }
 }
 
@@ -351,6 +353,12 @@ export function onPut<N extends CollectionName>(name: N, fn: (doc: CollectionMap
 const deleteHooks = new Map<string, ((doc: unknown) => void)[]>()
 export function onDelete<N extends CollectionName>(name: N, fn: (doc: CollectionMap[N]) => void): void {
   deleteHooks.set(name, [...(deleteHooks.get(name) ?? []), fn as (doc: unknown) => void])
+}
+
+/** …and for every write and delete of any collection (content sync between linked PCs notes what changed). */
+const anyHooks: ((col: CollectionName, id: ID, op: 'put' | 'delete') => void)[] = []
+export function onAnyChange(fn: (col: CollectionName, id: ID, op: 'put' | 'delete') => void): void {
+  anyHooks.push(fn)
 }
 
 /** This run of the app: versions (`Collection.since`) only mean something within one. */

@@ -682,6 +682,8 @@ export interface ClusterStatus {
   found: FoundPc[]
   /** Linked nodes (main). */
   nodes: LinkedNode[]
+  /** Content sync with each linked PC (main: its nodes; node: the mains that sync with it) — `@shared/cluster-sync`. */
+  sync?: import('./cluster-sync').SyncView[]
 }
 
 export interface GgufFile {
@@ -1462,6 +1464,20 @@ export interface IpcInvoke {
   'cluster:incoming': [[], import('./cluster-models').IncomingTransfer[]]
   /** Main: the log of a node's ComfyUI or rpc-server. */
   'cluster:nodeLogs': [[nodeId: string, kind: 'comfy' | 'rpc', gpu: number], string[]]
+  /** Content sync (`@shared/cluster-sync`): each linked PC's state — main: its nodes, node: the mains syncing with it. */
+  'cluster:sync': [[], import('./cluster-sync').SyncView[]]
+  /** What this PC and a node hold, to choose whose content the first sync keeps. */
+  'cluster:syncPreview': [[nodeId: string], import('./cluster-sync').SyncPreview]
+  /** Main: start syncing with a node (the first sync keeps the main's, the node's or both's content — a restore point first). */
+  'cluster:syncStart': [[nodeId: string, choice: import('./cluster-sync').SyncChoice, opts?: { models?: boolean }], import('./cluster-sync').SyncView]
+  /** Main: stop syncing with a node. Node: turn sync with that main off here (its requests are refused). */
+  'cluster:syncStop': [[peerId: string], void]
+  /** Node: let a main sync with this PC again. */
+  'cluster:syncAllow': [[mainId: string], void]
+  /** Main: a round now. */
+  'cluster:syncNow': [[nodeId: string], void]
+  /** Main: model files sync too (on by default) or not. */
+  'cluster:syncModels': [[nodeId: string, on: boolean], void]
 
   // llama.cpp text engine
   'llama:status': [[], LlamaStatus]
@@ -1670,6 +1686,8 @@ export interface IpcEvents {
   /** A workshop subscription we're waiting on changed state (ready = on disk). */
   'wallpaper:download': WorkshopDownload
   'cluster:changed': ClusterStatus
+  /** Content sync progress (main). */
+  'cluster:sync': import('./cluster-sync').SyncView[]
   'pool:devices': import('./pool').PoolDevice[]
   /** A device just paired (the pairing dialog closes on it). */
   'pool:paired': import('./pool').PoolDevice

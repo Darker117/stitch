@@ -2,7 +2,7 @@
 // their hardware, and the llama.cpp text engine that can span them.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Boxes, Check, KeyRound, Link2, Monitor, Network, Plus, Radar, Server, ShieldCheck, Unlink } from 'lucide-react'
+import { ArrowLeftRight, Boxes, Check, Cpu, KeyRound, Link2, Monitor, Network, Plus, Radar, Server, ShieldCheck, Unlink } from 'lucide-react'
 import type { ClusterStatus, FoundPc, LinkedNode } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes, timeAgo } from '@/lib/utils'
@@ -20,10 +20,11 @@ import { Countdown, PcCard, shortGpu } from './computers/hardware'
 import { OfflineBadges, PoolDevices } from './computers/PoolDevices'
 import { isActiveTransfer, NodeModelsDialog } from './computers/NodeModels'
 import { TextEngineLink } from './computers/TextEngine'
+import { FirstSyncDialog, MainSyncLine, NodeSyncPanel } from './computers/ContentSync'
 
 // ─── Main: link a node ───────────────────────────────────────────────────────
 
-function LinkDialog({ pc, onClose }: { pc: FoundPc | null; onClose: () => void }): React.JSX.Element {
+function LinkDialog({ pc, onClose, onSync }: { pc: FoundPc | null; onClose: () => void; onSync: (node: LinkedNode) => void }): React.JSX.Element {
   const [code, setCode] = useState('')
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -65,10 +66,22 @@ function LinkDialog({ pc, onClose }: { pc: FoundPc | null; onClose: () => void }
                 <Check className="size-7" strokeWidth={2.5} />
               </motion.div>
               <div className="text-[16px] font-semibold">{done.name} is linked</div>
-              <p className="max-w-xs text-[12.5px] text-fg-2">Its GPUs are ready. Add them to your layout under GPUs; the text engine uses them when a model needs more than this PC has.</p>
-              <Button className="mt-1" onClick={onClose}>
-                Done
-              </Button>
+              <p className="max-w-sm text-[12.5px] text-fg-2">Its GPUs are ready. Sync content too? Both PCs then hold the same stories, characters, chats, media, music and models, and this PC runs work on its GPUs as on its own.</p>
+              <div className="mt-1 flex gap-2">
+                <Button variant="ghost" onClick={onClose}>
+                  Not now
+                </Button>
+                <Button
+                  variant="primary"
+                  icon={<ArrowLeftRight className="size-3.5" />}
+                  onClick={() => {
+                    onSync(done)
+                    onClose()
+                  }}
+                >
+                  Sync content…
+                </Button>
+              </div>
             </motion.div>
           ) : (
             // data-agent-block: linking codes are typed by the user, never by an agent operating the screen (ui_act).
@@ -157,6 +170,7 @@ function MainView({ status }: { status: ClusterStatus }): React.JSX.Element {
   const [linking, setLinking] = useState<FoundPc | null>(null)
   const [adding, setAdding] = useState(false)
   const [modelsFor, setModelsFor] = useState<LinkedNode | null>(null)
+  const [syncFor, setSyncFor] = useState<LinkedNode | null>(null)
   const unlinked = status.found.filter((f) => !f.linked)
 
   const unlink = async (n: LinkedNode): Promise<void> => {
@@ -257,13 +271,15 @@ function MainView({ status }: { status: ClusterStatus }): React.JSX.Element {
                     <OfflineBadges offline={n.offline} wifi={n.wifi} />
                   </div>
                 )}
+                {n.state !== 'revoked' && <NodeSyncPanel node={n} />}
               </PcCard>
             ))}
           </motion.div>
         )}
       </div>
 
-      <LinkDialog pc={linking} onClose={() => setLinking(null)} />
+      <LinkDialog pc={linking} onClose={() => setLinking(null)} onSync={setSyncFor} />
+      <FirstSyncDialog node={syncFor} onClose={() => setSyncFor(null)} />
       <AddByAddress open={adding} onOpenChange={setAdding} onFound={setLinking} />
       <NodeModelsDialog node={modelsFor} onClose={() => setModelsFor(null)} />
     </>
@@ -329,6 +345,15 @@ function NodeView({ status }: { status: ClusterStatus }): React.JSX.Element {
         )}
       </AnimatePresence>
 
+      {settings.cluster?.managedBy && (
+        <div className="flex items-start gap-3 rounded-xl border border-line bg-white/[0.02] p-3.5 text-[12px] leading-relaxed text-fg-2">
+          <Cpu className="mt-0.5 size-4 shrink-0 text-accent" />
+          <span>
+            <b className="text-fg">{settings.cluster.managedBy.name}</b> syncs content with this PC and sets its GPU layout — which GPUs are used and which work each one takes. Change it there, in Settings → GPUs.
+          </span>
+        </div>
+      )}
+
       {gpus.length > 0 && (
         <div className="space-y-2">
           <div className="label-caps">GPUs a main may use</div>
@@ -367,6 +392,7 @@ function NodeView({ status }: { status: ClusterStatus }): React.JSX.Element {
                       {m.lastAddress && ` · ${m.lastAddress}`}
                       {!m.online && m.lastSeenAt && ` · seen ${timeAgo(m.lastSeenAt)}`}
                     </div>
+                    <MainSyncLine main={m} />
                   </div>
                   <Button size="sm" variant="ghost" className="max-md:h-9" icon={<Unlink className="size-3.5" />} onClick={() => void invoke('cluster:revokeMain', m.id)}>
                     Revoke
@@ -381,7 +407,7 @@ function NodeView({ status }: { status: ClusterStatus }): React.JSX.Element {
       <div className="flex items-start gap-3 rounded-xl border border-line bg-white/[0.02] p-3.5 text-[12px] leading-relaxed text-fg-2">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
         <div>
-          A linked main can run ComfyUI workflows and llama.cpp layers on the GPUs you share, and manage the files in your models folders — copy models over, download them from Hugging Face or Civitai, and move ones you don’t need to the Recycle Bin. Nothing else on this PC. ComfyUI and llama.cpp only listen on this PC itself; the main reaches them through Stitch’s authenticated link. Revoke a main to cut it off instantly. If Windows asks, allow Stitch on <b className="text-fg">private networks</b>.
+          A linked main can run ComfyUI workflows and llama.cpp layers on the GPUs you share, and manage the files in your models folders — copy models over, download them from Hugging Face or Civitai, and move ones you don’t need to the Recycle Bin. When its user turns on content sync, it also keeps this PC’s stories, characters, chats, library, music and models the same as its own (deletes go to this PC’s Trash) and sets this PC’s GPU layout; turn sync off here any time. Nothing else on this PC. ComfyUI and llama.cpp only listen on this PC itself; the main reaches them through Stitch’s authenticated link. Revoke a main to cut it off instantly. If Windows asks, allow Stitch on <b className="text-fg">private networks</b>.
         </div>
       </div>
     </>

@@ -206,6 +206,11 @@ export interface AppSettings {
     name?: string
     /** Node: GPUs a linked main may use (nvidia-smi indices); unset = all. */
     share?: number[]
+    /**
+     * Node: the main that syncs content with this PC sets its GPU layout too (Settings → GPUs says so; the main sends it again whenever it changes)
+     * — which of this PC's GPUs are used and which work each one takes. null / unset = this PC sets its own.
+     */
+    managedBy?: { id: string; name: string; at: number } | null
   }
   /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
   automation?: Partial<AutomationSettings>
