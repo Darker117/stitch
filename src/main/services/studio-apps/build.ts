@@ -21,6 +21,13 @@ export interface BuildEnv {
   cache: string
   log: (line: string) => void
   signal?: AbortSignal
+  /**
+   * A Python for node-gyp, for apps that compile a native module (OpenField's better-sqlite3 has no prebuilt binary for
+   * Node 24). Unset = node-gyp looks for one itself — on Windows often the Microsoft Store's, which can't read node-gyp's
+   * header cache under AppDataLocal, so the compile failed with "common.gypi not found" (the dev PC, 0.63.0). Stitch
+   * hands it the web-search bundle's Python instead. A Python the user set for npm (npm_config_python) still wins.
+   */
+  python?: string
 }
 
 export async function sha256(file: string): Promise<string> {
@@ -191,6 +198,7 @@ function npm(env: BuildEnv, cwd: string, args: string[]): Promise<string> {
       npm_config_fund: 'false',
       npm_config_audit: 'false',
       npm_config_loglevel: 'error',
+      ...(env.python && !process.env.npm_config_python ? { npm_config_python: env.python } : {}),
       NEXT_TELEMETRY_DISABLED: '1',
       CI: '1'
     }

@@ -56,6 +56,12 @@ async function latestOf(repo: string, track: 'release' | 'branch', branch: strin
 }
 
 /** Start a Node app's new build once on a spare port: it has to answer. */
+/** node-gyp's Python on this PC: the one Stitch ships for web search (see `BuildEnv.python`). */
+function gypPython(): string | undefined {
+  const p = join(process.resourcesPath ?? '', 'searxng', 'python', 'python.exe')
+  return process.platform === 'win32' && existsSync(p) ? p : undefined
+}
+
 async function smokeTest(id: StudioAppId, dir: string, nodeDir: string): Promise<void> {
   const port: number = await new Promise((res) => {
     const s = createServer()
@@ -148,7 +154,7 @@ async function updateApp(id: StudioAppId, byHand: boolean): Promise<void> {
     const packPins = id === 'freefield' ? freefieldNodePins(work) : undefined
     prune(work, id)
     set(id, { state: 'building' })
-    await buildApp(id, work, { nodeDir, cache: cacheDir(), log: (s) => logLine(id, s) })
+    await buildApp(id, work, { nodeDir, cache: cacheDir(), log: (s) => logLine(id, s), python: gypPython() })
     set(id, { state: 'testing' })
     if (def.runtime === 'node') await smokeTest(id, work, nodeDir)
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 })

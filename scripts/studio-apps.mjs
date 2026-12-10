@@ -85,7 +85,9 @@ if (!existsSync(join(nodeDir, 'node.exe'))) {
   rmSync(nodeDir, { recursive: true, force: true })
   await b.run(b.TAR, ['-xf', nodeZip, '-C', CACHE])
 }
-const env = { nodeDir, cache: CACHE, log: verbose }
+// node-gyp's Python: the web-search bundle's (`npm run searxng`, built before this in `dist`) — see BuildEnv.python.
+const gypPython = join(ROOT, 'resources', 'searxng', 'python', 'python.exe')
+const env = { nodeDir, cache: CACHE, log: verbose, ...(existsSync(gypPython) ? { python: gypPython } : {}) }
 
 // Keep what a previous build made when only some apps are rebuilt.
 rmSync(STAGE, { recursive: true, force: true, maxRetries: 3 })
