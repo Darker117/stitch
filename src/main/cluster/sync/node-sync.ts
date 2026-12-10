@@ -7,22 +7,18 @@
 //   op sync.stat {keys} · sync.get {keys} → stats / documents in their travelling form
 //   op sync.need {files} · sync.files {tokens} → which files this PC lacks / the sizes of files it has
 //   op sync.apply {items} · sync.remove {keys} → documents from the main put here / deletes (into this PC's Trash)
-//   op models.sidecars · models.sidecarGet · models.sidecarPut → a model's previews and info files
 //   op gpu.managed {by, enabled, assign} → the main sets this PC's GPU layout
 //   GET /api/node/sync/file?t=          → a file a document points at (Range resumes)
 //   PUT /api/node/sync/file?t=&size=&offset= → a file for a document the main is about to send (appended on resume)
 //
 // This PC's user can turn it off here (Settings → Computers): every sync request is refused from then on.
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname } from 'node:path'
 import type { SyncView } from '@shared/cluster-sync'
 import type { GpuTarget, GpuWorkload } from '@shared/types'
 import { getSettings, updateSettings } from '../../settings'
 import { riskyPoint } from '../../services/backups'
-import { SIDECARS } from '../../services/models/manager'
-import { invalidateLibrary } from '../../services/models/library'
-import { existing } from '../node-models'
 import { listMains, patchMain, type StoredMain } from '../store'
 import { applyDocs, changesSince, fileSizes, fileFor, getDocs, manifest, needFiles, onSyncChange, placeFor, removeDocs, sizeOf, statOf, type ApplyItem } from './local'
 
@@ -66,50 +62,6 @@ function seen(m: StoredMain): void {
 }
 
 const strs = (v: unknown, max = 20_000): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max) : [])
-
-// ─── Model previews and info files ───────────────────────────────────────────
-
-const SIDECAR_MAX = 24 * 1024 * 1024
-
-function modelFile(folder: unknown, name: unknown): string {
-  const p = existing(folder, name, false)
-  if (!p) throw new Error(`${String(name).split('/').pop()} isn't on ${hooks.nodeName()}`)
-  return p
-}
-
-const stemOf = (p: string): string => p.replace(/\.[^.\\/]+$/, '')
-
-/** A model file's previews / info files here: suffix → size. */
-export function sidecarsOf(path: string): Record<string, number> {
-  const out: Record<string, number> = {}
-  const stem = stemOf(path)
-  for (const s of SIDECARS) {
-    const n = sizeOf(stem + s)
-    if (n !== null && n <= SIDECAR_MAX) out[s] = n
-  }
-  return out
-}
-
-export function readSidecar(path: string, suffix: unknown): string {
-  if (typeof suffix !== 'string' || !SIDECARS.includes(suffix)) throw new Error('Not a model preview or info file')
-  const p = stemOf(path) + suffix
-  const n = sizeOf(p)
-  if (n === null || n > SIDECAR_MAX) throw new Error('No such file')
-  return readFileSync(p).toString('base64')
-}
-
-/** A preview / info file next to a model file — never over one that's there. */
-export function writeSidecar(path: string, suffix: unknown, data: unknown): boolean {
-  if (typeof suffix !== 'string' || !SIDECARS.includes(suffix) || typeof data !== 'string') throw new Error('Not a model preview or info file')
-  const p = stemOf(path) + suffix
-  if (existsSync(p)) return false
-  const buf = Buffer.from(data, 'base64')
-  if (buf.length > SIDECAR_MAX) throw new Error('Too big')
-  writeFileSync(`${p}.part`, buf)
-  renameSync(`${p}.part`, p)
-  invalidateLibrary()
-  return true
-}
 
 // ─── The GPU layout the main sets ────────────────────────────────────────────
 
@@ -200,25 +152,6 @@ export const SYNC_OPS: Record<string, Op> = {
     seen(m)
     return done
   },
-  'models.sidecars': (m, a) => {
-    allowed(m)
-    const files = (Array.isArray(a.files) ? a.files : []).slice(0, 5000) as { folder?: unknown; name?: unknown }[]
-    return files.map((f) => {
-      try {
-        return sidecarsOf(modelFile(f.folder, f.name))
-      } catch {
-        return null
-      }
-    })
-  },
-  'models.sidecarGet': (m, a) => {
-    allowed(m)
-    return readSidecar(modelFile(a.folder, a.name), a.suffix)
-  },
-  'models.sidecarPut': (m, a) => {
-    allowed(m)
-    return writeSidecar(modelFile(a.folder, a.name), a.suffix, a.data)
-  },
   'gpu.managed': (m, a) => managed(allowed(m), a)
 }
 
@@ -303,34 +236,6 @@ export async function syncFileHttp(req: IncomingMessage, res: ServerResponse, ur
   }
 }
 
-/** GET /api/node/sync/model?folder=&name= — a model file this PC has, for the main that syncs with it (Range resumes). */
-export function syncModelHttp(req: IncomingMessage, res: ServerResponse, url: URL, main: StoredMain): void {
-  let cur: StoredMain
-  let p: string
-  try {
-    cur = allowed(main)
-    p = modelFile(url.searchParams.get('folder'), url.searchParams.get('name'))
-  } catch (err) {
-    return json(res, 404, { error: err instanceof Error ? err.message : String(err) })
-  }
-  const size = sizeOf(p)
-  if (size === null) return json(res, 404, { error: 'Not on this PC' })
-  const m = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
-  const start = m ? Math.min(Number(m[1]), size) : 0
-  res.writeHead(m ? 206 : 200, {
-    'Content-Type': 'application/octet-stream',
-    'Content-Length': String(size - start),
-    'X-Stitch-Size': String(size),
-    ...(m ? { 'Content-Range': `bytes ${start}-${Math.max(start, size - 1)}/${size}` } : {})
-  })
-  if (start >= size) return void res.end()
-  const c = countOf(cur.id)
-  const s = createReadStream(p, { start, highWaterMark: 4 * 1024 * 1024 })
-  s.on('data', (chunk) => (c.bytesSent += chunk.length))
-  s.on('error', () => res.destroy())
-  s.pipe(res)
-}
-
 // ─── This PC's view ──────────────────────────────────────────────────────────
 
 /** The mains this PC syncs with (or refused), as Settings → Computers shows them here. */
@@ -351,8 +256,6 @@ export function nodeSyncViews(): SyncView[] {
         ...c,
         filesPending: 0,
         bytesPending: 0,
-        models: on,
-        modelsPending: 0,
         held: 0,
         conflicts: 0,
         notes: m.sync?.refused ? [`Turned off here — ${m.name} can’t sync with this PC until you turn it on again.`] : []

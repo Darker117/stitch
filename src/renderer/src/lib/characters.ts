@@ -271,7 +271,9 @@ export function baseOfFile(name: string, meta?: { baseModel?: string }): string 
 /** Look up what each LoRA was made for. */
 export async function loraInfo(loras: LoraRef[] | undefined): Promise<LoraInfo[]> {
   if (!loras?.length) return []
-  const local = await invoke('models:local', false).catch(() => [])
+  // a LoRA picked from a linked PC's files (`models:linked`) is read the same way
+  const [mine, linked] = await Promise.all([invoke('models:local', false).catch(() => []), invoke('models:linked', false).catch(() => [])])
+  const local = [...mine, ...linked]
   const base = (n: string): string => n.split(/[\\/]/).pop()!.toLowerCase()
   return loras.map((ref) => {
     const m = local.find((x) => x.folder === 'loras' && (x.name === ref.name || base(x.name) === base(ref.name)))

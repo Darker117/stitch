@@ -2,7 +2,8 @@
 // node it syncs with. A round compares what changed on either side since the last one (everything after a restart or
 // on the first sync), decides per document (`@shared/cluster-sync decide`), moves the files documents point at
 // (resumable, both ways), then the documents, and keeps what both now hold as the base for the next round. Model files
-// sync in sync/models.ts. Each node's state is kept in <userData>/data/sync/<node id>.json.
+// never move: each PC keeps its own, and this PC's pickers list a linked PC's too (cluster/linked-models.ts) — a job
+// that picks one runs there. Each node's state is kept in <userData>/data/sync/<node id>.json.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { baseAfter, countKind, decide, tokensIn, type SyncChoice, type SyncCounts, type SyncPreview, type SyncSide, type SyncView } from '@shared/cluster-sync'
@@ -15,7 +16,6 @@ import { applyGpuLayout } from '../../services/comfy'
 import { scanModelFiles } from '../inventory'
 import type { NodeLink } from '../link'
 import { applyDocs, changesSince, fileFor, getDocs, liveJobIds, manifest, onSyncChange, placeFor, removeDocs, sizeOf, splitKey, statOf, watchSyncChanges, type Delta, type Stat } from './local'
-import { modelSyncPending, modelSyncRound, forgetModelSync } from './models'
 
 export interface Journal {
   on: boolean
@@ -31,10 +31,6 @@ export interface Journal {
   base: Record<string, string>
   /** Documents the first sync decided but didn't get to (files left for the next round): the way the choice sent them. */
   pending?: Record<string, 'push' | 'pull'>
-  /** Model files sync too (default on). */
-  models?: boolean
-  /** Model files both had at the last model sync (`modelKey`). */
-  modelBase: string[]
   /** This node's GPUs were put in the GPU layout when sync started (once — the user may take them out again). */
   gpusJoined?: boolean
   docsSent: number
@@ -75,7 +71,7 @@ const dir = (): string => {
 }
 const fileOf = (id: string): string => join(dir(), `${id.replace(/[^\w-]/g, '_')}.json`)
 
-const fresh = (): Journal => ({ on: false, firstDone: false, base: {}, modelBase: [], docsSent: 0, docsGot: 0, filesSent: 0, filesGot: 0, bytesSent: 0, bytesGot: 0, conflicts: 0 })
+const fresh = (): Journal => ({ on: false, firstDone: false, base: {}, docsSent: 0, docsGot: 0, filesSent: 0, filesGot: 0, bytesSent: 0, bytesGot: 0, conflicts: 0 })
 
 export function journal(id: string): Journal {
   let j = journals.get(id)
@@ -148,8 +144,6 @@ export function syncViews(): SyncView[] {
       bytesGot: j.bytesGot,
       filesPending: r.filesPending,
       bytesPending: r.bytesPending,
-      models: j.models !== false,
-      modelsPending: modelSyncPending(l.id),
       held: r.held,
       conflicts: j.conflicts,
       notes: r.notes
@@ -206,12 +200,6 @@ async function syncRound(id: string): Promise<void> {
     await docsRound(l, j, r)
     r.error = undefined
     j.lastAt = Date.now()
-    if (j.models !== false) {
-      r.activity = 'Comparing model files'
-      syncChanged()
-      const note = await modelSyncRound(l, j).catch((err) => `Model files: ${errText(err)}`)
-      if (note) r.notes.push(note)
-    }
   } catch (err) {
     r.error = errText(err)
     console.warn(`[sync] ${l.rec.name}: ${r.error}`)
@@ -465,7 +453,7 @@ function onlineLink(id: string): NodeLink {
   return l
 }
 
-export async function startSync(id: string, choice: SyncChoice, opts?: { models?: boolean }): Promise<SyncView> {
+export async function startSync(id: string, choice: SyncChoice): Promise<SyncView> {
   if (choice !== 'main' && choice !== 'node' && choice !== 'merge') throw new Error('Choose whose content to keep')
   const l = onlineLink(id)
   await l.call('sync.hello', {}, 15_000).catch((err: Error) => {
@@ -476,7 +464,7 @@ export async function startSync(id: string, choice: SyncChoice, opts?: { models?
   else riskyPoint(`Before syncing with ${l.rec.name}`)
   await l.call('sync.state', { on: true, choice }, 30_000)
   const prev = journal(id)
-  const j: Journal = { ...fresh(), on: true, choice, since: Date.now(), models: typeof opts?.models === 'boolean' ? opts.models : prev.models, gpusJoined: prev.gpusJoined }
+  const j: Journal = { ...fresh(), on: true, choice, since: Date.now(), gpusJoined: prev.gpusJoined }
   journals.set(id, j)
   saveJournal(id, true)
   run(id).deferred.clear()
@@ -498,15 +486,6 @@ export async function stopSync(id: string): Promise<void> {
     await l.call('gpu.managed', { by: null }, 15_000).catch(() => {})
   }
   run(id).error = undefined
-  syncChanged()
-}
-
-export function setModelSync(id: string, on: boolean): void {
-  const j = journal(id)
-  j.models = on
-  if (!on) forgetModelSync(id)
-  saveJournal(id, true)
-  if (on) scheduleSync(id, 200)
   syncChanged()
 }
 
@@ -616,7 +595,6 @@ export function syncOnline(l: NodeLink): void {
 export function syncForget(id: string): void {
   journals.delete(id)
   runs.delete(id)
-  forgetModelSync(id)
   try {
     const f = fileOf(id)
     if (existsSync(f)) renameSync(f, `${f}.unlinked-${Date.now()}`)

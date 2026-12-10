@@ -88,6 +88,8 @@ async function readJson(path: string): Promise<unknown> {
 
 const THUMB = 480
 const thumbDir = (): string => join(app.getPath('userData'), 'model-thumbs')
+/** Where model thumbnails are kept (a node serves its own to a main — cluster/node-models.ts `models.thumb`). */
+export const modelThumbDir = thumbDir
 const thumbQueue: { src: string; dest: string }[] = []
 let thumbing = false
 

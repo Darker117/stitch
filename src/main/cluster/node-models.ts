@@ -9,6 +9,9 @@
 //                                              the main's key goes to that host only and is never stored
 //   op models.cancel {id} · models.downloads → the downloads this main started
 //   op models.remove {folder,name}           → a model file deleted (at once, like this PC's own: models skip the Trash)
+//   op models.library                        → every model file with what the Models page knows of it (no paths, no
+//                                              long texts) — the main lists them in its pickers; nothing is copied
+//   op models.thumb {thumb}                  → one of its model thumbnails (a file of this PC's model-thumbs only)
 //   PUT /api/node/model?folder&name&size&mtime&offset → a copy from the main, appended from `offset` on resume;
 //                                              never over an existing file
 //
@@ -18,6 +21,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, sta
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, join, resolve } from 'node:path'
 import type { NodeInventory } from '@shared/cluster-models'
+import { THUMB_NAME, wireModel, type LinkedModelWire } from '@shared/linked-models'
 import type { DownloadState } from '@shared/types'
 import { emit } from '../ipc'
 import { dataDir } from '../store'
@@ -25,7 +29,7 @@ import { cancelDownload, isDownloading, listDownloads, onDownloadProgress, start
 import { civitaiOrigin } from '../services/models/civitai'
 import { HF_ORIGIN } from '../services/models/hf'
 import { destinationDir, inside, LAYOUT, MODEL_EXT, modelRoots } from '../services/models/home'
-import { invalidateLibrary } from '../services/models/library'
+import { invalidateLibrary, listLocal, modelThumbDir } from '../services/models/library'
 import { deleteModel, invalidateInventory } from '../services/models/manager'
 import { modelDrives, scanModelFiles } from './inventory'
 import { incoming, registerIncoming } from './node-incoming'
@@ -58,7 +62,7 @@ function target(folderArg: unknown, nameArg: unknown): { folder: string; name: s
 }
 
 /** An existing file (or its `.part`) in one of this PC's roots for `folder`, by its ComfyUI name. */
-export function existing(folderArg: unknown, nameArg: unknown, partial: boolean): string | undefined {
+function existing(folderArg: unknown, nameArg: unknown, partial: boolean): string | undefined {
   const folder = String(folderArg ?? '')
   const rel = String(nameArg ?? '')
   if (!(folder in LAYOUT)) throw new Error('Unknown models folder')
@@ -342,6 +346,13 @@ const optSize = (v: unknown): number | undefined => {
 
 /** What a main may do with this PC's model files (merged into node.ts's fixed OPS table). */
 export const MODEL_OPS: Record<string, Op> = {
+  // The main lists these in its pickers and runs a job that picks one here (its cluster/linked-models.ts).
+  'models.library': async (): Promise<LinkedModelWire[]> => (await listLocal()).map(wireModel),
+  'models.thumb': (_m, a) => {
+    const n = String(a.thumb ?? '')
+    if (!THUMB_NAME.test(n)) throw new Error('Not a model thumbnail')
+    return readFileSync(join(modelThumbDir(), n)).toString('base64')
+  },
   'models.inventory': async (): Promise<NodeInventory> => ({
     files: (await scanModelFiles()).map(({ path: _path, ...f }) => f),
     drives: await modelDrives(),

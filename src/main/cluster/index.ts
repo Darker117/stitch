@@ -17,8 +17,8 @@ import { modelsForget, modelsOnline, modelsPush, registerClusterModels } from '.
 import { registerVoiceRemote, voiceForget, voiceOnline, voicePush } from './voice-remote'
 import { closeLinkWindow, dropMains, initNode, linkWindow, nodeHttp, nodeLinkStatus, nodeName, nodeServices, nodeUpgrade, openLinkWindow, revokeMain, shutdownNode, stopAllServices } from './node'
 import { forgetNode, getNode, listNodes, saveNode } from './store'
-import { flushSync, initSyncEngine, setModelSync, startSync, stopSync, syncForget, syncNow, syncOnline, syncPreview, syncPush, syncViews } from './sync/engine'
-import { modelsChangedFor } from './sync/models'
+import { linkedModelsChanged, registerLinkedModels } from './linked-models'
+import { flushSync, initSyncEngine, startSync, stopSync, syncForget, syncNow, syncOnline, syncPreview, syncPush, syncViews } from './sync/engine'
 import { nodeSyncViews, setNodeSync } from './sync/node-sync'
 
 const links = new Map<string, NodeLink>()
@@ -175,11 +175,8 @@ function addLink(rec: ReturnType<typeof getNode> & object): NodeLink {
     push: (link, msg) => {
       if (msg.t === 'voice') return voicePush(link, msg)
       if (msg.t === 'sync') return syncPush(link, msg)
-      if (msg.t === 'models') {
-        // Its model files changed: content sync looks at them at its next round.
-        modelsChangedFor(link.id)
-        syncPush(link, { t: 'sync' })
-      }
+      // Its model files changed: this PC's pickers read its library again (linked-models.ts).
+      if (msg.t === 'models') linkedModelsChanged(link.id)
       modelsPush(link, msg)
     }
   })
@@ -312,6 +309,7 @@ async function unlink(id: string): Promise<void> {
   if (l?.online) await l.call('unlink', {}, 5000).catch(() => {})
   forgetNodeBuild(id)
   modelsForget(id)
+  linkedModelsChanged(id, true)
   voiceForget(id)
   syncForget(id)
   l?.close()
@@ -369,11 +367,13 @@ export function registerCluster(): void {
   handle('cluster:unlink', (id) => unlink(id))
   handle('cluster:revokeMain', (id) => revokeMain(id))
   registerClusterModels((id) => links.get(id))
-  // Content sync: every linked PC's library, stories, characters, chats, music, models… kept in step (sync/*).
+  // Linked PCs' model files in this PC's pickers (a job that picks one runs on that PC).
+  registerLinkedModels((id) => links.get(id), () => [...links.values()])
+  // Content sync: every linked PC's library, stories, characters, chats, music… kept in step (sync/*).
   initSyncEngine((id) => links.get(id), () => [...links.values()])
   handle('cluster:sync', () => (role() === 'main' ? syncViews() : nodeSyncViews()))
   handle('cluster:syncPreview', (id) => syncPreview(id))
-  handle('cluster:syncStart', (id, choice, opts) => startSync(id, choice, opts ?? undefined))
+  handle('cluster:syncStart', (id, choice) => startSync(id, choice))
   handle('cluster:syncStop', async (id) => {
     // A main stops syncing with a node; a node turns sync with a main off here (its requests are refused).
     if (role() === 'main') await stopSync(id)
@@ -386,7 +386,6 @@ export function registerCluster(): void {
     changed()
   })
   handle('cluster:syncNow', (id) => syncNow(id))
-  handle('cluster:syncModels', (id, on) => setModelSync(id, on))
   // Linked PCs: their builds kept here, this PC's own Wi-Fi hosted for them too when there's no internet.
   addMirrorAudience(() => links.size > 0)
   // A new build here: linked PCs say what they'd need for it before the mirror looks.

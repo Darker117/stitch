@@ -251,20 +251,31 @@ const listFolder = (folder: string, name: string): string => (/\.gguf$/i.test(na
 
 /** Which family each whole model is, as the library read it from the files (diffusion_models and unet are one folder to ComfyUI). */
 const archFolder = (f: string): string => (f === 'unet' || f === 'unet_gguf' ? 'diffusion_models' : f)
-let archIndex: { lib: unknown; map: Map<string, { arch: string; bundles?: string[] }>; folders: Map<string, Set<string>> } = { lib: null, map: new Map(), folders: new Map() }
+let archIndex: { lib: unknown; linked: number; map: Map<string, { arch: string; bundles?: string[] }>; folders: Map<string, Set<string>> } = { lib: null, linked: -1, map: new Map(), folders: new Map() }
+
+type LinkedFile = { folder: string; name: string; arch?: string; bundles?: string[] }
+let linkedLib: () => { ver: number; list: LinkedFile[] } = () => ({ ver: 0, list: [] })
+/** Linked PCs' model files (cluster/linked-models.ts): their families count like this PC's own for jobs that pick one. */
+export function setLinkedLibrary(fn: typeof linkedLib): void {
+  linkedLib = fn
+}
+
 function indexLibrary(): typeof archIndex | undefined {
   const lib = cachedLibrary()
   if (!lib) return undefined
-  if (archIndex.lib !== lib) {
+  const linked = linkedLib()
+  if (archIndex.lib !== lib || archIndex.linked !== linked.ver) {
     const map = new Map<string, { arch: string; bundles?: string[] }>()
     const folders = new Map<string, Set<string>>()
-    for (const m of lib) {
-      if (m.arch) map.set(`${archFolder(m.folder)}|${fileBase(m.name)}`, { arch: m.arch, bundles: m.bundles })
+    // this PC's files first: a linked PC's copy of the same file never overrides what was read here
+    for (const m of [...lib, ...linked.list]) {
+      const key = `${archFolder(m.folder)}|${fileBase(m.name)}`
+      if (m.arch && !map.has(key)) map.set(key, { arch: m.arch, bundles: m.bundles })
       const base = fileBase(m.name)
       if (!folders.has(base)) folders.set(base, new Set())
       folders.get(base)!.add(archFolder(m.folder))
     }
-    archIndex = { lib, map, folders }
+    archIndex = { lib, linked: linked.ver, map, folders }
   }
   return archIndex
 }
@@ -313,6 +324,28 @@ const fileBase = (n: string): string => (n.split('/').pop() ?? n).toLowerCase()
 function listed(models: Models, folder: string, name: string): string | undefined {
   const list = models[folder] ?? []
   return list.includes(name) ? name : list.find((n) => fileBase(n) === fileBase(name))
+}
+
+let filesOf: (inst: Instance) => Models | undefined = (i) => (Object.keys(i.models).length ? i.models : undefined)
+/** What a ComfyUI can load even while it's down (cluster/where.ts `instanceModels`: its list, else its PC's folders). */
+export function setInstanceFiles(fn: typeof filesOf): void {
+  filesOf = fn
+}
+
+/**
+ * The linked PCs' ComfyUIs a job must go to: it picked model files (a checkpoint, LoRAs…) that no ComfyUI taking its
+ * kind of job has, and these have them all — the user picked that PC's model (`models:linked`). Their GPU's role
+ * doesn't matter then; nothing is copied. Empty = the job goes where its kind goes.
+ */
+export function pickedOn(job: Pick<GenJob, 'recipeId' | 'params' | 'kind' | 'here'>): Instance[] {
+  if (job.here) return []
+  const files = jobFiles(job)
+  if (!files.length) return []
+  const has = (m: Models | undefined): boolean => !!m && files.every((f) => listed(m, f.folder, f.name))
+  const all = getInstances().filter((i) => i.connector.enabled)
+  const takes = (i: Instance): boolean => !i.connector.roles.length || i.connector.roles.includes(job.kind)
+  if (all.some((i) => takes(i) && has(filesOf(i)))) return []
+  return all.filter((i) => i.connector.node && has(filesOf(i)))
 }
 
 /** Model files a job names itself — a chosen checkpoint or VAE, LoRAs, an upscale model — besides its recipe's requirements. */
@@ -852,11 +885,14 @@ export function pump(): void {
       // Instances that lack the recipe's models only get the job when none has them — then ComfyUI's own
       // error explains what's missing. A linked PC's ComfyUI never does: the job waits and says which files
       // aren't there (cluster/models.ts offers to copy or download them, or to run it on this PC).
-      const eligibleNow = getInstances().filter((i) => eligible(i, job))
+      // A model it picked that only a linked PC has: that PC's ComfyUI, whatever its GPU's role (the user chose its file).
+      const there = pickedOn(job)
+      const eligibleNow = there.length ? there.filter((i) => i.online) : getInstances().filter((i) => eligible(i, job))
       // Pinned by an automated flow (services/flows): that instance only, while it's online.
       const pool = job.pin && eligibleNow.some((i) => i.connector.id === job.pin) ? eligibleNow.filter((i) => i.connector.id === job.pin) : eligibleNow
       const withModels = pool.filter((i) => capable(i, job))
-      const usable = withModels.length ? withModels : pool.filter((i) => !i.connector.node)
+      // …and never to a ComfyUI here that lacks it: the job waits for that PC instead.
+      const usable = withModels.length ? withModels : there.length ? [] : pool.filter((i) => !i.connector.node)
       // a ComfyUI rendering a clip on borrowed GPUs takes no second clip meanwhile: the next one borrows them too
       const splitting = (i: Instance): boolean => [...lending.keys()].some((id) => jobs.get(id)?.connectorId === i.connector.id)
       const candidates = usable
@@ -875,7 +911,8 @@ export function pump(): void {
             ? { connectorId: lacking.connector.id, files: [...recipeUnmet(recipe, lacking.models).map((q) => q.name ?? q.label), ...jobFiles(job).filter((f) => !listed(lacking.models, f.folder, f.name)).map((f) => f.name.split('/').pop()!)] }
             : undefined
         const waiting = missing ? 'models' : eligibleNow.length ? 'busy' : 'comfy'
-        if (job.waiting !== waiting || JSON.stringify(job.missing) !== JSON.stringify(missing)) update(job.id, { waiting, missing })
+        const phase = there.length && !eligibleNow.length ? `Waiting for ${there[0].connector.name} — the model you picked is on that PC` : undefined
+        if (job.waiting !== waiting || JSON.stringify(job.missing) !== JSON.stringify(missing) || (phase && job.phase !== phase)) update(job.id, { waiting, missing, ...(phase ? { phase } : {}) })
         continue
       }
       const set = inflight.get(target.connector.id) ?? new Set()

@@ -50,12 +50,12 @@ export function forgetLocalModels(): void {
 /** A ComfyUI's list covers the folders it lists; the PC's folders fill in the rest (and stand in while it's down). */
 const merge = (disk: Models | undefined, listed: Models | undefined): Models => ({ ...(disk ?? {}), ...(listed ?? {}) })
 
-/** The ComfyUIs that take this kind of job, with what each can load. */
-export function targetsFor(kind: GenKind): Target[] {
+/** The ComfyUIs that take this kind of job, with what each can load (`anyRole`: every enabled one). */
+export function targetsFor(kind: GenKind, anyRole = false): Target[] {
   const out: Target[] = []
   for (const i of allInstances()) {
     const c = i.connector
-    if (!c.enabled || (c.roles.length && !c.roles.includes(kind))) continue
+    if (!c.enabled || (!anyRole && c.roles.length && !c.roles.includes(kind))) continue
     const listed = i.online && Object.keys(i.models).length ? i.models : undefined
     if (c.node) {
       const v = nodeView(c.node.node)

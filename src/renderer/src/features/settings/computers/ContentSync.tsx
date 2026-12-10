@@ -1,5 +1,7 @@
 // Content sync between linked PCs (Settings → Computers; main side `services/cluster/sync/engine.ts`): a linked PC's
-// sync panel, the first sync's choice (whose content to keep), and a node's view of the main that syncs with it.
+// sync panel, the first sync's choice (whose content to keep), and a node's view of the main that syncs with it. Model
+// files never move: each PC keeps its own, and this PC's pickers list a linked PC's too ("On <PC>" — main
+// cluster/linked-models.ts); a job that picks one runs there.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeftRight, Boxes, Check, CloudOff, Monitor, Pause, Play, RefreshCw, Server, TriangleAlert } from 'lucide-react'
@@ -8,7 +10,7 @@ import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes, timeAgo } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
-import { RadioCards, Switch, SwitchRow } from '@/components/ui/controls'
+import { RadioCards } from '@/components/ui/controls'
 import { Badge, ProgressBar, Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { useSync } from '@/stores/cluster'
@@ -46,14 +48,14 @@ export function NodeSyncPanel({ node }: { node: { id: string; name: string; stat
   const on = !!v?.on
   const phase = v?.phase ?? 'off'
 
-  const act = async (what: 'now' | 'stop' | 'models', value?: boolean): Promise<void> => {
+  const act = async (what: 'now' | 'stop'): Promise<void> => {
     setBusy(true)
     try {
       if (what === 'now') await invoke('cluster:syncNow', node.id)
       else if (what === 'stop') {
         await invoke('cluster:syncStop', node.id)
         toast.info('Content sync stopped', `${node.name} keeps what it has; nothing more goes back and forth.`)
-      } else await invoke('cluster:syncModels', node.id, !!value)
+      }
     } catch (err) {
       toast.error('Content sync', errorText(err))
     } finally {
@@ -88,7 +90,7 @@ export function NodeSyncPanel({ node }: { node: { id: string; name: string; stat
       {!on ? (
         <p className="mt-2 text-[12px] leading-relaxed text-fg-3">
           {online
-            ? `Keep both PCs the same: stories, characters, chats, pictures, clips, music, canvases, productions, model files and LoRAs — made or changed on either one, on both. Each sees everything the other has.`
+            ? `Keep both PCs the same: stories, characters, chats, pictures, clips, music, canvases and productions — made or changed on either one, on both. Each sees everything the other has. Models stay where they are.`
             : `${node.name} is offline — turn it on and open Stitch there to sync.`}
         </p>
       ) : (
@@ -117,14 +119,8 @@ export function NodeSyncPanel({ node }: { node: { id: string; name: string; stat
               </div>
             </div>
           )}
-          {(!!v?.held || !!v?.conflicts || !!v?.modelsPending) && (
+          {(!!v?.held || !!v?.conflicts) && (
             <div className="flex flex-wrap gap-1.5">
-              {!!v?.modelsPending && (
-                <Badge tone="accent">
-                  <Boxes className="size-3" />
-                  {n(v.modelsPending, 'model file')} moving (Models)
-                </Badge>
-              )}
               {!!v?.held && <Badge tone="outline">{n(v.held, 'item')} wait for renders to finish</Badge>}
               {!!v?.conflicts && <Badge tone="outline">{n(v.conflicts, 'older copy', 'older copies')} kept in the Trash</Badge>}
             </div>
@@ -135,13 +131,10 @@ export function NodeSyncPanel({ node }: { node: { id: string; name: string; stat
               {note}
             </div>
           ))}
-          <label className="flex items-center justify-between gap-3 pt-1">
-            <span className="text-[12px] text-fg-2">
-              Model files and LoRAs too
-              <span className="block text-[11.5px] text-fg-3">Copied to whichever PC lacks them. Removing one on a PC never removes it from the other.</span>
-            </span>
-            <Switch size="sm" checked={v?.models !== false} disabled={busy} onChange={(on) => void act('models', on)} />
-          </label>
+          <div className="flex items-start gap-2 pt-1 text-[11.5px] leading-relaxed text-fg-3">
+            <Boxes className="mt-0.5 size-3.5 shrink-0" />
+            <span>Models stay on each PC. The model pickers here list {node.name}’s too (“On {node.name}”), and a job that picks one runs there with its copy.</span>
+          </div>
         </div>
       )}
       <FirstSyncDialog node={choosing ? node : null} onClose={() => setChoosing(false)} />
@@ -149,14 +142,13 @@ export function NodeSyncPanel({ node }: { node: { id: string; name: string; stat
   )
 }
 
-const ROWS: { key: keyof Omit<SyncCounts, 'modelBytes'>; label: string }[] = [
+const ROWS: { key: keyof Omit<SyncCounts, 'models' | 'modelBytes'>; label: string }[] = [
   { key: 'stories', label: 'Stories' },
   { key: 'characters', label: 'Characters' },
   { key: 'chats', label: 'Chats' },
   { key: 'media', label: 'Pictures, clips & sounds' },
   { key: 'songs', label: 'Songs' },
-  { key: 'other', label: 'Everything else' },
-  { key: 'models', label: 'Model files' }
+  { key: 'other', label: 'Everything else' }
 ]
 
 function Counts({ title, icon, c }: { title: string; icon: React.ReactNode; c: SyncCounts }): React.JSX.Element {
@@ -170,10 +162,7 @@ function Counts({ title, icon, c }: { title: string; icon: React.ReactNode; c: S
         {ROWS.map((r) => (
           <div key={r.key} className="flex justify-between gap-2 text-fg-2">
             <span className="truncate text-fg-3">{r.label}</span>
-            <span className="tabular-nums">
-              {c[r.key].toLocaleString()}
-              {r.key === 'models' && c.modelBytes > 0 && <span className="text-fg-3"> · {formatBytes(c.modelBytes)}</span>}
-            </span>
+            <span className="tabular-nums">{c[r.key].toLocaleString()}</span>
           </div>
         ))}
       </div>
@@ -186,7 +175,6 @@ export function FirstSyncDialog({ node, onClose }: { node: { id: string; name: s
   const [preview, setPreview] = useState<SyncPreview | null>(null)
   const [error, setError] = useState<string>()
   const [choice, setChoice] = useState<SyncChoice>('merge')
-  const [models, setModels] = useState(true)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -194,7 +182,6 @@ export function FirstSyncDialog({ node, onClose }: { node: { id: string; name: s
     setPreview(null)
     setError(undefined)
     setChoice('merge')
-    setModels(true)
     invoke('cluster:syncPreview', node.id)
       .then(setPreview)
       .catch((err) => setError(errorText(err)))
@@ -204,7 +191,7 @@ export function FirstSyncDialog({ node, onClose }: { node: { id: string; name: s
     if (!node) return
     setBusy(true)
     try {
-      await invoke('cluster:syncStart', node.id, choice, { models })
+      await invoke('cluster:syncStart', node.id, choice)
       toast.success(
         'Syncing content',
         choice === 'merge'
@@ -269,20 +256,17 @@ export function FirstSyncDialog({ node, onClose }: { node: { id: string; name: s
                 }
               ]}
             />
-            <SwitchRow
-              label="Model files and LoRAs too"
-              help={
-                preview.local.models + preview.remote.models > 0
-                  ? `This PC has ${n(preview.local.models, 'model file')} (${formatBytes(preview.local.modelBytes)}), ${preview.peerName} ${n(preview.remote.models, 'model file')} (${formatBytes(preview.remote.modelBytes)}). Whichever PC lacks one gets a copy, while its drive has room — that can be a lot to copy over the network. Switch it on or off later on the PC’s card.`
-                  : `Models installed later on either PC are copied to the other, while its drive has room. Switch it on or off later on the PC’s card.`
-              }
-              checked={models}
-              onChange={setModels}
-            />
+            <div className="flex items-start gap-2 rounded-xl border border-line bg-white/[0.02] p-3 text-[11.5px] leading-relaxed text-fg-3">
+              <Boxes className="mt-0.5 size-3.5 shrink-0 text-accent" />
+              <span>
+                Models stay where they are — nothing is copied.{' '}
+                {preview.remote.models > 0 ? `${name}’s ${n(preview.remote.models, 'model file')} (${formatBytes(preview.remote.modelBytes)}) show` : `Models installed on ${name} show`} up in this PC’s model and LoRA pickers as “On {name}”, and a job that picks one runs on {name} with its copy.
+              </span>
+            </div>
             <div className="flex items-start gap-2 rounded-xl border border-line bg-white/[0.02] p-3 text-[11.5px] leading-relaxed text-fg-3">
               <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
               <span>
-                Both PCs make a restore point first. Model files are never deleted by syncing, whatever you pick. {name}’s GPUs join this PC’s GPU layout, and this PC sets which work runs on them (Settings → GPUs). Settings for folders, GPUs, engines and connections stay each PC’s own.
+                Both PCs make a restore point first. {name}’s GPUs join this PC’s GPU layout, and this PC sets which work runs on them (Settings → GPUs). Settings for folders, GPUs, engines and connections stay each PC’s own.
               </span>
             </div>
           </>

@@ -3,10 +3,8 @@
 // fill the gaps — copies streamed from this PC over the network (resumable: the node keeps the bytes of
 // an interrupted copy) or downloads the node makes itself from Hugging Face / Civitai with its own
 // downloads manager. Text models (GGUF) are never copied: llama.cpp streams their weights to a node's
-// rpc-server. The node side is node-models.ts. With content sync on (sync/models.ts) files also come the other way:
-// `fetch` = a node's file copied to this PC.
-import { existsSync, rmSync, statSync, type Stats } from 'node:fs'
-import { join } from 'node:path'
+// rpc-server. The node side is node-models.ts.
+import { statSync, type Stats } from 'node:fs'
 import { nanoid } from 'nanoid'
 import type { ModelTransfer, NodeInstallRequest, NodeInventory, NodeModelRow, NodeModelsView, NodePlan, NodePlanFile, PcModelFile, RunAvailability } from '@shared/cluster-models'
 import type { CatalogFile, ModelMeta } from '@shared/types'
@@ -14,17 +12,17 @@ import { folderForCivitai, folderLabel } from '@shared/civitai'
 import { emit, handle } from '../ipc'
 import { db } from '../store'
 import { allInstances } from '../services/comfy'
-import { jobFiles, listJobs, pump, recipeUnmet, refreshModels, runHere, setRunInfo } from '../services/comfy/jobs'
+import { jobFiles, listJobs, pump, recipeUnmet, refreshModels, runHere, setInstanceFiles, setRunInfo } from '../services/comfy/jobs'
 import { RECIPES, recipeById, type Models, type RecipeDef, type Requirement } from '../services/comfy/recipes'
 import { CATALOG } from '../services/models/catalog'
 import { civitaiKey, civitaiOrigin, getModel, getVersion, NEED_KEY } from '../services/models/civitai'
 import { hfResolveUrl, hfToken } from '../services/models/hf'
-import { destinationDir, LAYOUT, MODEL_EXT } from '../services/models/home'
-import { invalidateLibrary, listLocal } from '../services/models/library'
-import { invalidateInventory, usesOf } from '../services/models/manager'
-import { modelDrives, namesByFolder, scanModelFiles, type FoundModel } from './inventory'
+import { LAYOUT, MODEL_EXT } from '../services/models/home'
+import { listLocal } from '../services/models/library'
+import { usesOf } from '../services/models/manager'
+import { namesByFolder, scanModelFiles, type FoundModel } from './inventory'
 import type { NodeLink } from './link'
-import { hereCan, holds, nodeToFix, recipeRuns, setWhereNodes, targetsFor, type Target } from './where'
+import { hereCan, holds, instanceModels, nodeToFix, recipeRuns, setWhereNodes, targetsFor, type Target } from './where'
 import { getNode, touchNode } from './store'
 
 /** Copies running at once per node (one stream fills a LAN; a second keeps small files moving behind a big one). */
@@ -50,8 +48,6 @@ function gb(n: number): string {
 interface Transfer extends ModelTransfer {
   /** Copy: this PC's file. */
   src?: string
-  /** Fetch: the file's name in the node's folder (with its subfolder). */
-  remote?: string
   mtime?: number
   /** Download: where from, and which key goes along (only to that host, by the node). */
   url?: string
@@ -74,7 +70,7 @@ const activeFor = (nodeId: string, folder: string, name: string): Transfer | und
   [...transfers.values()].find((t) => t.nodeId === nodeId && !terminal(t) && fileKey(t.folder, t.name) === fileKey(folder, name))
 
 function pub(t: Transfer): ModelTransfer {
-  const { src: _s, remote: _r, mtime: _m, url: _u, auth: _a, sha256: _h, dlId: _d, abort: _b, canceled: _c, attempts: _t, notBefore: _n, sample: _p, from: _f, ...out } = t
+  const { src: _s, mtime: _m, url: _u, auth: _a, sha256: _h, dlId: _d, abort: _b, canceled: _c, attempts: _t, notBefore: _n, sample: _p, from: _f, ...out } = t
   // Queued copies: ETA from the speed measured for this node.
   if (t.kind === 'copy' && (t.state === 'queued' || t.state === 'paused')) {
     const speed = getNode(t.nodeId)?.copySpeed
@@ -142,7 +138,7 @@ function pumpCopies(): void {
   const now = Date.now()
   let wake = Infinity
   const byNode = new Map<string, Transfer[]>()
-  for (const t of transfers.values()) if ((t.kind === 'copy' || t.kind === 'fetch') && (t.state === 'queued' || t.state === 'running')) byNode.set(t.nodeId, [...(byNode.get(t.nodeId) ?? []), t])
+  for (const t of transfers.values()) if (t.kind === 'copy' && (t.state === 'queued' || t.state === 'running')) byNode.set(t.nodeId, [...(byNode.get(t.nodeId) ?? []), t])
   for (const [nodeId, list] of byNode) {
     const l = linkOf(nodeId)
     let running = list.filter((t) => t.state === 'running').length
@@ -158,7 +154,7 @@ function pumpCopies(): void {
       }
       if (running >= MAX_COPIES) break
       running++
-      void (t.kind === 'fetch' ? runFetch(l, t) : runCopy(l, t))
+      void runCopy(l, t)
     }
   }
   if (pumpTimer) clearTimeout(pumpTimer)
@@ -248,122 +244,6 @@ async function runCopy(l: NodeLink, t: Transfer): Promise<void> {
     changed()
     pumpCopies()
   }
-}
-
-// ─── Copies back (node → this PC, model sync) ────────────────────────────────
-
-/** A model file the node has, copied into this PC's models folder (resumes from the `.part` it left). */
-async function runFetch(l: NodeLink, t: Transfer): Promise<void> {
-  t.state = 'running'
-  t.error = undefined
-  t.note = undefined
-  t.speed = undefined
-  t.eta = undefined
-  t.notBefore = undefined
-  changed()
-  const dest = join(destinationDir(t.folder), baseName(t.name))
-  try {
-    if (existsSync(dest)) {
-      t.done = t.total
-      finish(t, 'done', 'Already on this PC')
-      localModelsChanged()
-      return
-    }
-    let have = 0
-    try {
-      have = statSync(`${dest}.part`).size
-    } catch {
-      /* none */
-    }
-    if (have > t.total) {
-      rmSync(`${dest}.part`, { force: true })
-      have = 0
-    }
-    t.done = have
-    t.from = have
-    t.sample = { t: Date.now(), done: have }
-    if (have > 0) t.note = `Resumed at ${Math.round((have / Math.max(1, t.total)) * 100)}%`
-    const ac = new AbortController()
-    t.abort = () => ac.abort()
-    const began = Date.now()
-    await l.getSyncModel(t.folder, t.remote ?? t.name, dest, (b) => {
-      t.done += b
-      measure(t)
-      changed()
-    }, ac.signal)
-    t.done = t.total
-    recordSpeed(l.id, t.total - have, Date.now() - began)
-    finish(t, 'done')
-    localModelsChanged()
-  } catch (err) {
-    t.abort = undefined
-    if (t.canceled) {
-      finish(t, 'canceled')
-      rmSync(`${dest}.part`, { force: true })
-      return
-    }
-    const e = err as Error & { status?: number }
-    t.attempts++
-    if (!e.status && l.online && t.attempts <= 3) {
-      t.state = 'queued'
-      t.notBefore = Date.now() + 2500 * t.attempts
-      t.note = 'Interrupted — resuming…'
-    } else if (!e.status) {
-      t.state = 'paused'
-      t.note = `Interrupted — resumes where it stopped when ${l.rec.name} is back`
-    } else finish(t, 'error', undefined, e.message)
-  } finally {
-    changed()
-    pumpCopies()
-  }
-}
-
-let localTimer: NodeJS.Timeout | null = null
-function localModelsChanged(): void {
-  if (localTimer) return
-  localTimer = setTimeout(() => {
-    localTimer = null
-    invalidateLibrary()
-    invalidateInventory()
-    emit('models:changed', null)
-    // This PC's ComfyUIs list them again (recipes that needed them become available).
-    for (const inst of allInstances()) if (!inst.connector.node) void refreshModels(inst, true).catch(() => {})
-  }, 800)
-}
-
-/** Model sync: copies of these files to the node (ones already moving are skipped). Throws when it has no room. */
-export async function syncCopies(nodeId: string, files: { folder: string; name: string }[]): Promise<number> {
-  const fresh = files.filter((f) => !activeFor(nodeId, f.folder, f.name))
-  if (!fresh.length) return 0
-  return (await install(nodeId, { files: fresh.map((f) => ({ folder: f.folder, name: f.name, how: 'copy' as const })) })).length
-}
-
-/** Model sync: copies of the node's files to this PC, as many as fit on its models drive. Returns those left out. */
-export async function syncFetches(nodeId: string, files: { folder: string; name: string; size: number }[]): Promise<{ queued: number; noRoom: { name: string; size: number }[] }> {
-  const fresh = files.filter((f) => !activeFor(nodeId, f.folder, f.name)).sort((a, b) => a.size - b.size)
-  const drives = await modelDrives()
-  let free = (drives.find((d) => d.home)?.free ?? Infinity) - SPARE
-  for (const t of transfers.values()) if (t.kind === 'fetch' && !terminal(t)) free -= t.total - t.done
-  const noRoom: { name: string; size: number }[] = []
-  let queued = 0
-  for (const f of fresh) {
-    if (f.size > free) {
-      noRoom.push({ name: baseName(f.name), size: f.size })
-      continue
-    }
-    free -= f.size
-    const t: Transfer = { id: nanoid(8), nodeId, kind: 'fetch', folder: f.folder, name: baseName(f.name), remote: f.name, total: f.size, done: 0, state: 'queued', startedAt: Date.now(), attempts: 0 }
-    transfers.set(t.id, t)
-    queued++
-  }
-  if (queued) pumpCopies()
-  changed()
-  return { queued, noRoom }
-}
-
-/** Model files moving between this PC and the node now. */
-export function activeTransfers(nodeId: string): number {
-  return [...transfers.values()].filter((t) => t.nodeId === nodeId && !terminal(t)).length
 }
 
 // ─── Downloads (the node fetches) ────────────────────────────────────────────
@@ -809,9 +689,8 @@ function cancelTransfer(id: string): void {
   if (!t || terminal(t)) return
   t.canceled = true
   const l = linkOf(t.nodeId)
-  if (t.kind === 'copy' || t.kind === 'fetch') {
+  if (t.kind === 'copy') {
     if (t.abort) return t.abort()
-    if (t.kind === 'fetch') return finish(t, 'canceled')
     finish(t, 'canceled')
     if (t.done > 0 && l?.online) void l.call('models.dropPart', { folder: t.folder, name: t.name }).catch(() => {})
   } else {
@@ -825,7 +704,7 @@ function retryTransfer(id: string): void {
   if (!t || t.state === 'running' || t.state === 'queued' || t.state === 'done') return
   const l = link(t.nodeId)
   Object.assign(t, { state: 'queued', attempts: 0, canceled: false, error: undefined, note: undefined, finishedAt: undefined, notBefore: undefined, dlId: undefined })
-  if (t.kind === 'copy' || t.kind === 'fetch') pumpCopies()
+  if (t.kind === 'copy') pumpCopies()
   else void startDl(l, t)
   changed()
 }
@@ -905,10 +784,16 @@ const LOCAL_ONLY = (recipeId: string): RunAvailability => ({ recipeId, local: tr
 async function availability(req: { recipeId: string; files?: { folder: string; name: string }[] }): Promise<RunAvailability> {
   const r = recipeById(req.recipeId)
   if (!r) return LOCAL_ONLY(req.recipeId)
-  const targets = targetsFor(r.kind)
-  if (!targets.some((t) => t.node)) return LOCAL_ONLY(req.recipeId)
   const chosen = (req.files ?? []).filter((f) => f && typeof f.name === 'string' && f.name && typeof f.folder === 'string' && f.folder in LAYOUT && MODEL_EXT.test(f.name))
   const lacks = (t: Target): number => recipeUnmet(r, t.models).length + chosen.filter((f) => !holds(t.models, f.folder, f.name)).length
+  let targets = targetsFor(r.kind)
+  // A file picked from a linked PC's models (`models:linked`) that nothing taking this kind has: it runs on that PC,
+  // whatever its GPU's role (jobs.ts `pickedOn`) — so that PC is where it's ready or what it lacks.
+  if (chosen.length && !targets.some((t) => chosen.every((f) => holds(t.models, f.folder, f.name)))) {
+    const there = targetsFor(r.kind, true).filter((t) => t.node && chosen.every((f) => holds(t.models, f.folder, f.name)))
+    if (there.length) targets = there
+  }
+  if (!targets.some((t) => t.node)) return LOCAL_ONLY(req.recipeId)
   const here = hereCan(r, chosen)
   const ready = targets.filter((t) => lacks(t) === 0)
   if (ready.length) return { ...LOCAL_ONLY(req.recipeId), local: false, on: [...new Set(ready.map((t) => t.node?.name ?? 'This PC'))], here }
@@ -950,6 +835,7 @@ export function registerClusterModels(get: (id: string) => NodeLink | undefined)
     return l ? { name: l.rec.name, online: l.online, models: l.models } : undefined
   })
   setRunInfo(recipeRuns)
+  setInstanceFiles(instanceModels)
   handle('cluster:availability', (req) => availability(req))
   handle('cluster:nodeModels', (nodeId, refresh) => view(nodeId, !!refresh))
   handle('cluster:nodePlan', (nodeId, recipeId, entryId) => plan(nodeId, recipeId, entryId))

@@ -336,23 +336,6 @@ export function docTime(doc: unknown): number {
   return 0
 }
 
-// ─── Model files ─────────────────────────────────────────────────────────────
-
-/** A model file's key on both PCs: its folder and its file name (ComfyUI finds it by name in any subfolder). */
-export const modelKey = (folder: string, name: string): string => `${folder}|${(name.split('/').pop() ?? name).toLowerCase()}`
-
-export type ModelAction = 'none' | 'push' | 'pull'
-
-/**
- * A model file: copied to whichever PC lacks it. One that both had and one of them no longer has stays as it is on
- * the other — never deleted there (model files skip the Trash, and a drive that's unplugged looks the same as a
- * delete) and never copied back (the user removed it there). The first sync never deletes one, whatever was chosen.
- */
-export function decideModel(inBase: boolean, local: boolean, remote: boolean): ModelAction {
-  if (local === remote || inBase) return 'none'
-  return local ? 'push' : 'pull'
-}
-
 // ─── Status (IPC) ────────────────────────────────────────────────────────────
 
 /** One linked PC's sync, as Settings → Computers shows it (both sides). */
@@ -379,14 +362,11 @@ export interface SyncView {
   /** Library files on their way now (count, bytes left). */
   filesPending: number
   bytesPending: number
-  /** Model files on both PCs (copies run as transfers in the Models window). */
-  models: boolean
-  modelsPending: number
   /** Documents that wait for their renders to finish before they go over. */
   held: number
   /** Documents whose copy on one side lost to an edit on the other (kept in that PC's Trash). */
   conflicts: number
-  /** Notes worth showing (not enough room for model files, an older Stitch there). */
+  /** Notes worth showing (an older Stitch there, a file that didn't come). */
   notes: string[]
 }
 
@@ -409,7 +389,7 @@ export interface SyncCounts {
   songs: number
   /** Every other document. */
   other: number
-  /** Model files and their size. */
+  /** Model files and their size — they never move (each PC keeps its own; the main's pickers list the node's too). */
   models: number
   modelBytes: number
 }

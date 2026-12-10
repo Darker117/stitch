@@ -37,7 +37,7 @@ export function timeLeft(sec: number | undefined): string {
 }
 
 export function transferText(t: ModelTransfer): string {
-  const verb = t.kind === 'copy' ? 'Copying' : t.kind === 'fetch' ? 'Copying to this PC' : 'Downloading there'
+  const verb = t.kind === 'copy' ? 'Copying' : 'Downloading there'
   switch (t.state) {
     case 'running':
       return [t.note ?? verb, `${formatBytes(t.done)} of ${formatBytes(t.total)}`, t.speed ? `${formatBytes(t.speed)}/s` : '', t.eta ? `${timeLeft(t.eta)} left` : ''].filter(Boolean).join(' · ')
@@ -46,7 +46,7 @@ export function transferText(t: ModelTransfer): string {
     case 'paused':
       return t.note ?? 'Paused'
     case 'done':
-      return t.note ?? (t.kind === 'copy' ? 'Copied' : t.kind === 'fetch' ? 'Copied to this PC' : 'Downloaded')
+      return t.note ?? (t.kind === 'copy' ? 'Copied' : 'Downloaded')
     case 'canceled':
       return 'Canceled'
     default:
@@ -168,7 +168,7 @@ export function TransferRow({ t, className }: { t: ModelTransfer; className?: st
             t.state === 'done' ? 'border-success/25 bg-success/10 text-success' : t.state === 'error' ? 'border-danger/25 bg-danger/10 text-danger' : 'border-line bg-white/[0.04] text-fg-2'
           )}
         >
-          {t.state === 'done' ? <Check /> : t.state === 'error' ? <AlertTriangle /> : t.kind === 'download' ? <ArrowDownToLine /> : <Copy />}
+          {t.state === 'done' ? <Check /> : t.state === 'error' ? <AlertTriangle /> : t.kind === 'copy' ? <Copy /> : <ArrowDownToLine />}
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[12.5px] font-medium" title={t.name}>
@@ -180,7 +180,7 @@ export function TransferRow({ t, className }: { t: ModelTransfer; className?: st
         </div>
         {retry && (
           <Button size="xs" icon={<RotateCcw className="size-3" />} className="max-md:h-8" onClick={() => invoke('cluster:retryTransfer', t.id).catch((e) => toast.error('Retry', errorText(e)))}>
-            {(t.kind === 'copy' || t.kind === 'fetch') && t.done > 0 && t.state !== 'canceled' ? 'Resume' : 'Retry'}
+            {t.kind === 'copy' && t.done > 0 && t.state !== 'canceled' ? 'Resume' : 'Retry'}
           </Button>
         )}
         {active && (

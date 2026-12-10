@@ -1252,6 +1252,11 @@ export interface IpcInvoke {
   // editor
   // model library & civitai
   'models:local': [[refresh?: boolean], LocalModel[]]
+  /**
+   * Model files only linked PCs have (Settings → Computers; their GPUs lend to this PC): listed in this PC's pickers
+   * with `remote` + `on` — a job that picks one runs on that PC (`cluster/linked-models.ts`).
+   */
+  'models:linked': [[refresh?: boolean], LocalModel[]]
   /** ComfyUI extensions (custom nodes) in the ComfyUI Stitch runs — read-only (`comfy/extensions.ts`). */
   'comfy:extensions': [[], { comfyDir?: string; items: import('./comfy-extensions').InstalledExtension[]; classesKnown: boolean }]
   /** Which extension provides each node class: installed, core, or a Comfy Registry pack. */
@@ -1469,15 +1474,13 @@ export interface IpcInvoke {
   /** What this PC and a node hold, to choose whose content the first sync keeps. */
   'cluster:syncPreview': [[nodeId: string], import('./cluster-sync').SyncPreview]
   /** Main: start syncing with a node (the first sync keeps the main's, the node's or both's content — a restore point first). */
-  'cluster:syncStart': [[nodeId: string, choice: import('./cluster-sync').SyncChoice, opts?: { models?: boolean }], import('./cluster-sync').SyncView]
+  'cluster:syncStart': [[nodeId: string, choice: import('./cluster-sync').SyncChoice], import('./cluster-sync').SyncView]
   /** Main: stop syncing with a node. Node: turn sync with that main off here (its requests are refused). */
   'cluster:syncStop': [[peerId: string], void]
   /** Node: let a main sync with this PC again. */
   'cluster:syncAllow': [[mainId: string], void]
   /** Main: a round now. */
   'cluster:syncNow': [[nodeId: string], void]
-  /** Main: model files sync too (on by default) or not. */
-  'cluster:syncModels': [[nodeId: string, on: boolean], void]
 
   // llama.cpp text engine
   'llama:status': [[], LlamaStatus]

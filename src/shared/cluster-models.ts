@@ -32,11 +32,8 @@ export interface NodeInventory {
 export interface ModelTransfer {
   id: string
   nodeId: string
-  /**
-   * copy = streamed from this PC over the network · download = the node fetches it from Hugging Face / Civitai ·
-   * fetch = the node's file copied to this PC (content sync's model files).
-   */
-  kind: 'copy' | 'download' | 'fetch'
+  /** copy = streamed from this PC over the network · download = the node fetches it from Hugging Face / Civitai. */
+  kind: 'copy' | 'download'
   folder: string
   name: string
   total: number

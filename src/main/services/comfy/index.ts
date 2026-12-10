@@ -12,7 +12,7 @@ import { shortGpuName } from '@shared/gpus'
 import { detectGpus } from '../system'
 import { gpusChanged, gpuStats } from '../../gpus'
 import { ComfyClient } from './client'
-import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
+import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pickedOn, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { extraModelPathsFile, launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
 import { HELPER_FILES, RECIPES } from './recipes'
 import { cardGone } from './card'
@@ -245,7 +245,8 @@ function wakeRemote(): void {
     if (!n || inst.online || !inst.connector.enabled) continue
     const roles = inst.connector.roles
     const since = stoppedByHand.get(inst.connector.id) ?? 0
-    if (!queued.some((j) => (!roles.length || roles.includes(j.kind) || j.pin === inst.connector.id) && j.createdAt > since)) continue
+    // …or a job that picked a model only this PC has (`pickedOn`), whatever its GPU's role
+    if (!queued.some((j) => (!roles.length || roles.includes(j.kind) || j.pin === inst.connector.id || pickedOn(j).some((i) => i.connector.id === inst.connector.id)) && j.createdAt > since)) continue
     const l = nodeLink(n.node)
     if (!l?.online || remoteState(inst.connector) !== 'stopped' || Date.now() - (woken.get(inst.connector.id) ?? 0) < 30_000) continue
     woken.set(inst.connector.id, Date.now())

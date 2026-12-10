@@ -1,5 +1,5 @@
 // Content sync between linked PCs (src/shared/cluster-sync.ts): the three-way decisions, the first sync's choices,
-// paths travelling as tokens, documents held while they render, model files.
+// paths travelling as tokens, documents held while they render.
 // Run: node scripts/test-content-sync.mjs
 import { build } from 'esbuild'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -101,12 +101,6 @@ ok(!S.syncHeld('canvases', { nodes: [{ data: { run: { jobIds: ['job_done01'] } }
 ok(S.SYNC_SKIP.has('jobs') && S.SYNC_SKIP.has('trash') && !S.SYNC_SKIP.has('adventures'), 'the queue and the Trash stay each PC’s; stories go')
 ok(S.sameContent({ id: 'stitch', name: 'Stitch', createdAt: 1, updatedAt: 2 }, { updatedAt: 9, name: 'Stitch', id: 'stitch', createdAt: 5 }), 'copies that differ only in when they were saved hold the same thing (no older copy in the Trash)')
 ok(!S.sameContent({ id: 'c', name: 'Ann', updatedAt: 1 }, { id: 'c', name: 'Anne', updatedAt: 2 }) && !S.sameContent({ id: 'c', a: { updatedAt: 1 } }, { id: 'c', a: { updatedAt: 2 } }), '…but a real edit, or a time inside the content, differs')
-
-console.log('\nmodel files')
-ok(S.modelKey('loras', 'Styles/Anime.safetensors') === S.modelKey('loras', 'anime.safetensors'), 'found by name in any subfolder')
-ok(S.decideModel(false, true, false) === 'push' && S.decideModel(false, false, true) === 'pull', 'copied to the PC that lacks it')
-ok(S.decideModel(true, false, true) === 'none' && S.decideModel(true, true, false) === 'none', 'removed on one after both had it: never deleted on the other (an unplugged drive looks the same), never copied back')
-ok(S.decideModel(true, true, true) === 'none', 'on both: nothing')
 
 rmSync(dir, { recursive: true, force: true })
 console.log(failed ? `\n${failed} FAILED` : '\nall passed')

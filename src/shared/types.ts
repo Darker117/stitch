@@ -1924,6 +1924,13 @@ export interface LocalModel {
   arch?: import('./model-arch').ModelArch
   /** What a checkpoint carries besides its diffusion model. */
   bundles?: ('clip' | 'vae')[]
+  /**
+   * Not on this PC: a file on the linked PCs in `on` (`models:linked`; `path` is where it sits there). A job that picks
+   * it runs on that PC's ComfyUI with that PC's copy — nothing is copied.
+   */
+  remote?: true
+  /** The linked PCs that have it (`online` = connected now). */
+  on?: { id: string; name: string; online: boolean }[]
 }
 
 /**

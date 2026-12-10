@@ -1,12 +1,14 @@
 // Local model library for the renderer: the shared `useLocalModels` hook and
 // the rich pickers used wherever something is generated — `ModelFilePicker`
 // (one file from a ComfyUI folder) and `LoraStack` (any number of LoRAs with
-// strengths and activation keywords).
+// strengths and activation keywords). The pickers also list the files only a
+// linked PC has (`models:linked`, "On <PC>"): a job that picks one runs there.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ARCHES, type ModelArch } from '@shared/model-arch'
+import { linkedWhere } from '@shared/linked-models'
 import { AnimatePresence, motion } from 'motion/react'
 import { Slider as RS } from 'radix-ui'
-import { Check, ChevronDown, Layers, Plus, TextCursorInput, Wand2, X } from 'lucide-react'
+import { Check, ChevronDown, Layers, Monitor, Plus, TextCursorInput, Wand2, X } from 'lucide-react'
 import type { LocalModel, LoraRef } from '@shared/types'
 import { invoke, on } from '@/lib/api'
 import { useCompact } from '@/lib/platform'
@@ -55,6 +57,31 @@ function load(refresh = false, fresh = false): Promise<LocalModel[]> {
   return p
 }
 
+// Files only linked PCs have (Settings → Computers; their GPUs lend to this PC) — listed by the pickers, never copied.
+let linkedCache: LocalModel[] | null = null
+let linkedPending: Promise<LocalModel[]> | null = null
+let linkedAsked = 0
+const linkedListeners = new Set<(m: LocalModel[]) => void>()
+
+function loadLinked(refresh = false, fresh = false): Promise<LocalModel[]> {
+  if (linkedPending && !refresh && !fresh) return linkedPending
+  const n = ++linkedAsked
+  const p = invoke('models:linked', refresh)
+    // an older PC (or a phone away from it) doesn't know the channel: nothing linked
+    .catch(() => [] as LocalModel[])
+    .then((list) => {
+      if (n !== linkedAsked) return linkedCache ?? list
+      linkedCache = list
+      for (const l of linkedListeners) l(list)
+      return list
+    })
+    .finally(() => {
+      if (linkedPending === p) linkedPending = null
+    })
+  linkedPending = p
+  return p
+}
+
 let subscribed = false
 function subscribe(): void {
   if (subscribed) return
@@ -62,7 +89,10 @@ function subscribe(): void {
   let t: ReturnType<typeof setTimeout> | undefined
   on('models:changed', () => {
     clearTimeout(t)
-    t = setTimeout(() => void load(false, true), 150)
+    t = setTimeout(() => {
+      void load(false, true)
+      if (linkedCache || linkedListeners.size) void loadLinked(false, true)
+    }, 150)
   })
   let dir = useSettings.getState().settings?.modelsDir
   useSettings.subscribe((s) => {
@@ -78,9 +108,14 @@ export function refreshLocalModels(): Promise<LocalModel[]> {
   return load(true)
 }
 
-/** All local model files (optionally one ComfyUI folder), kept fresh. */
-export function useLocalModels(folder?: string): { models: LocalModel[]; loading: boolean; refresh: () => void } {
+/**
+ * All local model files (optionally one ComfyUI folder), kept fresh. `linked`: with the files only linked PCs have
+ * after them (`remote`, `on`) — for pickers; the Models page shows this PC's own.
+ */
+export function useLocalModels(folder?: string, opts?: { linked?: boolean }): { models: LocalModel[]; loading: boolean; refresh: () => void } {
+  const withLinked = !!opts?.linked
   const [models, setModels] = useState<LocalModel[]>(cache ?? [])
+  const [linked, setLinked] = useState<LocalModel[]>(linkedCache ?? [])
   const [loading, setLoading] = useState(!cache)
   useEffect(() => {
     subscribe()
@@ -95,8 +130,42 @@ export function useLocalModels(folder?: string): { models: LocalModel[]; loading
       listeners.delete(l)
     }
   }, [])
-  const list = useMemo(() => (folder ? models.filter((m) => m.folder === folder) : models), [models, folder])
-  return { models: list, loading, refresh: () => void load(true) }
+  useEffect(() => {
+    if (!withLinked) return
+    subscribe()
+    linkedListeners.add(setLinked)
+    if (linkedCache) setLinked(linkedCache)
+    void loadLinked()
+    return () => {
+      linkedListeners.delete(setLinked)
+    }
+  }, [withLinked])
+  const list = useMemo(() => {
+    const all = withLinked && linked.length ? [...models, ...linked] : models
+    return folder ? all.filter((m) => m.folder === folder) : all
+  }, [models, linked, withLinked, folder])
+  return {
+    models: list,
+    loading,
+    refresh: () => {
+      void load(true)
+      if (withLinked) void loadLinked(true)
+    }
+  }
+}
+
+/** Where a linked PC's file is ("On Studio PC"), as a small tag. */
+function OnTag({ m }: { m: LocalModel }): React.JSX.Element | null {
+  if (!m.remote) return null
+  const off = !m.on?.some((o) => o.online)
+  return (
+    <Tooltip content={off ? 'That PC is offline — a job that picks it waits for it' : 'Runs on that PC with its own copy — nothing is copied'}>
+      <span className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-white/[0.06] px-1.5 text-[10.5px] font-medium whitespace-nowrap', off ? 'text-fg-3' : 'text-fg-2')}>
+        <Monitor className={cn('size-3', !off && 'text-accent')} />
+        {linkedWhere(m)}
+      </span>
+    </Tooltip>
+  )
 }
 
 /** A whole model's family as read from its weights ("Flux.1 [dev]"), for files Civitai says nothing about. */
@@ -165,6 +234,7 @@ function ModelRow({
         <div className="mt-1 flex min-w-0 items-center gap-1">
           {showKind && <KindTag kind={m.kind} />}
           <BaseTag base={m.meta?.baseModel ?? archName(m.arch)} />
+          <OnTag m={m} />
           {incompatible && <span className="text-[10px] font-medium text-warning">Other base</span>}
           <span className="ml-auto shrink-0 pl-1 text-[10px] text-fg-3 tabular-nums">{formatBytes(m.size)}</span>
         </div>
@@ -321,7 +391,7 @@ export function ModelFilePicker({
   baseModelMatch?: string
   placeholder?: string
 }): React.JSX.Element {
-  const { models: all, loading } = useLocalModels()
+  const { models: all, loading } = useLocalModels(undefined, { linked: true })
   const models = useMemo(() => {
     const where = new Set((folders?.length ? folders : [folder]).flatMap((f) => (f === 'diffusion_models' ? [f, 'unet'] : [f])))
     return all.filter((m) => where.has(m.folder) && (!arch?.length || (!!m.arch && arch.includes(m.arch))))
@@ -348,7 +418,7 @@ export function ModelFilePicker({
         <div className={cn('truncate text-[12.5px] font-medium', !value && 'text-fg-2')}>{current ? modelTitle(current) : (value ?? placeholder)}</div>
         <div className="truncate text-[10.5px] text-fg-3">
           {current
-            ? `${current.meta?.baseModel ?? archName(current.arch) ?? 'Unknown base'} · ${formatBytes(current.size)}`
+            ? `${current.meta?.baseModel ?? archName(current.arch) ?? 'Unknown base'} · ${formatBytes(current.size)}${current.remote ? ` · ${linkedWhere(current).replace(/^On/, 'on')}` : ''}`
             : value
               ? 'Not found in your models folders'
               : re
@@ -500,6 +570,7 @@ function LoraCard({
           </div>
           <div className="mt-1.5 flex min-w-0 items-center gap-1">
             <BaseTag base={model?.meta?.baseModel ?? archName(model?.arch)} className="min-w-0" />
+            {model && <OnTag m={model} />}
             {!model && <Badge tone="warning">Missing</Badge>}
             {model && incompatible && <Badge tone="warning">Other base</Badge>}
           </div>
@@ -545,7 +616,7 @@ export function LoraStack({
   baseModelMatch?: string
   onInsertWords?: (words: string[]) => void
 }): React.JSX.Element {
-  const { models } = useLocalModels('loras')
+  const { models } = useLocalModels('loras', { linked: true })
   const [open, setOpen] = useState(false)
   // Phones pick from a bottom sheet instead of a popover.
   const compact = useCompact()

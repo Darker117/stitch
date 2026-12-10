@@ -1,11 +1,12 @@
 // Content sync between two linked PCs, end to end on one PC: two throwaway Stitch profiles — a main and a node, each
 // with its own library — linked with the real pairing code, then synced through the app itself (merge), and changes
-// checked both ways: a new document, an edit, a delete (into the other PC's Trash), a library file, the GPU layout.
+// checked both ways: a new document, an edit, a delete (into the other PC's Trash), a library file, the GPU layout — and
+// the node's model files in the main's pickers (never copied), a job that picks one waiting for the node's ComfyUI.
 //
 //   node scripts/e2e-sync.mjs [--skip-build] [--keep]
 //
-// No GPU, no models, none of the user's data: both profiles live in a temp folder; discovery is off (the main finds
-// the node by address).
+// No GPU, no real models (a few tiny stand-in files), none of the user's data: both profiles live in a temp folder;
+// discovery is off (the main finds the node by address).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -46,10 +47,12 @@ function profileFor(name, settings) {
   const dir = join(work, name)
   mkdirSync(join(dir, 'profile', 'data'), { recursive: true })
   mkdirSync(join(dir, 'library'), { recursive: true })
+  mkdirSync(join(dir, 'models'), { recursive: true })
   writeFileSync(
     join(dir, 'profile', 'data', 'settings.json'),
     JSON.stringify({
       libraryDir: slash(join(dir, 'library')),
+      modelsDir: slash(join(dir, 'models')),
       onboardingDone: true,
       gpu: { enabled: [], managed: false },
       studioApps: { autoUpdate: false },
@@ -148,6 +151,17 @@ async function launch(name, dir, extraEnv) {
 // A tiny PNG (1×1, red).
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
 
+/** A stand-in model file: a safetensors header with nothing in it, under <dir>/models/<folder>/<name>. */
+function fakeModel(dir, folder, name) {
+  const header = Buffer.from(JSON.stringify({ __metadata__: { note: 'e2e stand-in' } }))
+  const len = Buffer.alloc(8)
+  len.writeBigUInt64LE(BigInt(header.length))
+  const p = join(dir, 'models', folder, name)
+  mkdirSync(dirname(p), { recursive: true })
+  writeFileSync(p, Buffer.concat([len, header]))
+  return p
+}
+
 async function main() {
   if (!has('--skip-build') || !existsSync(join(BUILD, 'main', 'index.js'))) {
     log('building a development snapshot…')
@@ -158,6 +172,12 @@ async function main() {
   const mainDir = profileFor('main', { remote: { enabled: false, port: await freePort() }, cluster: { role: 'main', name: 'Main PC' } })
   const nodeDir = profileFor('node', { remote: { enabled: false, port: nodePort }, cluster: { role: 'node', name: 'Node PC' } })
   log(`profiles in ${work}`)
+  // Model files: the node has a checkpoint and a LoRA (with a preview) the main lacks; both have the same VAE.
+  fakeModel(nodeDir, 'checkpoints', 'node-only-ckpt.safetensors')
+  const lora = fakeModel(nodeDir, 'loras', 'styles/node-watercolor.safetensors')
+  writeFileSync(lora.replace(/\.safetensors$/, '.preview.png'), PNG)
+  fakeModel(nodeDir, 'vae', 'shared-vae.safetensors')
+  fakeModel(mainDir, 'vae', 'sub/Shared-VAE.safetensors')
 
   const [M, N] = await Promise.all([launch('main', mainDir), launch('node', nodeDir)])
   log('both windows are up')
@@ -235,6 +255,42 @@ async function main() {
   // ─── GPU layout ─────────────────────────────────────────────────────────────
   const managed = await N.run(`return (await I('settings:get')).cluster?.managedBy ?? null`)
   check(managed?.name === 'Main PC', 'the node knows the main sets its GPU layout', managed)
+
+  // ─── The node's models in the main's pickers ───────────────────────────────
+  log('\nthe node’s models, used from the main')
+  const remote = await M.run(`return (await I('settings:get')).gpu.remote ?? []`)
+  if (!remote.some((r) => r.node === pc.id)) {
+    // This PC's graphics card list came back empty for the node: put a GPU of it in the layout by hand.
+    log('  (no GPU of the node joined the layout by itself — adding GPU 0 for the test)')
+    await M.run(`await I('settings:update', { gpu: { remote: [{ node: ${JSON.stringify(pc.id)}, gpu: 0 }] } }); return true`)
+  }
+  const listed = await M.until(`const l = await I('models:linked', true); return l.length >= 2 ? l : false`, 'the node’s models listed on the main', 60_000).catch((e) => ({ error: String(e) }))
+  const names = Array.isArray(listed) ? listed.map((m) => `${m.folder}/${m.name}`) : listed
+  const ck = Array.isArray(listed) ? listed.find((m) => m.name === 'node-only-ckpt.safetensors') : undefined
+  check(!!ck && ck.remote === true && ck.on?.[0]?.name === 'Node PC' && ck.on[0].online, 'the node’s checkpoint is listed on the main, on Node PC', names)
+  check(Array.isArray(listed) && listed.some((m) => m.folder === 'loras' && m.name === 'styles/node-watercolor.safetensors'), 'and its LoRA (with its subfolder)', names)
+  check(Array.isArray(listed) && !listed.some((m) => m.folder === 'vae'), 'a file both PCs have isn’t listed twice', names)
+  const mainHas = await M.run(`return (await I('models:local', true)).map((m) => m.folder + '/' + m.name)`)
+  check(!mainHas.some((n) => /node-only|node-watercolor/.test(n)), 'nothing was copied to the main', mainHas)
+  check(!existsSync(join(mainDir, 'models', 'checkpoints', 'node-only-ckpt.safetensors')), 'no file in the main’s models folder')
+  const thumb = await M.until(`const l = await I('models:linked', true); const m = l.find((x) => x.folder === 'loras'); return m?.meta?.thumbPath ?? false`, 'the LoRA’s thumbnail on the main', 60_000).catch(() => null)
+  check(!!thumb && existsSync(thumb) && slash(thumb).startsWith(slash(join(mainDir, 'profile', 'model-thumbs', 'nodes'))), 'its thumbnail came over (into the main’s own thumbnails)', thumb)
+  // A job that picks the node's checkpoint goes to the node's ComfyUI — whatever its GPU's role — and waits for it.
+  const conn = await M.until(`const c = (await I('db:list', 'connectors')).find((x) => x.category === 'comfy' && x.node?.node === ${JSON.stringify(pc.id)}); return c ?? false`, 'the node’s ComfyUI on the main', 30_000).catch(() => null)
+  check(!!conn, 'the node’s ComfyUI is one of the main’s', conn)
+  if (conn) {
+    await M.run(`const c = await I('db:get', 'connectors', ${JSON.stringify(conn.id)}); await I('db:put', 'connectors', { ...c, roles: ['video'] }); return true`)
+    // the queue reads connectors every 2.5 s (comfy/index.ts poll)
+    await new Promise((r) => setTimeout(r, 3500))
+    const job = (await M.run(`return await I('gen:submit', { recipeId: 'sdxl-checkpoint', kind: 'image', params: { prompt: 'a lighthouse', model: 'node-only-ckpt.safetensors' } })`))?.[0]
+    const waits = await M.until(`const j = (await I('gen:jobs')).find((x) => x.id === ${JSON.stringify(job?.id)}); return j?.phase && /model you picked/.test(j.phase) ? j : false`, 'the job waiting for the node', 30_000).catch(async (e) => ({ error: String(e), job: await M.run(`return (await I('gen:jobs')).find((x) => x.id === ${JSON.stringify(job?.id)}) ?? null`), submitted: job ?? null, comfy: await M.run(`return (await I('db:list', 'connectors')).filter((x) => x.category === 'comfy').map((x) => ({ id: x.id, enabled: x.enabled, roles: x.roles }))`) }))
+    check(!!waits?.phase && waits.phase.includes('Node PC') && waits.status === 'queued', 'a job that picks the node’s checkpoint waits for the node’s ComfyUI (its GPU is set for video)', waits)
+    const other = (await M.run(`return await I('gen:submit', { recipeId: 'sdxl-checkpoint', kind: 'image', params: { prompt: 'a lighthouse', model: 'nowhere.safetensors' } })`))?.[0]
+    await new Promise((r) => setTimeout(r, 3000))
+    const nowhere = await M.run(`return (await I('gen:jobs')).find((x) => x.id === ${JSON.stringify(other?.id)})`)
+    check(!/model you picked/.test(nowhere?.phase ?? ''), 'one that picks a file no PC has doesn’t', nowhere?.phase)
+    await M.run(`await I('gen:cancel', ${JSON.stringify(job?.id)}).catch(() => {}); await I('gen:cancel', ${JSON.stringify(other?.id)}).catch(() => {}); return true`)
+  }
 
   // ─── Turning it off on the node ────────────────────────────────────────────
   const mains = await N.run(`return (await I('cluster:status')).node.mains.map((m) => m.id)`)

@@ -36,6 +36,15 @@ function score(ws: string[], text: string): number {
 }
 
 /** A LoRA's trigger words, short (some list whole example prompts as "trigger words"). */
+/**
+ * This PC's model files and, after them, the ones only linked PCs have (`models:linked`: a job that picks one runs on that
+ * PC with its own copy — nothing is copied).
+ */
+async function modelsHere(refresh = false): Promise<LocalModel[]> {
+  const [local, linked] = await Promise.all([invoke('models:local', refresh).catch(() => [] as LocalModel[]), invoke('models:linked', false).catch(() => [] as LocalModel[])])
+  return [...local, ...linked]
+}
+
 const triggerWords = (list: string[]): string[] => list.slice(0, 5).map((t) => (t.length > 60 ? `${t.slice(0, 57).trim()}…` : t))
 
 const fileLabel = (name: string): string => name.split(/[\\/]/).pop()!.replace(/\.(safetensors|ckpt|pt|gguf|bin)$/i, '')
@@ -70,6 +79,7 @@ function fileLine(m: LocalModel, recipes: RecipeInfo[]): Record<string, unknown>
     runs_on: runs.map((r) => r.id),
     ...(lora && m.meta?.trainedWords?.length ? { trigger_words: triggerWords(m.meta.trainedWords) } : {}),
     ...(m.meta?.nsfw ? { nsfw: true } : {}),
+    ...(m.remote ? { on_pc: m.on?.map((o) => (o.online ? o.name : `${o.name} (offline)`)).join(', '), note: 'on a linked PC, not this one — a job that picks it runs there with its copy' } : {}),
     use: lora ? { loras: [{ name: m.name, strength: 1 }] } : { image_model: runs[0]?.id, settings: { model: m.name } }
   }
 }
@@ -88,7 +98,7 @@ export async function imageSettingsFrom(
 ): Promise<{ recipeId?: string; params: Record<string, unknown>; triggers: string[]; unknown: string[]; notes: string[] }> {
   const given = v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {}
   const recipes = (await recipesNow()).filter((r) => r.kind === 'image')
-  const local = await invoke('models:local', false).catch(() => [] as LocalModel[])
+  const local = await modelsHere()
   const unknown: string[] = []
   const triggers: string[] = []
   const notes: string[] = []
@@ -155,7 +165,7 @@ const findModels: AppTool = {
     name: 'find_models',
     group: 'images',
     description:
-      'Find the image models, checkpoint files and LoRAs the user means among what’s installed — by name or words ("anima", "that watercolor lora", "homer simpson"), by a look ("anime", "photo-real", "oil painting", "3D render", "lettering"), or the LoRAs / checkpoints that fit one image model. Each result says which of Stitch’s image models runs it (`runs_on`), its base model, a LoRA’s trigger words, and how to use it (`use`). Nothing installed fits → search_civitai.',
+      'Find the image models, checkpoint files and LoRAs the user means among what’s installed (on this PC, or on a linked PC whose GPUs it uses — those say `on_pc`: picking one runs the job there, nothing is copied) — by name or words ("anima", "that watercolor lora", "homer simpson"), by a look ("anime", "photo-real", "oil painting", "3D render", "lettering"), or the LoRAs / checkpoints that fit one image model. Each result says which of Stitch’s image models runs it (`runs_on`), its base model, a LoRA’s trigger words, and how to use it (`use`). Nothing installed fits → search_civitai.',
     parameters: {
       type: 'object',
       properties: {
@@ -170,7 +180,7 @@ const findModels: AppTool = {
   run: async (args) => {
     try {
       const recipes = (await recipesNow()).filter((r) => r.kind === 'image')
-      const local = await invoke('models:local', false)
+      const local = await modelsHere()
       const q = str(args.query)
       const ws = words(q)
       const kind = str(args.kind) || 'all'
@@ -292,7 +302,7 @@ const searchCivitai: AppTool = {
         limit: 20
       }
       const res = await invoke('civitai:search', q)
-      const local = await invoke('models:local', false).catch(() => [] as LocalModel[])
+      const local = await modelsHere()
       const limit = num(args.limit, 1, 10, 6)
       const adult = args.include_nsfw === true
       // Civitai's own nsfw=false still returns adult-capable models ("… SFW+NSFW" with explicit triggers).
@@ -344,6 +354,7 @@ function civitaiLine(m: CivitaiModel, recipes: RecipeInfo[], local: LocalModel[]
     ...(m.nsfw ? { nsfw: true } : {}),
     installed: mine.some((l) => l.meta?.versionId === v?.id) ? 'yes' : mine.length ? 'another version' : 'no',
     ...(mine.length ? { file: mine[0].name } : {}),
+    ...(mine.length && mine.every((l) => l.remote) ? { on_pc: mine[0].on?.map((o) => o.name).join(', '), note: 'it’s on a linked PC — use it from there (a job that picks it runs there), no download needed' } : {}),
     page: `https://civitai.com/models/${m.id}`
   }
 }

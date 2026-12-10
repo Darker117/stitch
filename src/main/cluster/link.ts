@@ -307,11 +307,6 @@ export class NodeLink {
     return this.download(`/api/node/sync/file?${new URLSearchParams({ t: token })}`, dest, onGot, signal)
   }
 
-  /** A model file from the node into `dest` (model sync) — the same way: `<dest>.part`, resumed, renamed once whole. */
-  getSyncModel(folder: string, name: string, dest: string, onGot: (bytes: number) => void, signal?: AbortSignal): Promise<number> {
-    return this.download(`/api/node/sync/model?${new URLSearchParams({ folder, name })}`, dest, onGot, signal)
-  }
-
   private download(path: string, dest: string, onGot: (bytes: number) => void, signal?: AbortSignal): Promise<number> {
     if (!this.address) return Promise.reject(new Error(`${this.rec.name} is offline`))
     const part = `${dest}.part`
