@@ -3,7 +3,8 @@
 // PCs), starting / stopping ComfyUI, the text engine and the voice engine, freeing GPU memory, installing what a
 // recipe needs, updates and Wallpaper Engine wallpapers. Anything that stops, unloads, downloads or restarts asks
 // for the user's yes first.
-import { ArrowLeftRight, Cpu, Download, Gauge, Microchip, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
+import { ArrowLeftRight, Cpu, Download, Gauge, Microchip, ScrollText, Power, RefreshCw, Server, ShieldCheck, Wallpaper } from 'lucide-react'
+import { firewallNote, profileWords, type FirewallState } from '@shared/firewall'
 import type { LlamaModelLoad, ThemeSettings, UpdateState } from '@shared/types'
 import { strataOf, type StrataInstallRequest, type StrataStatus } from '@shared/strata'
 import { modelTips } from '@shared/model-tips'
@@ -795,6 +796,29 @@ export const tools: AppTool[] = [
         return ok({ syncing: peer.name })
       }
       return fail('action is list, preview, start, stop, now or allow.')
+    }
+  },
+  {
+    spec: {
+      name: 'firewall',
+      group: 'system',
+      description:
+        'Windows Firewall and Stitch on this PC (Settings → Computers): whether linked PCs and phones can reach Stitch on every kind of network. A network without internet — this PC’s own Wi-Fi, a cable between two PCs, a router whose internet is down — is one Windows calls public, so a PC allowed only on private networks drops out exactly when the internet goes (a node needs it; a main only for its phones). status = which network types keep them out and the networks it’s on now. allow = add Stitch’s own rule (every network type, nearby addresses only) and remove the rules that block it — Windows asks for permission on the PC; always the user’s yes first.',
+      parameters: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'allow'] }, ...CONFIRM }, required: ['action'] }
+    },
+    ui: { running: 'Checking Windows Firewall', done: 'Checked Windows Firewall', icon: ShieldCheck, detail: 'action' },
+    run: async (args) => {
+      const brief = (s: FirewallState): Record<string, unknown> =>
+        s.supported
+          ? { reachable_on_every_network: s.closed.length === 0, kept_out_on: s.closed.length ? profileWords(s.closed) : undefined, networks_now: s.networks.map((n) => `${n.name} (${n.category.toLowerCase()})`), stitch_rule: s.ours, note: firewallNote(s) }
+          : { supported: false, ...(s.error ? { error: s.error } : { note: 'Windows Firewall is only on Windows.' }) }
+      if (str(args.action) === 'allow') {
+        if (isPhone) return fail('Windows asks for permission on the PC itself — do this from Stitch on the PC (Settings → Computers).')
+        // A security setting: always the user's own yes, whatever the approval mode; Windows asks again on the PC.
+        if (args.confirm !== true) return askFirst('Allowing Stitch through Windows Firewall on every network', 'adds one rule for Stitch (private and public networks, nearby addresses only) and removes the rules that block it; Windows shows a permission prompt on this PC')
+        return ok({ done: true, ...brief(await invoke('firewall:allow')) })
+      }
+      return ok(brief(await invoke('firewall:status', true)))
     }
   },
   {

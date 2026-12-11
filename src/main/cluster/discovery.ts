@@ -32,11 +32,12 @@ export interface Seen extends Announce {
   at: number
 }
 
-function broadcastAddresses(): string[] {
+/** Every interface's broadcast address — a cable between two PCs (no router, so Windows gives each a 169.254 address) included. */
+export function broadcastAddresses(): string[] {
   const out = new Set<string>(['255.255.255.255', '127.0.0.1'])
   for (const addrs of Object.values(networkInterfaces())) {
     for (const a of addrs ?? []) {
-      if (a.family !== 'IPv4' || a.internal || a.address.startsWith('169.254.')) continue
+      if (a.family !== 'IPv4' || a.internal) continue
       const ip = a.address.split('.').map(Number)
       const mask = a.netmask.split('.').map(Number)
       out.add(ip.map((b, i) => (b & mask[i]) | (~mask[i] & 255)).join('.'))
@@ -45,13 +46,17 @@ function broadcastAddresses(): string[] {
   return [...out]
 }
 
-/** Rank addresses: LAN first, then Tailscale, then loopback. */
+/** An address no Stitch PC answers from: public ones (only the LAN, a cable, Tailscale and this PC learn of a node). */
+export const FOREIGN = 9
+
+/** Rank addresses: LAN first, then a direct cable (link-local), then Tailscale, then loopback; anything else is FOREIGN. */
 export function rankAddress(a: string): number {
-  const [x, y] = a.split('.').map(Number)
+  const [x, y] = a.replace(/^::ffff:/i, '').split('.').map(Number)
   if (x === 10 || (x === 192 && y === 168) || (x === 172 && y >= 16 && y <= 31)) return 0
-  if (x === 100 && y >= 64 && y <= 127) return 1
+  if (x === 169 && y === 254) return 1
+  if (x === 100 && y >= 64 && y <= 127) return 2
   if (x === 127) return 3
-  return 2
+  return FOREIGN
 }
 
 /** Node side: answer finds while this PC offers itself. */
@@ -76,8 +81,8 @@ export class Responder {
   }
 
   private onMessage(buf: Buffer, rinfo: RemoteInfo): void {
-    // Only PCs on the LAN, Tailscale or this PC learn that a node is here.
-    if (buf.length > 2048 || rankAddress(rinfo.address) === 2) return
+    // Only PCs on the LAN, a cable, Tailscale or this PC learn that a node is here.
+    if (buf.length > 2048 || rankAddress(rinfo.address) === FOREIGN) return
     let msg: { app?: string; t?: string }
     try {
       msg = JSON.parse(buf.toString('utf8'))

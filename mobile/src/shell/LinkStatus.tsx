@@ -1,7 +1,8 @@
 // The PC link, visible: a status pill in the top bar, a detail sheet, and a reconnect banner.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { CloudOff, Globe, Laptop, Link2Off, RadioTower, RefreshCw, ScanLine, Smartphone, Unplug, WifiOff, X } from 'lucide-react'
+import { CloudOff, Globe, Laptop, Link2Off, RadioTower, RefreshCw, ScanLine, ShieldAlert, Smartphone, Unplug, WifiOff, X } from 'lucide-react'
+import { firewallNote } from '@shared/firewall'
 import { cn, timeAgo } from '@/lib/utils'
 import { spring, springSnappy } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
@@ -136,6 +137,43 @@ function OfflineInfo({ onClose }: { onClose: () => void }): React.JSX.Element | 
 }
 
 /**
+ * The PC's Windows Firewall (`@shared/firewall`): a network without internet — the PC's own Wi-Fi, a router whose
+ * internet is down — is one Windows calls public, and a PC that lets Stitch in only on private networks keeps this
+ * phone out exactly then. Read while the sheet is open (an older PC doesn't know the channel: nothing shows); the fix
+ * is on the PC, where Windows asks for permission.
+ */
+function PcFirewall({ open }: { open: boolean }): React.JSX.Element | null {
+  const ready = useLink((s) => s.state === 'ready')
+  const pcName = useLink((s) => s.pcName)
+  const [note, setNote] = useState<string>()
+  useEffect(() => {
+    if (!open || !ready) return
+    let live = true
+    invoke('firewall:status').then(
+      (s) => live && setNote(firewallNote(s)),
+      () => {}
+    )
+    return () => {
+      live = false
+    }
+  }, [open, ready])
+  if (!note) return null
+  return (
+    <div className="flex items-start gap-3 rounded-2xl border border-warning/30 bg-warning/[0.06] p-3.5">
+      <span className="grid size-9 shrink-0 place-items-center rounded-xl clay text-warning">
+        <ShieldAlert className="size-4" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-semibold">Without internet this phone may not reach {pcName || 'your PC'}</div>
+        <p className="mt-0.5 text-[11.5px] leading-relaxed text-fg-3">
+          {note} On {pcName || 'the PC'}: Settings → Computers → Allow on every network.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/**
  * The PC's own Wi-Fi (no router or internet in common): join it from here, or leave it for the usual networks. The PC
  * hosts it while it has no internet (Settings → Phone on the PC).
  */
@@ -204,6 +242,7 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
           <Info label="Addresses" value={s.pairing?.endpoints.map((e) => e.replace(/^https?:\/\//, '')).join(', ') ?? '—'} wide />
         </div>
         <OfflineInfo onClose={onClose} />
+        <PcFirewall open={open} />
         <LinkLog />
         <p className="text-[12px] leading-relaxed text-fg-3">
           Everything you do here runs on the PC and stays in its library.{' '}

@@ -651,6 +651,9 @@ export interface LinkedNode {
   /** This PC's own Wi-Fi network as it remembers it: 'Remembered' / 'Already known' = it joins by itself when there's no
    *  router; else why not. */
   wifi?: string
+  /** Windows Firewall on that PC keeps this one out on some networks — on a network without internet among them
+   *  (`@shared/firewall firewallNote`); fixed there, Settings → Computers → Allow on every network. */
+  firewall?: string
 }
 
 /** A main that linked this node. */
@@ -1400,6 +1403,10 @@ export interface IpcInvoke {
   'remote:setShareDirect': [[on: boolean], RemoteStatus]
   /** Switch this PC's Wi-Fi radio on (for direct Wi-Fi; asks Windows, which may refuse). */
   'remote:wifiOn': [[], RemoteStatus]
+  /** Windows Firewall for Stitch: what lets other PCs and phones in, per network type (`@shared/firewall`; `refresh` reads again). */
+  'firewall:status': [[refresh?: boolean], import('./firewall').FirewallState]
+  /** Adds Stitch's own rule (every network type, local addresses only) through Windows' permission prompt; PC-only. */
+  'firewall:allow': [[], import('./firewall').FirewallState]
   /** Phones: browse PC folders (no path = drives / home). */
   'remote:listDir': [[path?: string], RemoteDirListing]
   /** Phones: a PC path for saving an export (`<library>/exports/<name>`, made unique). */

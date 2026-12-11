@@ -205,6 +205,18 @@ async function main() {
   const linked = await M.run(`return await I('cluster:link', ${JSON.stringify(pc.id)}, ${JSON.stringify(code)})`)
   check(linked?.id === pc.id, 'linked with the code the node shows', linked)
   await M.until(`const s = await I('cluster:status'); return s.nodes.find((n) => n.id === ${JSON.stringify(pc.id)})?.state === 'online'`, 'the link online', 30_000)
+  // Without internet the PCs meet on a network Windows calls public: the node's firewall says whether it lets the main in
+  // there, and the main hears it over the link (a test build's electron.exe has no rule, so it's kept out).
+  if (process.platform === 'win32') {
+    const fw = await N.run(`return await I('firewall:status', true)`)
+    check(fw?.supported === true && Array.isArray(fw.closed), `the node reads its Windows Firewall (kept out on: ${fw?.closed?.join(', ') || 'nothing'})`, fw)
+    const note = await M.until(
+      `const s = await I('cluster:status'); const n = s.nodes.find((x) => x.id === ${JSON.stringify(pc.id)}); return ${fw?.closed?.length ? 'n?.firewall || false' : "n && !n.firewall ? 'none' : false"}`,
+      'the node’s firewall on the main',
+      60_000
+    ).catch((e) => String(e))
+    check(fw?.closed?.length ? /Windows Firewall/.test(note) : note === 'none', 'the main hears it over the link', note)
+  }
 
   // ─── First sync: merge ─────────────────────────────────────────────────────
   log('\nfirst sync (merge)')

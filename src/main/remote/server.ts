@@ -30,6 +30,8 @@ import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, s
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
 const BLOCKED = new Set<string>([
+  // Windows Firewall: a permission prompt on the PC.
+  'firewall:allow',
   // A folder on the PC.
   'backup:openFolder',
   // Strata: installs (big downloads), folders and its web app are the PC's.

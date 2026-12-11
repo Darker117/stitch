@@ -36,6 +36,7 @@ import { registerWallpaper, restoreWallpaperRoot } from './services/wallpaper'
 import { registerWeb, shutdownWeb } from './services/web'
 import { registerRemote, shutdownRemote } from './remote'
 import { registerCluster, shutdownCluster } from './cluster'
+import { registerFirewall } from './firewall'
 import { registerLlama, shutdownLlama } from './services/llama'
 import { registerPool, shutdownPool } from './services/pool'
 import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
@@ -466,6 +467,7 @@ void app.whenReady().then(() => {
   step('registerPool', () => registerPool())
   step('registerRemote', () => registerRemote())
   step('registerCluster', () => registerCluster())
+  step('registerFirewall', () => registerFirewall())
   step('registerLlama', () => registerLlama())
   step('registerStrata', () => registerStrata())
   step('registerStudioApps', () => registerStudioApps())

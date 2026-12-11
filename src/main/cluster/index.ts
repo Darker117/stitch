@@ -107,7 +107,7 @@ export function status(): ClusterStatus {
       services: nodeServices()
     },
     found: found(),
-    nodes: [...links.values()].map((l) => ({ ...l.view(), offline: nodeReadiness(l.id), wifi: wifiNotes.get(l.id) })),
+    nodes: [...links.values()].map((l) => ({ ...l.view(), offline: nodeReadiness(l.id), wifi: wifiNotes.get(l.id), firewall: firewallNotes.get(l.id) })),
     sync: role() === 'main' ? syncViews() : nodeSyncViews()
   }
 }
@@ -280,7 +280,25 @@ async function offlineReady(l: NodeLink): Promise<void> {
   }
   scheduleMirror()
   await shareWifi(l)
+  await checkFirewall(l)
 }
+
+/** Whether Windows Firewall on that PC would keep this one out on a network without internet (read again every 15 min). */
+async function checkFirewall(l: NodeLink): Promise<void> {
+  if (!l.online) return
+  const r = (await l.call<{ closed?: string[]; note?: string | null }>('net.firewall', {}, 45_000).catch((err: Error) => {
+    // An older Stitch there doesn't know it.
+    if (!/Unknown request/.test(err.message)) console.warn(`[cluster] ${l.rec.name}: firewall: ${err.message}`)
+    return null
+  })) as { closed?: string[]; note?: string | null } | null
+  const note = r?.note ?? undefined
+  if (note !== firewallNotes.get(l.id)) {
+    if (note) firewallNotes.set(l.id, note)
+    else firewallNotes.delete(l.id)
+    changed()
+  }
+}
+const firewallNotes = new Map<string, string>()
 
 async function shareWifi(l: NodeLink): Promise<void> {
   if (!l.online) return
@@ -331,6 +349,9 @@ async function unlink(id: string): Promise<void> {
 
 export function registerCluster(): void {
   initNode(changed)
+  setInterval(() => {
+    for (const l of links.values()) if (l.online) void checkFirewall(l)
+  }, 15 * 60_000).unref()
   setNodeEndpoints({
     http: nodeHttp,
     upgrade: nodeUpgrade,

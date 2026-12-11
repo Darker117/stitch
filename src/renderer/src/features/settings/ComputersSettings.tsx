@@ -2,7 +2,7 @@
 // their hardware, and the llama.cpp text engine that can span them.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeftRight, Boxes, Check, Cpu, KeyRound, Link2, Monitor, Network, Plus, Radar, Server, ShieldCheck, Unlink } from 'lucide-react'
+import { ArrowLeftRight, Boxes, Check, Cpu, KeyRound, Link2, Monitor, Network, Plus, Radar, Server, ShieldAlert, ShieldCheck, Unlink } from 'lucide-react'
 import type { ClusterStatus, FoundPc, LinkedNode } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes, timeAgo } from '@/lib/utils'
@@ -12,7 +12,7 @@ import { Button, Chip } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
 import { Badge, SectionTitle, Spinner, StatusDot } from '@/components/ui/misc'
-import { Dialog } from '@/components/ui/overlay'
+import { Dialog, Tooltip } from '@/components/ui/overlay'
 import { useCluster, useClusterLive, useTransfers } from '@/stores/cluster'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
@@ -21,6 +21,7 @@ import { OfflineBadges, PoolDevices } from './computers/PoolDevices'
 import { isActiveTransfer, NodeModelsDialog } from './computers/NodeModels'
 import { TextEngineLink } from './computers/TextEngine'
 import { FirstSyncDialog, MainSyncLine, NodeSyncPanel } from './computers/ContentSync'
+import { FirewallCard } from './computers/Firewall'
 
 // ─── Main: link a node ───────────────────────────────────────────────────────
 
@@ -266,9 +267,19 @@ function MainView({ status }: { status: ClusterStatus }): React.JSX.Element {
                   </>
                 }
               >
-                {(n.offline || n.wifi) && (
+                {(n.offline || n.wifi || n.firewall) && (
                   <div className="relative mt-3 flex flex-wrap gap-1.5">
                     <OfflineBadges offline={n.offline} wifi={n.wifi} />
+                    {n.firewall && (
+                      <Tooltip content={`${n.firewall} Fix it on ${n.name}: Settings → Computers → Allow on every network.`}>
+                        <span>
+                          <Badge tone="warning">
+                            <ShieldAlert className="mr-1 inline size-3" />
+                            Firewall: not without internet
+                          </Badge>
+                        </span>
+                      </Tooltip>
+                    )}
                   </div>
                 )}
                 {n.state !== 'revoked' && <NodeSyncPanel node={n} />}
@@ -407,11 +418,18 @@ function NodeView({ status }: { status: ClusterStatus }): React.JSX.Element {
       <div className="flex items-start gap-3 rounded-xl border border-line bg-white/[0.02] p-3.5 text-[12px] leading-relaxed text-fg-2">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
         <div>
-          A linked main can run ComfyUI workflows and llama.cpp layers on the GPUs you share, and manage the files in your models folders — copy models over, download them from Hugging Face or Civitai, and move ones you don’t need to the Recycle Bin. When its user turns on content sync, it also keeps this PC’s stories, characters, chats, library, music and models the same as its own (deletes go to this PC’s Trash) and sets this PC’s GPU layout; turn sync off here any time. Nothing else on this PC. ComfyUI and llama.cpp only listen on this PC itself; the main reaches them through Stitch’s authenticated link. Revoke a main to cut it off instantly. If Windows asks, allow Stitch on <b className="text-fg">private networks</b>.
+          A linked main can run ComfyUI workflows and llama.cpp layers on the GPUs you share, and manage the files in your models folders — copy models over, download them from Hugging Face or Civitai, and move ones you don’t need to the Recycle Bin. When its user turns on content sync, it also keeps this PC’s stories, characters, chats, library, music and models the same as its own (deletes go to this PC’s Trash) and sets this PC’s GPU layout; turn sync off here any time. Nothing else on this PC. ComfyUI and llama.cpp only listen on this PC itself; the main reaches them through Stitch’s authenticated link. Revoke a main to cut it off instantly. If Windows asks, allow Stitch on <b className="text-fg">private and public networks</b> — without internet the PCs meet on a network Windows calls public.
         </div>
       </div>
+      <FirewallCard who="node" />
     </>
   )
+}
+
+/** A main needs no way in for its nodes (it dials them), but its phones and lending devices dial it. */
+function MainFirewall(): React.JSX.Element | null {
+  const settings = useAppSettings()
+  return settings.remote?.enabled ? <FirewallCard who="main" /> : null
 }
 
 // ─── Page ────────────────────────────────────────────────────────────────────
@@ -492,6 +510,7 @@ export function ComputersSettings(): React.JSX.Element {
           {role === 'main' ? (
             <>
               <MainView status={status} />
+              <MainFirewall />
               <PoolDevices />
               <TextEngineLink />
             </>
