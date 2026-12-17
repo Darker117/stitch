@@ -614,7 +614,7 @@ const NAMES: { id: string; what: string }[] = [
 
 function Endpoints(): React.JSX.Element {
   const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<'openai' | 'names'>('openai')
+  const [tab, setTab] = useState<'openai' | 'a1111' | 'names'>('openai')
   return (
     <div className="shrink-0 rounded-xl border border-line bg-[var(--panel)]">
       <button className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left" onClick={() => setOpen((o) => !o)}>
@@ -635,12 +635,13 @@ function Endpoints(): React.JSX.Element {
                 onChange={setTab}
                 items={[
                   { value: 'openai', label: 'OpenAI-compatible' },
+                  { value: 'a1111', label: 'Stable Diffusion apps' },
                   { value: 'names', label: 'Stitch’s model names' }
                 ]}
               />
-              {tab === 'openai'
-                ? SERVE_ENDPOINTS.map((e) => (
-                    <div key={e.path} className="flex items-center gap-2 text-[12px]">
+              {tab !== 'names'
+                ? SERVE_ENDPOINTS.filter((e) => (e.api === 'a1111') === (tab === 'a1111')).map((e) => (
+                    <div key={`${e.method} ${e.path}`} className="flex items-center gap-2 text-[12px]">
                       <span className="w-9 shrink-0 font-mono text-[10.5px] text-fg-3">{e.method}</span>
                       <span className="selectable font-mono text-fg">{e.path}</span>
                       <Tooltip content={e.what}>

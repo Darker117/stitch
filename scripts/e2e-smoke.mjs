@@ -1968,6 +1968,36 @@ async function main() {
       const url = viaJson.data?.[0]?.url
       const fetched = url ? await fetch(url) : null
       check('…or as JSON with data: URLs, answered with a link', !!fetched?.ok && (await fetched.arrayBuffer()).byteLength > 100, JSON.stringify(viaJson).slice(0, 300))
+      // Apps that take one endpoint URL and POST to it as it is (a phone app's POST /v1 got a 404), and Automatic1111's API.
+      const isPng = (b64) => Buffer.from(b64 ?? '', 'base64').subarray(1, 4).toString() === 'PNG'
+      const appParams = (re) => run(`return (await window.stitch.invoke('db:list', 'assets')).filter((a) => a.origin?.type === 'apps' && !a.hidden && ${re}.test(a.prompt ?? a.params?.prompt ?? '')).map((a) => a.params)`)
+      const bare = await fetch(base, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'e2e: a lighthouse at dusk', negative_prompt: 'bad hands', width: 512, height: 512, steps: 20, cfg: 7, scheduler: 'DPM++ 2M Karras', seed: 42 }) })
+      const bj = await bare.json()
+      check('a picture request POSTed to /v1 itself paints (OpenAI’s data and A1111’s images in one answer)', bare.status === 200 && isPng(bj.data?.[0]?.b64_json) && bj.images?.[0] === bj.data?.[0]?.b64_json && !!bj.info, `${bare.status} ${JSON.stringify(bj).slice(0, 300)}`)
+      const light = await appParams('/lighthouse/')
+      check('…at the size it asked, with Stitch’s own sampling for the model Stitch picked', light.length === 1 && ((light[0].width === 512 && light[0].height === 512) || light[0].aspect === '1:1') && light[0].seed === 42 && light[0].steps === undefined && light[0].sampler === undefined, JSON.stringify(light))
+      const sd = `http://127.0.0.1:${port}/sdapi/v1`
+      const models = await (await fetch(`${sd}/sd-models`, { headers: auth })).json()
+      check('Automatic1111’s /sdapi/v1/sd-models lists Stitch’s pick and every painting model', Array.isArray(models) && /^Stitch picks/.test(models[0]?.title ?? '') && models.some((m) => m.model_name === 'qwen21-t2i'), JSON.stringify(models).slice(0, 300))
+      const basic = { authorization: `Basic ${Buffer.from(`stitch:${made.secret}`).toString('base64')}` }
+      const samplers = await fetch(`${sd}/samplers`, { headers: basic })
+      check('…its samplers, with the key sent the way A1111 apps send it (Basic auth)', samplers.status === 200 && (await samplers.json()).some((x) => x.name === 'Euler a'), samplers.status)
+      const t2i = await (await fetch(`${sd}/txt2img`, { method: 'POST', headers: { ...basic, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'e2e: a paper boat', steps: 12, cfg_scale: 3.5, sampler_name: 'Euler a', scheduler: 'Karras', width: 768, height: 512, seed: 7, override_settings: { sd_model_checkpoint: 'Qwen Image 2.1' } }) })).json()
+      const info = JSON.parse(t2i.info ?? '{}')
+      check('txt2img paints on the model the app picked, with the app’s own sampling', isPng(t2i.images?.[0]) && info.sd_model_name === 'Qwen Image 2.1' && info.steps === 12 && info.sampler_name === 'Euler a' && info.seed === 7 && t2i.parameters?.prompt === 'e2e: a paper boat', JSON.stringify({ ...t2i, images: t2i.images?.length }).slice(0, 400))
+      await fetch(`${sd}/options`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ sd_model_checkpoint: 'qwen21-t2i [0123abcd]' }) })
+      const opts = await (await fetch(`${sd}/options`, { headers: auth })).json()
+      check('the checkpoint an app picks with POST /options is kept', opts.sd_model_checkpoint === 'qwen21-t2i', JSON.stringify(opts))
+      const i2i = await (await fetch(`${sd}/img2img`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'e2e: the boat at night', init_images: [png.toString('base64')], denoising_strength: 0.45, steps: 10 }) })).json()
+      const night = await appParams('/boat at night/')
+      check('img2img starts from the picture it sent, at its strength, on that checkpoint', isPng(i2i.images?.[0]) && night.length === 1 && !!night[0].initImage && night[0].denoise === 0.45 && night[0].steps === 10, JSON.stringify(night))
+      const prog = await fetch(`${sd}/progress?skip_current_image=true`, { headers: auth })
+      const pj = await prog.json()
+      check('…and A1111’s progress poll answers', prog.status === 200 && typeof pj.progress === 'number' && !!pj.state, JSON.stringify(pj))
+      const chatBare = await (await fetch(base, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'mock', messages: [{ role: 'user', content: 'hi' }] }) })).json()
+      check('a chat POSTed to /v1 itself is answered as a chat', /Hello from the mock model/.test(chatBare.choices?.[0]?.message?.content ?? ''), JSON.stringify(chatBare).slice(0, 200))
+      const unsure = await fetch(base, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'mock', prompt: 'Once upon', max_tokens: 5 }) })
+      check('…and a body it can’t tell says what to send', unsure.status === 404 && /couldn't tell/.test((await unsure.json()).error?.message ?? ''), unsure.status)
       const wrong = await fetch(`${base}/images/generations`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'not-a-model', prompt: 'x' }) })
       check('an unknown picture model falls back to Stitch’s pick', wrong.status === 200, wrong.status)
       // A model's own API identifier and inference defaults (Model server → the model → Load / Inference).

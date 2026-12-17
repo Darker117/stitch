@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dir = mkdtempSync(join(tmpdir(), 'serve-'))
 const entry = join(dir, 'entry.ts')
-writeFileSync(entry, `export * from ${JSON.stringify(join(root, 'src/shared/serve.ts'))}\nexport * from ${JSON.stringify(join(root, 'src/shared/llama.ts'))}\nexport * from ${JSON.stringify(join(root, 'src/shared/model-tips.ts'))}\nexport { planLoad } from ${JSON.stringify(join(root, 'src/main/services/llama/plan.ts'))}\n`)
+writeFileSync(entry, `export * from ${JSON.stringify(join(root, 'src/shared/serve.ts'))}\nexport * from ${JSON.stringify(join(root, 'src/shared/serve-images.ts'))}\nexport * from ${JSON.stringify(join(root, 'src/shared/llama.ts'))}\nexport * from ${JSON.stringify(join(root, 'src/shared/model-tips.ts'))}\nexport { planLoad } from ${JSON.stringify(join(root, 'src/main/services/llama/plan.ts'))}\n`)
 await build({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 's.mjs'), logLevel: 'error', alias: { '@shared': join(root, 'src/shared') } })
 const S = await import(pathToFileURL(join(dir, 's.mjs')).href)
 
@@ -34,6 +34,36 @@ const own = S.withInference({ model: 'm', temperature: 1.1, max_tokens: 64, mess
 ok(own.temperature === 1.1 && own.max_completion_tokens === undefined && own.max_tokens === 64, 'what the call sets itself wins')
 ok(own.messages.length === 2 && own.messages[0].content === 'mine', 'a call with its own system prompt keeps it alone')
 ok(S.withInference({ a: 1 }, undefined).a === 1, 'no defaults, no change')
+
+console.log('\npicture requests from other apps')
+// A phone app that takes one endpoint URL and POSTs straight to it, the way the user's did (it got a 404 for POST /v1).
+const phone = { prompt: 'a lighthouse at dusk', negative_prompt: 'bad anatomy, bad hands, extra fingers', width: 512, height: 512, steps: 20, cfg: 7, scheduler: 'DPM++ 2M Karras', seed: 42 }
+ok(S.whatBodyAsks(phone) === 'image', 'a body with a prompt POSTed to the base address is a picture')
+const pa = S.readPictureAsk(phone)
+ok(pa.kind === 'paint' && pa.prompt === 'a lighthouse at dusk' && pa.negative === 'bad anatomy, bad hands, extra fingers', 'its prompt and negative are read')
+ok(pa.width === 512 && pa.height === 512 && pa.steps === 20 && pa.cfg === 7 && pa.seed === 42 && pa.count === 1, '…its size, steps, CFG, seed')
+ok(pa.sampler === 'DPM++ 2M' && pa.scheduler === 'Karras', 'a "Scheduler" that is really A1111’s sampler + schedule is split into the two')
+ok(S.whatBodyAsks({ model: 'x', messages: [{ role: 'user', content: 'hi' }] }) === 'chat', 'messages = a chat')
+ok(S.whatBodyAsks({ input: 'hello', voice: 'alloy' }) === 'speech' && S.whatBodyAsks({ input: ['a', 'b'] }) === 'embeddings', 'input + voice = speech, input alone = embeddings')
+ok(S.whatBodyAsks({ model: 'gpt-3.5-turbo-instruct', prompt: 'Once upon', max_tokens: 20 }) === undefined, 'an old text completion isn’t taken for a picture')
+ok(S.whatBodyAsks({ input: { prompt: 'a cat', aspect_ratio: '16:9' } }) === 'image', 'Replicate’s { input: { prompt } } is a picture too')
+const rep = S.readPictureAsk({ input: { prompt: 'a cat', aspect_ratio: '16:9', num_outputs: 3 } })
+ok(rep.prompt === 'a cat' && rep.aspect === '16:9' && rep.width === undefined && rep.count === 3, '…with its aspect ratio and count')
+const a1 = S.readPictureAsk({ prompt: 'x', sampler_name: 'Euler a', scheduler: 'Automatic', batch_size: 2, n_iter: 2, seed: -1, override_settings: { sd_model_checkpoint: 'Qwen Image 2.1 [a1b2c3d4e5]' } }, 'paint')
+ok(a1.sampler === 'Euler a' && a1.scheduler === 'Automatic' && a1.count === 4 && a1.seed === undefined, 'A1111: sampler, batch × iterations, seed −1 = random')
+ok(a1.model === 'Qwen Image 2.1', '…the checkpoint from override_settings, its hash left off')
+const i2i = S.readPictureAsk({ prompt: 'x', init_images: ['AAAA'], denoising_strength: 1.4, mask: 'MMMM' })
+ok(i2i.kind === 'img2img' && i2i.pictures.length === 1 && i2i.denoise === 1 && i2i.mask === 'MMMM', 'init_images + denoising strength = img2img (strength kept within 0–1, the mask with it)')
+const ed = S.readPictureAsk({ prompt: 'make it blue', image: 'data:image/png;base64,AAAA', images: ['data:image/png;base64,BBBB'] })
+ok(ed.kind === 'edit' && ed.pictures.length === 2 && ed.mask === undefined, 'pictures without a strength = an edit (OpenAI’s image / images)')
+ok(S.readPictureAsk({ prompt: 'x' }, 'img2img').kind === 'paint', 'img2img with no picture paints')
+ok(S.readPictureAsk({ prompt: 'x', size: '1024x1536' }).height === 1536 && S.readPictureAsk({ prompt: 'x', image_size: 'landscape_16_9' }).width === 1024, 'OpenAI’s size and fal’s named sizes')
+ok(S.readPictureAsk({ prompt: 'x', width: 100000, height: 10 }).width === 8192 && S.readPictureAsk({ prompt: 'x', width: 100000, height: 10 }).height === 64, 'sizes are kept within 64–8192')
+const samplers = [{ value: 'dpmpp_2m', label: 'DPM++ 2M' }, { value: 'euler_ancestral', label: 'Euler a' }, { value: 'dpmpp_2m_sde', label: 'DPM++ 2M SDE' }]
+ok(S.pickOption(samplers, 'DPM++ 2M') === 'dpmpp_2m' && S.pickOption(samplers, 'dpmpp_2m_sde') === 'dpmpp_2m_sde' && S.pickOption(samplers, 'euler ancestral') === 'euler_ancestral', 'a sampler is found by its label, its value or a spelling between')
+ok(S.pickOption(samplers, 'Heun') === undefined && S.pickOption([{ value: 'karras', label: 'Karras' }], 'Automatic') === undefined, '…and none for one the model hasn’t, or "Automatic"')
+ok(JSON.stringify(S.splitSampler('DPM++ 2M SDE Heun')) === '{"sampler":"DPM++ 2M SDE Heun"}' && S.splitSampler('DPM++ SDE Karras').scheduler === 'Karras' && S.splitSampler('Euler a SGM Uniform').scheduler === 'SGM Uniform', 'only a schedule word at the end is split off')
+ok(S.bareBase64('data:image/png;base64,QUJD') === 'QUJD', 'previews go to A1111 apps as bare base64')
 
 console.log('\nload options per model')
 const cfg = { ctx: 8192, devices: [], port: 8091, autoStart: false, gpuLayers: 'auto', kvType: 'f16', flashAttn: 'auto', idleUnload: 30 }

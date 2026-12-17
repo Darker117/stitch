@@ -90,14 +90,21 @@ export interface ServeKey {
 }
 
 /** The endpoints the server answers, for the page and the manual. */
-export const SERVE_ENDPOINTS: { method: 'GET' | 'POST'; path: string; what: string }[] = [
+export const SERVE_ENDPOINTS: { method: 'GET' | 'POST'; path: string; what: string; api?: 'a1111' }[] = [
   { method: 'GET', path: '/v1/models', what: 'Every model it serves: text, pictures, edits, voice, hearing, embeddings' },
+  { method: 'POST', path: '/v1', what: 'For apps that take one endpoint URL and add no path: a picture request (a prompt, pictures to change) or a chat (messages), told apart by what the body carries — answered with OpenAI’s data and Automatic1111’s images in one body' },
   { method: 'POST', path: '/v1/chat/completions', what: 'Text — any of Stitch’s text models, streamed or not, tools and pictures included' },
   { method: 'POST', path: '/v1/images/generations', what: 'Paint a picture from words' },
   { method: 'POST', path: '/v1/images/edits', what: 'Change a picture (one or several, multipart or JSON)' },
   { method: 'POST', path: '/v1/audio/speech', what: 'Read text out in Stitch’s voice (or a character’s)' },
   { method: 'POST', path: '/v1/audio/transcriptions', what: 'What a recording says' },
-  { method: 'POST', path: '/v1/embeddings', what: 'Vectors from an embedding model Stitch can reach' }
+  { method: 'POST', path: '/v1/embeddings', what: 'Vectors from an embedding model Stitch can reach' },
+  { method: 'POST', path: '/sdapi/v1/txt2img', what: 'Automatic1111’s text to image — what most Stable Diffusion apps call. Their own steps / CFG / sampler count only on a model they picked; on Stitch’s pick its own settings for it stand', api: 'a1111' },
+  { method: 'POST', path: '/sdapi/v1/img2img', what: 'Automatic1111’s image to image: init_images + denoising_strength (+ mask) on a model that can start from a picture, else Stitch’s image editor', api: 'a1111' },
+  { method: 'GET', path: '/sdapi/v1/sd-models', what: 'Stitch’s pick and every installed painting model, as checkpoints', api: 'a1111' },
+  { method: 'POST', path: '/sdapi/v1/options', what: 'An app picking its checkpoint (sd_model_checkpoint); GET reads it back', api: 'a1111' },
+  { method: 'GET', path: '/sdapi/v1/samplers', what: 'The samplers (and /schedulers) the installed models take', api: 'a1111' },
+  { method: 'GET', path: '/sdapi/v1/progress', what: 'How far the render is, with its live preview; POST /sdapi/v1/interrupt stops it', api: 'a1111' }
 ]
 
 /** The model names other apps can ask for (besides every text model's own id and every image recipe's id). */

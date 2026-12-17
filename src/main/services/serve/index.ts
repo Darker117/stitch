@@ -19,6 +19,7 @@ import { isPrivateAddress } from '@shared/comfy-engine'
 import { ASPECTS } from '@shared/gen-size'
 import { isAutoName, nearestAspect, parseSize, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, withInference, type ServeCall, type ServeKey, type ServeModel, type ServeModelSettings, type ServeStatus } from '@shared/serve'
 import { sizeLabel } from '@shared/context'
+import { a1111Model, bareBase64, pickOption, readPictureAsk, whatBodyAsks, type PictureAsk } from '@shared/serve-images'
 import { emit, handle } from '../../ipc'
 import { db, dataDir } from '../../store'
 import { getSecret, getSettings, onSettingsChanged, updateSettings } from '../../settings'
@@ -125,7 +126,10 @@ function dropKey(id: string): void {
 /** The key a request carries (Bearer, x-api-key or api-key), matched against the hashes. */
 function keyOf(req: IncomingMessage): StoredKey | undefined {
   const auth = String(req.headers.authorization ?? '')
-  const raw = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() || String(req.headers['x-api-key'] ?? req.headers['api-key'] ?? '').trim()
+  // Bearer (OpenAI's apps), x-api-key / api-key, or Basic with the key as the password (Automatic1111's apps' "API auth").
+  const basic = /^Basic\s+(.+)$/i.exec(auth)?.[1]
+  const fromBasic = basic ? Buffer.from(basic, 'base64').toString('utf8').split(':').slice(1).join(':').trim() : ''
+  const raw = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() || fromBasic || String(req.headers['x-api-key'] ?? req.headers['api-key'] ?? '').trim()
   if (!raw) return undefined
   const h = Buffer.from(hashOf(raw), 'hex')
   return loadKeys().find((k) => {
@@ -840,18 +844,26 @@ function savedSettings(r: RecipeInfo, use: 'chat' | 'edits'): { params: Record<s
   return { params: out, ...(chosen && choice.trigger ? { trigger: choice.trigger } : {}) }
 }
 
-function sizeParams(r: RecipeInfo, size: unknown, edit: boolean): Record<string, unknown> {
+/** Width / height for `r`: an exact size, else an aspect ratio, else (an edit) the picture's own shape. */
+function sizeFor(r: RecipeInfo, ask: Pick<PictureAsk, 'width' | 'height' | 'aspect'>, edit: boolean): Record<string, unknown> {
   const has = new Set(r.params.map((p) => p.key))
-  const wh = parseSize(size)
-  if (!wh) return edit && has.has('sizeFrom') ? { sizeFrom: 'reference' } : {}
   const out: Record<string, unknown> = {}
-  if (has.has('sizeFrom')) out.sizeFrom = 'aspect'
-  if (has.has('aspect')) out.aspect = nearestAspect(wh.width, wh.height, ASPECTS)
-  if (has.has('width') && has.has('height')) {
-    out.width = wh.width
-    out.height = wh.height
+  if (ask.width && ask.height) {
+    if (has.has('sizeFrom')) out.sizeFrom = 'aspect'
+    if (has.has('aspect')) out.aspect = nearestAspect(ask.width, ask.height, ASPECTS)
+    if (has.has('width') && has.has('height')) {
+      out.width = ask.width
+      out.height = ask.height
+    }
+    return out
   }
-  return out
+  const ratio = ask.aspect ? ask.aspect.split(':').map(Number) : []
+  if (ratio.length === 2 && ratio[0] > 0 && ratio[1] > 0 && has.has('aspect')) {
+    if (has.has('sizeFrom')) out.sizeFrom = 'aspect'
+    out.aspect = nearestAspect(ratio[0], ratio[1], ASPECTS)
+    return out
+  }
+  return edit && has.has('sizeFrom') ? { sizeFrom: 'reference' } : {}
 }
 
 /** A render's last step (a chain's follow-ups included). */
@@ -875,55 +887,6 @@ function fileUrl(req: IncomingMessage, path: string): string {
 const FORMAT: Record<string, string> = { '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.gif': 'gif' }
 const IMAGE_TYPE: Record<string, string> = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
 
-/** Run the renders and answer the way OpenAI's Images API does. */
-async function render(req: IncomingMessage, res: ServerResponse, request: GenRequest, count: number, o: { format: string; prompt: string; call: ServeCall; recipe: RecipeInfo }): Promise<void> {
-  const jobs = submit({ ...request, batch: count })
-  o.call.ran = `${o.recipe.name} · ${jobs.length} render${jobs.length === 1 ? '' : 's'}`
-  // The app gave up: what hasn't started yet is called off; what's rendering still lands in the library.
-  res.once('close', () => {
-    if (res.writableFinished) return
-    const live = new Map(listJobs().map((j) => [j.id, j]))
-    for (const j of jobs) if (live.get(j.id)?.status === 'queued' && !live.get(j.id)?.promptId) void cancel(j.id)
-  })
-  const done = await Promise.all(jobs.map((j) => finished(j.id)))
-  for (const j of done) if (j.connectorId) usedComfy.set(j.connectorId, Date.now())
-  const bad = done.find((j) => j.status !== 'done')
-  const assets = done.flatMap((j) => j.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a && a.kind === 'image'))
-  if (!assets.length) throw new HttpFail(bad?.status === 'canceled' ? 499 : 500, bad?.error ? `The render failed: ${bad.error}` : bad?.status === 'canceled' ? 'The render was canceled in Stitch.' : 'The render made no picture.')
-  const data: Record<string, unknown>[] = []
-  let outFormat = 'png'
-  for (const a of assets) {
-    outFormat = FORMAT[extname(a.path).toLowerCase()] ?? 'png'
-    if (o.format === 'url') data.push({ url: fileUrl(req, a.path), revised_prompt: o.prompt })
-    else data.push({ b64_json: (await readFile(a.path)).toString('base64'), revised_prompt: o.prompt })
-  }
-  const first = assets[0]
-  json(res, 200, { created: Math.floor(Date.now() / 1000), data, output_format: outFormat, ...(first.width && first.height ? { size: `${first.width}x${first.height}` } : {}), usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } })
-}
-
-const count = (n: unknown): number => Math.max(1, Math.min(8, Math.floor(Number(n) || 1)))
-const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-
-async function generations(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall, client: string): Promise<void> {
-  const j = parseJson(body)
-  call.sent = describeJson(j)
-  call.model = typeof j.model === 'string' ? j.model : undefined
-  const prompt = text(j.prompt)
-  if (!prompt) throw new HttpFail(400, '“prompt” is missing.')
-  const r = imageRecipe(j.model, 'chat')
-  const saved = savedSettings(r, 'chat')
-  const negative = text(j.negative_prompt) || text(j.negative)
-  const seed = Number(j.seed)
-  const params: Record<string, unknown> = {
-    ...saved.params,
-    ...sizeParams(r, j.size, false),
-    prompt: saved.trigger ? `${prompt}, ${saved.trigger}` : prompt,
-    ...(negative ? { negative } : {}),
-    ...(Number.isInteger(seed) && seed >= 0 ? { seed } : {})
-  }
-  await render(req, res, { recipeId: r.id, params, label: `From ${client}`, origin: { type: 'apps', id: client } }, count(j.n), { format: text(j.response_format), prompt, call, recipe: r })
-}
-
 /** A picture an app sent: bytes, a data: URL or an https link (64 MB at most). */
 async function pictureFrom(v: unknown): Promise<{ bytes: Uint8Array; type: string } | undefined> {
   if (v && typeof v === 'object' && !(v instanceof Blob)) {
@@ -942,7 +905,7 @@ async function pictureFrom(v: unknown): Promise<{ bytes: Uint8Array; type: strin
     return { bytes: buf, type: r.headers.get('content-type') ?? 'image/png' }
   }
   if (/^[A-Za-z0-9+/=\s]{200,}$/.test(v)) return { bytes: new Uint8Array(Buffer.from(v, 'base64')), type: 'image/png' }
-  throw new HttpFail(400, 'Pictures go as files, data: URLs or https links.')
+  throw new HttpFail(400, 'Pictures go as files, data: URLs, base64 or https links.')
 }
 
 const extOfType = (type: string, bytes: Uint8Array): string => {
@@ -952,50 +915,325 @@ const extOfType = (type: string, bytes: Uint8Array): string => {
   return 'png'
 }
 
-async function imageEdits(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall, client: string): Promise<void> {
-  let fields: Record<string, unknown>
-  const pictures: unknown[] = []
-  if (isMultipart(req)) {
-    const form = await readForm(req, body)
-    call.sent = describeForm(form)
-    fields = {}
-    for (const [k, v] of form.entries()) {
-      if (/^images?(\[\d*\])?$/.test(k)) pictures.push(v)
-      else if (typeof v === 'string') fields[k] = v
-    }
-  } else {
-    fields = parseJson(body)
-    call.sent = describeJson(fields)
-    for (const k of ['images', 'image']) {
-      const v = fields[k]
-      if (Array.isArray(v)) pictures.push(...v)
-      else if (v) pictures.push(v)
+/** The model an app asked for is this recipe (by id or name) — not Stitch's pick standing in for a name it doesn't know. */
+const isAsked = (r: RecipeInfo, asked: string | undefined): boolean => !!asked && (r.id.toLowerCase() === asked.trim().toLowerCase() || r.name.toLowerCase() === asked.trim().toLowerCase())
+
+/**
+ * An app's sampling settings (steps, CFG, sampler, schedule), as far as `r` has them. Only for a model the app picked
+ * itself: apps send their own defaults (20 steps, CFG 7, DPM++ 2M Karras — made for SD 1.5 on a phone), which would
+ * spoil a distilled model Stitch picked; then Stitch's own settings for it stand.
+ */
+function samplingParams(r: RecipeInfo, ask: PictureAsk): Record<string, unknown> {
+  const spec = (k: string): RecipeInfo['params'][number] | undefined => r.params.find((p) => p.key === k)
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of [['steps', ask.steps], ['cfg', ask.cfg]] as const) {
+    const s = spec(k)
+    if (s && v !== undefined) out[k] = Math.max(s.min ?? -Infinity, Math.min(s.max ?? Infinity, v))
+  }
+  const sampler = pickOption(spec('sampler')?.options, ask.sampler)
+  if (sampler) out.sampler = sampler
+  const schedule = pickOption(spec('scheduler')?.options, ask.scheduler)
+  if (schedule) out.scheduler = schedule
+  return out
+}
+
+/** The render an app's picture request becomes: the recipe, the pictures it sent kept (hidden), the saved settings. */
+async function pictureRequest(ask: PictureAsk, client: string, call: ServeCall, fallbackModel?: string): Promise<{ request: GenRequest; recipe: RecipeInfo; ask: PictureAsk }> {
+  if (!ask.prompt) throw new HttpFail(400, ask.kind === 'edit' ? '“prompt” is missing — say what to change.' : '“prompt” is missing.')
+  const asked = ask.model ?? fallbackModel
+  call.model = asked
+  const origin = { type: 'apps' as const, id: client }
+  const label = `From ${client}`
+  const keep = async (v: unknown, tags: string[]): Promise<string | undefined> => {
+    const pic = await pictureFrom(v)
+    if (!pic) return undefined
+    return (await saveBytes(pic.bytes, 'image', extOfType(pic.type, pic.bytes), { name: label, hidden: true, tags, origin })).id
+  }
+  const seed = ask.seed !== undefined ? { seed: ask.seed } : {}
+  const hasKey = (r: RecipeInfo, k: string): boolean => r.params.some((p) => p.key === k)
+  const negative = (r: RecipeInfo): Record<string, unknown> => (ask.negative && hasKey(r, 'negative') ? { negative: ask.negative } : {})
+
+  if (ask.kind === 'paint' || ask.kind === 'img2img') {
+    const r = imageRecipe(asked, 'chat')
+    // A model that can't start from a picture: the image editor changes it instead.
+    if (ask.kind === 'paint' || hasKey(r, 'initImage')) {
+      const saved = savedSettings(r, 'chat')
+      const params: Record<string, unknown> = {
+        ...saved.params,
+        ...(isAsked(r, asked) ? samplingParams(r, ask) : {}),
+        ...sizeFor(r, ask, false),
+        prompt: saved.trigger ? `${ask.prompt}, ${saved.trigger}` : ask.prompt,
+        ...negative(r),
+        ...seed
+      }
+      if (ask.kind === 'img2img') {
+        const init = await keep(ask.pictures[0], ['from-app'])
+        if (!init) throw new HttpFail(400, 'The picture to start from couldn’t be read.')
+        params.initImage = init
+        if (ask.denoise !== undefined && hasKey(r, 'denoise')) params.denoise = ask.denoise
+        const mask = ask.mask !== undefined && hasKey(r, 'mask') ? await keep(ask.mask, ['from-app', 'mask']) : undefined
+        if (mask) params.mask = mask
+      }
+      return { request: { recipeId: r.id, params, label, origin }, recipe: r, ask }
     }
   }
-  call.model = typeof fields.model === 'string' ? fields.model : undefined
-  const prompt = text(fields.prompt)
-  if (!prompt) throw new HttpFail(400, '“prompt” is missing.')
-  if (!pictures.length) throw new HttpFail(400, 'Send the picture to change as “image” (or several as “image[]”).')
-  const r = imageRecipe(fields.model, 'edits')
+
+  const r = imageRecipe(ask.kind === 'edit' ? asked : undefined, 'edits')
   const max = r.params.find((p) => p.key === 'images')?.maxItems ?? 6
   const ids: string[] = []
-  for (const p of pictures.slice(0, max)) {
-    const pic = await pictureFrom(p)
-    if (!pic) continue
-    const a = await saveBytes(pic.bytes, 'image', extOfType(pic.type, pic.bytes), { name: `From ${client}`, hidden: true, tags: ['from-app'], origin: { type: 'apps', id: client } })
-    ids.push(a.id)
+  for (const p of ask.pictures.slice(0, max)) {
+    const id = await keep(p, ['from-app'])
+    if (id) ids.push(id)
   }
   if (!ids.length) throw new HttpFail(400, 'None of the pictures could be read.')
   const saved = savedSettings(r, 'edits')
-  const seed = Number(fields.seed)
   const params: Record<string, unknown> = {
     ...saved.params,
-    ...sizeParams(r, fields.size, true),
+    ...(isAsked(r, asked) ? samplingParams(r, ask) : {}),
+    ...sizeFor(r, ask, true),
     images: ids,
-    prompt,
-    ...(Number.isInteger(seed) && seed >= 0 ? { seed } : {})
+    prompt: ask.prompt,
+    ...negative(r),
+    ...seed
   }
-  await render(req, res, { recipeId: r.id, params, label: `From ${client}`, origin: { type: 'apps', id: client } }, count(fields.n), { format: text(fields.response_format), prompt, call, recipe: r })
+  return { request: { recipeId: r.id, params, label, origin }, recipe: r, ask: { ...ask, kind: 'edit' } }
+}
+
+/** Run the renders; the pictures they made. An app that gives up calls off what hasn't started (what's rendering still lands in the library). */
+async function runPictures(res: ServerResponse, request: GenRequest, n: number, call: ServeCall, recipe: RecipeInfo): Promise<{ assets: Asset[]; jobs: GenJob[] }> {
+  const jobs = submit({ ...request, batch: n })
+  call.ran = `${recipe.name} · ${jobs.length} render${jobs.length === 1 ? '' : 's'}`
+  res.once('close', () => {
+    if (res.writableFinished) return
+    const live = new Map(listJobs().map((j) => [j.id, j]))
+    for (const j of jobs) if (live.get(j.id)?.status === 'queued' && !live.get(j.id)?.promptId) void cancel(j.id)
+  })
+  const done = await Promise.all(jobs.map((j) => finished(j.id)))
+  for (const j of done) if (j.connectorId) usedComfy.set(j.connectorId, Date.now())
+  const bad = done.find((j) => j.status !== 'done')
+  const assets = done.flatMap((j) => j.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a && a.kind === 'image'))
+  if (!assets.length) throw new HttpFail(bad?.status === 'canceled' ? 499 : 500, bad?.error ? `The render failed: ${bad.error}` : bad?.status === 'canceled' ? 'The render was canceled in Stitch.' : 'The render made no picture.')
+  return { assets, jobs: done }
+}
+
+/** Fields of a request that are pictures — left out of what A1111's answer echoes back. */
+const PICTURE_FIELDS = new Set(['init_images', 'init_image', 'image', 'images', 'mask', 'mask_image', 'input_image', 'input_images', 'reference_images', 'image_url', 'image_urls'])
+
+/**
+ * Answer with the pictures: as OpenAI's Images API does (`data`), as Automatic1111's does (`images`, `parameters`,
+ * `info`), or — for a body POSTed to the base address, whose app's expectations aren't known — both in one body (or the
+ * picture's own bytes when the app accepts only an image).
+ */
+async function answerPictures(req: IncomingMessage, res: ServerResponse, got: { assets: Asset[]; jobs: GenJob[] }, o: { style: 'openai' | 'a1111' | 'any'; ask: PictureAsk; recipe: RecipeInfo; body?: Record<string, unknown> }): Promise<void> {
+  const { assets } = got
+  const first = assets[0]
+  const accept = String(req.headers.accept ?? '')
+  if (o.style === 'any' && /image\//i.test(accept) && !/json|\*\/\*/i.test(accept)) {
+    const buf = await readFile(first.path)
+    res.writeHead(200, { 'Content-Type': IMAGE_TYPE[FORMAT[extname(first.path).toLowerCase()] ?? 'png'] ?? 'image/png', 'Content-Length': buf.length })
+    return void res.end(buf)
+  }
+  const asUrl = o.style !== 'a1111' && o.ask.format === 'url'
+  const b64 = !asUrl || o.style !== 'openai' ? await Promise.all(assets.map(async (a) => (await readFile(a.path)).toString('base64'))) : []
+  const out: Record<string, unknown> = {}
+  if (o.style !== 'a1111') {
+    out.created = Math.floor(Date.now() / 1000)
+    out.data = assets.map((a, i) => (asUrl ? { url: fileUrl(req, a.path), revised_prompt: o.ask.prompt } : { b64_json: b64[i], revised_prompt: o.ask.prompt }))
+    out.output_format = FORMAT[extname(first.path).toLowerCase()] ?? 'png'
+    if (first.width && first.height) out.size = `${first.width}x${first.height}`
+    out.usage = { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
+  }
+  if (o.style !== 'openai') {
+    const p = (first.params ?? {}) as Record<string, unknown>
+    const seeds = assets.map((a) => Number((a.params as Record<string, unknown> | undefined)?.seed)).filter((s) => Number.isFinite(s))
+    const sampler = o.recipe.params.find((s) => s.key === 'sampler')?.options?.find((x) => x.value === p.sampler)?.label
+    const info = {
+      prompt: o.ask.prompt,
+      all_prompts: assets.map(() => o.ask.prompt),
+      negative_prompt: o.ask.negative ?? '',
+      seed: seeds[0] ?? -1,
+      all_seeds: seeds,
+      subseed: -1,
+      width: first.width ?? o.ask.width ?? 0,
+      height: first.height ?? o.ask.height ?? 0,
+      sampler_name: sampler ?? o.ask.sampler ?? null,
+      scheduler: typeof p.scheduler === 'string' ? p.scheduler : (o.ask.scheduler ?? null),
+      steps: Number.isFinite(Number(p.steps)) ? Number(p.steps) : (o.ask.steps ?? null),
+      cfg_scale: Number.isFinite(Number(p.cfg)) ? Number(p.cfg) : (o.ask.cfg ?? null),
+      batch_size: assets.length,
+      n_iter: 1,
+      denoising_strength: o.ask.kind === 'img2img' ? (o.ask.denoise ?? 0.75) : 0,
+      sd_model_name: o.recipe.name,
+      sd_model_hash: null,
+      job_timestamp: new Date().toISOString().replace(/\D/g, '').slice(0, 14),
+      infotexts: assets.map(() => o.ask.prompt),
+      extra_generation_params: { 'Made by': 'Stitch' }
+    }
+    out.images = b64
+    out.parameters = Object.fromEntries(Object.entries(o.body ?? {}).filter(([k]) => !PICTURE_FIELDS.has(k)))
+    out.info = JSON.stringify(info)
+  }
+  json(res, 200, out)
+}
+
+async function generations(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall, client: string): Promise<void> {
+  const j = parseJson(body)
+  call.sent = describeJson(j)
+  const p = await pictureRequest(readPictureAsk(j, 'paint'), client, call)
+  await answerPictures(req, res, await runPictures(res, p.request, p.ask.count, call, p.recipe), { style: 'openai', ask: p.ask, recipe: p.recipe })
+}
+
+/** An edit request's fields and pictures: multipart (`image`, `image[]`, `images`) or JSON. */
+async function editFields(req: IncomingMessage, body: Buffer, call: ServeCall): Promise<Record<string, unknown>> {
+  if (!isMultipart(req)) {
+    const j = parseJson(body)
+    call.sent = describeJson(j)
+    return j
+  }
+  const form = await readForm(req, body)
+  call.sent = describeForm(form)
+  const fields: Record<string, unknown> = {}
+  const pictures: unknown[] = []
+  for (const [k, v] of form.entries()) {
+    if (/^(images?|init_images?|input_images?)(\[\d*\])?$/.test(k)) pictures.push(v)
+    else if (k === 'mask' && typeof v !== 'string') fields.mask = v
+    else if (typeof v === 'string') fields[k] = v
+  }
+  if (pictures.length) fields.images = pictures
+  return fields
+}
+
+async function imageEdits(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall, client: string): Promise<void> {
+  const ask = readPictureAsk(await editFields(req, body, call), 'edit')
+  if (!ask.pictures.length) throw new HttpFail(400, 'Send the picture to change as “image” (or several as “image[]”).')
+  const p = await pictureRequest(ask, client, call)
+  await answerPictures(req, res, await runPictures(res, p.request, p.ask.count, call, p.recipe), { style: 'openai', ask: p.ask, recipe: p.recipe })
+}
+
+/**
+ * A POST to the base address itself (`/v1`, `/`): apps that take one endpoint URL and add no path. What the body
+ * carries says what it is — messages = a chat, a prompt (with or without pictures) = a picture, input + voice = speech,
+ * input = embeddings, a recording = what it says.
+ */
+async function anything(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall, client: string): Promise<void> {
+  call.path = req.url?.split('?')[0] ?? '/'
+  if (isMultipart(req)) {
+    const form = await readForm(req, body)
+    if (form.get('file') instanceof Blob && !form.get('prompt')) return transcriptions(req, res, body, call)
+    const ask = readPictureAsk(await editFields(req, body, call))
+    const p = await pictureRequest(ask, client, call)
+    return answerPictures(req, res, await runPictures(res, p.request, p.ask.count, call, p.recipe), { style: 'any', ask: p.ask, recipe: p.recipe })
+  }
+  const j = parseJson(body)
+  switch (whatBodyAsks(j)) {
+    case 'chat':
+      return chat(req, res, body, call)
+    case 'speech':
+      return speech(res, body, call)
+    case 'embeddings':
+      return embeddings(res, body, call)
+    case 'image': {
+      call.sent = describeJson(j)
+      const p = await pictureRequest(readPictureAsk(j), client, call, a1111Checkpoint)
+      return answerPictures(req, res, await runPictures(res, p.request, p.ask.count, call, p.recipe), { style: 'any', ask: p.ask, recipe: p.recipe, body: j })
+    }
+    default:
+      call.sent = describeJson(j)
+      throw new HttpFail(404, `Stitch couldn't tell what this POST to ${call.path} asks for. Send a picture request with a "prompt" (or "messages" for a chat) — or use a full path: /v1/images/generations, /v1/images/edits, /sdapi/v1/txt2img, /sdapi/v1/img2img, /v1/chat/completions.`)
+  }
+}
+
+// ─── Automatic1111's API (what Stable Diffusion apps call) ───────────────────
+
+/** The checkpoint an A1111 app picked (POST /sdapi/v1/options), for this run of Stitch. */
+let a1111Checkpoint: string | undefined
+
+const pickTitle = (r: RecipeInfo | undefined): string => (r ? `Stitch picks — ${r.name}` : 'Stitch picks')
+
+function a1111Models(): Record<string, unknown>[] {
+  const recipes = listRecipes()
+  const auto = autoRecipe('chat', recipes)
+  return [a1111Model(pickTitle(auto), SERVE_MODELS.image, auto?.requires[0]?.name), ...recipes.filter(paints).map((r) => a1111Model(r.name, r.id, r.requires[0]?.name))]
+}
+
+const FALLBACK_SAMPLERS = ['Euler', 'Euler a', 'DPM++ 2M', 'DPM++ 2M SDE', 'DPM++ SDE', 'DDIM', 'UniPC', 'LCM'].map((label) => ({ value: label, label }))
+
+/** Every sampler / schedule the installed painting models take, as A1111 lists them. */
+function optionsOf(key: 'sampler' | 'scheduler'): { value: string; label: string }[] {
+  const seen = new Map<string, { value: string; label: string }>()
+  for (const r of listRecipes().filter(paints)) for (const o of r.params.find((p) => p.key === key && p.type === 'select')?.options ?? []) if (!seen.has(o.value)) seen.set(o.value, o)
+  return [...seen.values()]
+}
+
+/** A1111's progress poll, from the renders apps started (the running one's step and live preview). */
+function a1111Progress(withImage: boolean): Record<string, unknown> {
+  const live = listJobs().filter((j) => j.origin?.type === 'apps' && (j.status === 'queued' || j.status === 'running'))
+  const run = live.find((j) => j.status === 'running')
+  const step = run?.progress?.max ? run.progress.value / run.progress.max : 0
+  const elapsed = run?.startedAt ? (Date.now() - run.startedAt) / 1000 : 0
+  return {
+    progress: live.length ? Math.min(0.99, step) : 0,
+    eta_relative: step > 0.02 ? (elapsed * (1 - step)) / step : 0,
+    state: { skipped: false, interrupted: false, stopping_generation: false, job: run?.id ?? '', job_count: live.length, job_timestamp: '0', job_no: 0, sampling_step: run?.progress?.value ?? 0, sampling_steps: run?.progress?.max ?? 0 },
+    current_image: withImage && run?.preview ? bareBase64(run.preview) : null,
+    textinfo: run?.phase ?? null,
+    current_task: run?.id ?? null
+  }
+}
+
+const EMPTY_LISTS = new Set(['/sdapi/v1/sd-vae', '/sdapi/v1/sd-modules', '/sdapi/v1/loras', '/sdapi/v1/prompt-styles', '/sdapi/v1/hypernetworks', '/sdapi/v1/face-restorers', '/sdapi/v1/realesrgan-models', '/sdapi/v1/script-info', '/sdapi/v1/extensions'])
+
+/** Automatic1111's API (`/sdapi/v1/*`): txt2img / img2img through Stitch's queue, and the lists its apps read first. */
+async function answerA1111(req: IncomingMessage, res: ServerResponse, path: string, call: ServeCall, client: string): Promise<boolean> {
+  const m = /^(?:\/api)?(?:\/v[01])?(\/sdapi\/v1\/[a-z0-9-]+|\/internal\/ping)\/?$/i.exec(path)
+  if (!m) return false
+  const p = m[1].toLowerCase()
+  call.path = p
+  if (req.method === 'GET') {
+    if (p === '/internal/ping' || p === '/sdapi/v1/cmd-flags') return json(res, 200, {}), true
+    if (p === '/sdapi/v1/sd-models') return json(res, 200, a1111Models()), true
+    if (p === '/sdapi/v1/options') return json(res, 200, { sd_model_checkpoint: a1111Checkpoint ?? pickTitle(autoRecipe('chat', listRecipes())), sd_checkpoint_hash: null, sd_vae: 'Automatic', samples_format: 'png', CLIP_stop_at_last_layers: 1, eta_noise_seed_delta: 0 }), true
+    if (p === '/sdapi/v1/samplers') {
+      const list = optionsOf('sampler')
+      return json(res, 200, (list.length ? list : FALLBACK_SAMPLERS).map((o) => ({ name: o.label, aliases: [o.value], options: {} }))), true
+    }
+    if (p === '/sdapi/v1/schedulers') return json(res, 200, optionsOf('scheduler').map((o) => ({ name: o.value, label: o.label, aliases: null, default_rho: -1, need_inner_model: false }))), true
+    if (p === '/sdapi/v1/progress') return json(res, 200, a1111Progress(new URL(req.url ?? '/', 'http://x').searchParams.get('skip_current_image') !== 'true')), true
+    if (p === '/sdapi/v1/upscalers') return json(res, 200, [{ name: 'None', model_name: null, model_path: null, model_url: null, scale: 4 }]), true
+    if (p === '/sdapi/v1/latent-upscale-modes') return json(res, 200, [{ name: 'Latent' }]), true
+    if (p === '/sdapi/v1/embeddings') return json(res, 200, { loaded: {}, skipped: {} }), true
+    if (p === '/sdapi/v1/scripts') return json(res, 200, { txt2img: [], img2img: [] }), true
+    if (EMPTY_LISTS.has(p)) return json(res, 200, []), true
+    throw new HttpFail(404, `Stitch doesn't answer GET ${p}.`)
+  }
+  if (req.method !== 'POST') throw new HttpFail(405, `Stitch doesn't answer ${req.method} ${p}.`)
+  const body = await readBody(req)
+  if (p === '/sdapi/v1/txt2img' || p === '/sdapi/v1/img2img') {
+    const j = parseJson(body)
+    call.sent = describeJson(j)
+    const ask = readPictureAsk(j, p === '/sdapi/v1/img2img' ? 'img2img' : 'paint')
+    if (p === '/sdapi/v1/img2img' && !ask.pictures.length) throw new HttpFail(422, 'img2img needs a picture in “init_images”.')
+    const got = await pictureRequest(ask, client, call, a1111Checkpoint)
+    await answerPictures(req, res, await runPictures(res, got.request, got.ask.count, call, got.recipe), { style: 'a1111', ask: got.ask, recipe: got.recipe, body: j })
+    return true
+  }
+  if (p === '/sdapi/v1/options') {
+    const j = parseJson(body)
+    call.sent = describeJson(j)
+    const pick = typeof j.sd_model_checkpoint === 'string' ? j.sd_model_checkpoint.replace(/\s*\[[0-9a-f]{6,}\]$/i, '').trim() : ''
+    if (pick) {
+      a1111Checkpoint = pick
+      note('info', `${client} picked ${pick}`)
+    }
+    return json(res, 200, null), true
+  }
+  if (p === '/sdapi/v1/interrupt' || p === '/sdapi/v1/skip') {
+    const live = listJobs().filter((x) => x.origin?.type === 'apps' && (x.status === 'queued' || x.status === 'running'))
+    await Promise.all(live.map((x) => cancel(x.id).catch(() => undefined)))
+    return json(res, 200, {}), true
+  }
+  if (/^\/sdapi\/v1\/refresh-/.test(p) || p === '/sdapi/v1/unload-checkpoint' || p === '/sdapi/v1/reload-checkpoint') return json(res, 200, null), true
+  throw new HttpFail(404, `Stitch doesn't answer POST ${p} — of Automatic1111's API it serves txt2img, img2img, the model / sampler lists, options, progress and interrupt.`)
 }
 
 async function sendFile(res: ServerResponse, token: string): Promise<void> {
@@ -1025,7 +1263,7 @@ async function speech(res: ServerResponse, body: Buffer, call: ServeCall): Promi
   const j = parseJson(body)
   call.sent = describeJson(j)
   call.model = typeof j.model === 'string' ? j.model : undefined
-  const input = text(j.input)
+  const input = typeof j.input === 'string' ? j.input.trim() : ''
   if (!input) throw new HttpFail(400, '“input” is missing.')
   const v = voiceFor(j.voice, j.model)
   call.ran = v.name
@@ -1112,7 +1350,8 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
     busy = Math.max(0, busy - 1)
     call.status = res.statusCode
     call.ms = Date.now() - t0
-    if (call.path !== '/v1/files') record(call)
+    // Picture links and A1111's progress polls (several a second while a render runs) stay out of the log.
+    if (call.path !== '/v1/files' && call.path !== '/sdapi/v1/progress') record(call)
   })
   try {
     const peer = req.socket.remoteAddress ?? ''
@@ -1140,6 +1379,7 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
     const client = clientName(req, key)
     call.client = client
     if (await answerLikeOthers(req, res, path, call)) return
+    if (await answerA1111(req, res, path, call, client)) return
     if (req.method === 'GET') {
       if (route === '/' || route === '/health') return json(res, 200, { status: 'ok', server: 'Stitch' })
       if (route === '/models') {
@@ -1170,9 +1410,11 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
         return await transcriptions(req, res, body, call)
       case '/embeddings':
         return await embeddings(res, body, call)
+      case '/':
+        return await anything(req, res, body, call, client)
       default:
         call.sent = body.length ? (/json/i.test(String(req.headers['content-type'])) ? describeJson((() => { try { return parseJson(body) } catch { return {} } })()) : `${bytes(body.length)} of ${req.headers['content-type'] ?? 'data'}`) : undefined
-        throw new HttpFail(404, `Stitch doesn't answer POST ${path} yet — it serves chat completions, image generations and edits, speech, transcriptions and embeddings.`)
+        throw new HttpFail(404, `Stitch doesn't answer POST ${path} — it serves /v1/chat/completions, /v1/images/generations, /v1/images/edits, /v1/audio/speech, /v1/audio/transcriptions, /v1/embeddings, Automatic1111's /sdapi/v1/txt2img and /sdapi/v1/img2img, and a picture or chat request POSTed to /v1 itself.`)
     }
   } catch (err) {
     fail(res, err, call)
