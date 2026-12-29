@@ -19,6 +19,7 @@ import { WebSocket as WebSocketClient, WebSocketServer, type RawData, type WebSo
 import type { EventChannel, PairingInfo, RemoteHost } from '@shared/ipc'
 import { fetchPatterns, type SkillFetchRequest } from '@shared/skills'
 import { invokeHandler, onEmit } from '../ipc'
+import { log } from '../log'
 import { db } from '../store'
 import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode, hasUndefinedMarks, restoreUndefined, WIRE_CAPS } from './codec'
@@ -27,6 +28,7 @@ import { mindThoughtsSince, onMindThought } from '../services/mind'
 import { Session } from './sessions'
 import { serveR1 } from './r1'
 import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
+import { clientIp, Limiter } from './limiter'
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
 const BLOCKED = new Set<string>([
@@ -184,31 +186,7 @@ export interface NodeEndpoints {
   hello: () => Record<string, unknown>
 }
 
-/** Where a request really came from (tunnels connect from localhost and forward the client IP). */
-export function clientIp(req: IncomingMessage): string {
-  const cf = req.headers['cf-connecting-ip']
-  if (typeof cf === 'string' && cf) return cf
-  const xff = req.headers['x-forwarded-for']
-  if (typeof xff === 'string' && xff) return xff.split(',')[0].trim()
-  return req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? ''
-}
-
-/** Failed auth/pairing attempts per address: 20 in 10 minutes locks that address out for 10 minutes. */
-export class Limiter {
-  private hits = new Map<string, number[]>()
-  blocked(ip: string): boolean {
-    const now = Date.now()
-    const list = (this.hits.get(ip) ?? []).filter((t) => now - t < 600_000)
-    this.hits.set(ip, list)
-    return list.length >= 20
-  }
-  fail(ip: string): void {
-    const list = this.hits.get(ip) ?? []
-    list.push(Date.now())
-    this.hits.set(ip, list)
-    if (this.hits.size > 5000) this.hits.clear()
-  }
-}
+export { clientIp, Limiter }
 
 // ─── Addresses ───────────────────────────────────────────────────────────────
 
@@ -222,8 +200,25 @@ function isPrivate(ip: string): boolean {
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
 }
 
+/** How a phone at `ip` reached this PC, in words (the log). */
+function routeWords(req: IncomingMessage, ip: string): string {
+  const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? ''
+  // Through a tunnel on this PC: the address is the phone's own on the internet.
+  if (peer !== ip) return 'the internet'
+  const [a, b, c] = ip.split('.').map(Number)
+  // Windows gives clients of a network it hosts 192.168.137.x.
+  if (a === 192 && b === 168 && c === 137) return 'this PC’s own Wi-Fi'
+  if (isTailscale(ip)) return 'Tailscale'
+  return isPrivate(ip) || ip === '127.0.0.1' ? 'the local network' : 'the internet'
+}
+
+let hostsAt = 0
+let hostsKept: RemoteHost[] = []
+
 /** IPv4 addresses a phone can reach, LAN first. */
 export function localHosts(): RemoteHost[] {
+  // Asked on every sign-in, status read and timer; Windows can take seconds to list its adapters while one changes.
+  if (Date.now() - hostsAt < 2000) return hostsKept.map((h) => ({ ...h }))
   const out: RemoteHost[] = []
   for (const [name, addrs] of Object.entries(networkInterfaces())) {
     for (const a of addrs ?? []) {
@@ -234,11 +229,20 @@ export function localHosts(): RemoteHost[] {
     }
   }
   const rank = (h: RemoteHost): number => (h.label === 'LAN' ? 0 : h.label === 'Tailscale' ? 1 : 2)
-  return out.sort((x, y) => rank(x) - rank(y))
+  hostsKept = out.sort((x, y) => rank(x) - rank(y))
+  hostsAt = Date.now()
+  return hostsKept.map((h) => ({ ...h }))
 }
 
+let nameAt = 0
+let nameKept = ''
+
 export function pcName(): string {
-  return hostname().replace(/\.local$/i, '')
+  if (!nameKept || Date.now() - nameAt > 60_000) {
+    nameKept = hostname().replace(/\.local$/i, '')
+    nameAt = Date.now()
+  }
+  return nameKept
 }
 
 // ─── Server ──────────────────────────────────────────────────────────────────
@@ -452,7 +456,9 @@ export class RemoteServer {
     }
     const url = new URL(req.url ?? '/', 'http://x')
     const parts = url.pathname.split('/').filter(Boolean)
-    if (url.pathname !== '/api/hello' && this.limiter.blocked(clientIp(req))) return this.json(res, 429, { error: 'Too many attempts — wait a few minutes.' })
+    const ip = clientIp(req)
+    // Linked PCs and lending devices: an address locked out is refused whole (their own sign-ins count the tries).
+    if ((url.pathname.startsWith('/api/node/') || url.pathname.startsWith('/api/worker/')) && this.limiter.blocked(ip)) return this.json(res, 429, { error: 'Too many attempts — wait a few minutes.' })
     try {
       if (url.pathname === '/api/hello') {
         return this.json(res, 200, { app: 'stitch', version: app.getVersion(), pcId: pcId(), pcName: pcName(), pairing: !!this.pairing && this.pairing.expiresAt > Date.now(), ...this.hooks.node()?.hello() })
@@ -481,7 +487,7 @@ export class RemoteServer {
       if (parts[0] === 'api' && (parts[1] === 'f' || parts[1] === 't' || parts[1] === 'wp')) {
         const device = deviceForMediaKey(parts[2])
         if (!device) {
-          this.limiter.fail(clientIp(req))
+          if (this.guessed(ip, res, 'a media key')) return
           return notFound(res, 401, 'Not paired')
         }
         if (parts[1] === 'wp') return sendWallpaperFile(req, res, decodeURIComponent(parts[3] ?? ''), parts.slice(4).map(decodeURIComponent).join('/'))
@@ -501,7 +507,7 @@ export class RemoteServer {
       if (url.pathname === '/api/mind/thoughts' && req.method === 'GET') {
         const device = deviceForToken(req.headers['x-stitch-token'] as string | undefined)
         if (!device) {
-          this.limiter.fail(clientIp(req))
+          if (this.guessed(ip, res, 'a token')) return
           return this.json(res, 401, { error: 'Not paired' })
         }
         return this.json(res, 200, { thoughts: mindThoughtsSince(Number(url.searchParams.get('since')) || 0) })
@@ -513,7 +519,7 @@ export class RemoteServer {
       if (url.pathname === '/api/mind/wait' && req.method === 'GET') {
         const device = deviceForToken(req.headers['x-stitch-token'] as string | undefined)
         if (!device) {
-          this.limiter.fail(clientIp(req))
+          if (this.guessed(ip, res, 'a token')) return
           return this.json(res, 401, { error: 'Not paired' })
         }
         const since = Number(url.searchParams.get('since')) || 0
@@ -543,7 +549,7 @@ export class RemoteServer {
       if (url.pathname === '/api/upload' && req.method === 'POST') {
         const device = deviceForToken(req.headers['x-stitch-token'] as string | undefined)
         if (!device) {
-          this.limiter.fail(clientIp(req))
+          if (this.guessed(ip, res, 'a token')) return
           return this.json(res, 401, { error: 'Not paired' })
         }
         const path = await receiveUpload(req, url.searchParams.get('name') ?? 'upload')
@@ -557,6 +563,32 @@ export class RemoteServer {
     }
   }
 
+  /** A try without valid credentials from `ip`: counted, and said once in the log when it locks that address out. */
+  private guess(ip: string, what: string): void {
+    if (this.limiter.fail(ip)) log('warn', 'remote', `${ip} sent 20 wrong tries in 10 minutes (last: ${what}) — its guesses are refused for 10 minutes; paired phones still get in`)
+  }
+
+  private refusedAt = new Map<string, number>()
+
+  /** A phone signed in with a token this PC doesn't know: said in the log, at most every 10 minutes per address. */
+  private refusedNote(ip: string): void {
+    const now = Date.now()
+    if (now - (this.refusedAt.get(ip) ?? 0) < 600_000) return
+    if (this.refusedAt.size > 500) this.refusedAt.clear()
+    this.refusedAt.set(ip, now)
+    log('warn', 'remote', `turned away a phone at ${ip}: its token isn't one this PC knows (unpaired here, or paired again since) — it has to pair again`)
+  }
+
+  /** The same for an HTTP request: answers 429 (true) while that address's guesses are refused. */
+  private guessed(ip: string, res: ServerResponse, what: string): boolean {
+    if (this.limiter.blocked(ip)) {
+      this.json(res, 429, { error: 'Too many attempts — wait a few minutes.' })
+      return true
+    }
+    this.guess(ip, what)
+    return false
+  }
+
   private async onPair(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const ip = clientIp(req)
     if (this.limiter.blocked(ip)) return this.json(res, 429, { error: 'Too many attempts — wait a few minutes.' })
@@ -565,7 +597,7 @@ export class RemoteServer {
     if (!p || p.expiresAt < Date.now()) return this.json(res, 403, { error: 'Pairing is closed. On the PC open Settings → Phone and press "Pair a phone".' })
     const ok = (typeof body.secret === 'string' && body.secret === p.secret) || (typeof body.code === 'string' && body.code.replace(/\D/g, '') === p.code)
     if (!ok) {
-      this.limiter.fail(ip)
+      this.guess(ip, 'a pairing code')
       p.failures++
       if (p.failures >= 5) this.pairing = null
       return this.json(res, 403, { error: p.failures >= 5 ? 'Too many wrong codes — start pairing again on the PC.' : 'That code is not right.' })
@@ -577,6 +609,7 @@ export class RemoteServer {
       appVersion: typeof body.appVersion === 'string' ? body.appVersion : undefined,
       address: ip
     })
+    log('info', 'remote', `paired ${device.name} (${device.platform}${device.appVersion ? ` app ${device.appVersion}` : ''}) over ${routeWords(req, ip)}, ${ip}`)
     this.hooks.paired(device)
     this.hooks.changed()
     this.json(res, 200, { token, deviceId: device.id, mediaKey: device.mediaKey, pcId: pcId(), pcName: pcName(), endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct() })
@@ -587,10 +620,8 @@ export class RemoteServer {
   private onSocket(ws: WebSocket, req: IncomingMessage): void {
     let client: Client | null = null
     const address = clientIp(req)
-    if (this.limiter.blocked(address)) {
-      ws.close(4029, 'Too many attempts')
-      return
-    }
+    let since = 0
+    // No lockout here: a phone with its own token always gets in, and one without is told so (it stops trying).
     const authTimer = setTimeout(() => {
       if (!client) ws.close(4001, 'Auth timeout')
     }, 8000)
@@ -608,7 +639,8 @@ export class RemoteServer {
         if (!this.hooks.phonesAllowed()) return ws.close(4003, 'Phones are switched off on this PC')
         const device = deviceForToken(msg.token)
         if (!device) {
-          this.limiter.fail(address)
+          if (!this.limiter.blocked(address)) this.guess(address, 'a token')
+          this.refusedNote(address)
           ws.send(encode({ t: 'denied', reason: 'This phone is not paired with the PC (or was unpaired).' }))
           return ws.close(4003, 'Not paired')
         }
@@ -620,6 +652,8 @@ export class RemoteServer {
         const { session, resumed, missed } = this.attach(client, msg.session)
         ws.send(encode({ t: 'ready', deviceId: device.id, mediaKey: device.mediaKey, pc: { id: pcId(), name: pcName(), version: app.getVersion() }, endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct(), caps: WIRE_CAPS, epoch: EPOCH, session: session?.id, resumed, seq: session?.seq ?? 0 }))
         for (const text of missed) ws.send(text)
+        since = Date.now()
+        log('info', 'remote', `${device.name} connected over ${routeWords(req, address)}, ${address}${resumed ? ` — picked up its session (${missed.length} missed event${missed.length === 1 ? '' : 's'})` : ''}`)
         this.hooks.changed()
         return
       }
@@ -637,9 +671,11 @@ export class RemoteServer {
     ws.on('pong', () => {
       if (client) client.alive = true
     })
-    ws.on('close', () => {
+    ws.on('close', (code, reason) => {
       clearTimeout(authTimer)
       if (client) {
+        const why = reason?.length ? reason.toString().slice(0, 80) : code === 1006 ? 'the connection dropped' : code === 1000 || code === 1005 ? 'closed by the phone' : `code ${code}`
+        log('info', 'remote', `${client.device.name} disconnected after ${Math.round((Date.now() - since) / 1000)} s (${why})`)
         this.clients.delete(client)
         // The session waits for its phone (events keep being kept for it) — RESUME_MS.
         const s = client.session
@@ -691,7 +727,6 @@ export class RemoteServer {
    */
   private onVoiceSocket(ws: WebSocket, req: IncomingMessage): void {
     const address = clientIp(req)
-    if (this.limiter.blocked(address)) return ws.close(4029, 'Too many attempts')
     let up: WebSocket | null = null
     const early: { data: RawData; binary: boolean }[] = []
     const authTimer = setTimeout(() => {
@@ -723,7 +758,7 @@ export class RemoteServer {
       if (!this.hooks.phonesAllowed()) return fail('Phones are switched off on this PC', 4003)
       const device = deviceForToken(msg.token)
       if (!device) {
-        this.limiter.fail(address)
+        if (!this.limiter.blocked(address)) this.guess(address, 'a token')
         return fail('This phone is not paired with the PC (or was unpaired).', 4003)
       }
       clearTimeout(authTimer)

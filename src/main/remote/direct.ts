@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { DirectWifiMode, DirectWifiStatus } from '@shared/ipc'
 import { hasInternet } from '../online'
+import { log } from '../log'
 
 const run = promisify(execFile)
 
@@ -194,6 +195,7 @@ export class DirectWifi {
     let buf = ''
     let unavailable: string | undefined
     let addrTimer: NodeJS.Timeout | null = null
+    const joined: number[] = []
     proc.stdout?.on('data', (b: Buffer) => {
       buf += b.toString('utf8')
       let i: number
@@ -217,9 +219,16 @@ export class DirectWifi {
               if (address) this.set({ address })
             }
           }, 1000)
-        } else if (word === 'client') this.set({ clients: this.status.clients + 1 })
-        else if (word === 'left') this.set({ clients: Math.max(0, this.status.clients - 1) })
-        else if (word === 'error') {
+        } else if (word === 'client') {
+          // In the log with how long each stayed: a phone that keeps dropping off this network shows here.
+          joined.push(Date.now())
+          log('info', 'direct', `${arg || 'a device'} joined this PC's own Wi-Fi`)
+          this.set({ clients: this.status.clients + 1 })
+        } else if (word === 'left') {
+          const at = joined.shift()
+          log('info', 'direct', `a device left this PC's own Wi-Fi${at ? ` after ${Math.round((Date.now() - at) / 1000)} s` : ''}`)
+          this.set({ clients: Math.max(0, this.status.clients - 1) })
+        } else if (word === 'error') {
           console.warn('[direct]', arg)
           this.status = { ...this.status, error: arg }
         }
