@@ -2,7 +2,15 @@
 // address (Wi-Fi, Tailscale, the public "anywhere" address), follows the PC's encrypted relay when the
 // public address changes, and hops back to Wi-Fi when you get home. Without the internet (`net.ts`) it keeps
 // the app on a Wi-Fi that has none, finds the PC on the local networks by broadcast, and joins the PC's own
-// Wi-Fi when that's the only way (by itself after a blip on it, else when the user taps Connect directly).
+// Wi-Fi when that's the only way.
+//
+// **The PC's own Wi-Fi is the last resort** (`considerDirect`). Joining it binds the whole app to a network with
+// nothing else on it (and takes most phones off their home Wi-Fi), so nothing but that one address can be tried
+// from there. A phone that had used it once used to join it again the moment any try failed, and move a working
+// link onto it — so at home it lived on that network, which on the user's PC dropped every minute or two (7 drops
+// in 14 minutes), and never got back to the router. Now the usual routes go first for a good while after a drop
+// (`DIRECT_AFTER_MS`), a link that works is never moved onto it by itself, and when the PC doesn't answer there
+// either the app lets go of it (`DIRECT_STUCK_MS`). The user's own "Connect directly" still switches at once.
 //
 // A dropped connection loses nothing (PCs whose `ready` lists `caps: ['resume']`, `src/main/remote/sessions.ts`):
 // - **Session**: the phone names one per app run and says the last event it saw when it signs in; the PC numbers
@@ -13,11 +21,17 @@
 //   joins one still running — never twice. A PC that restarted meanwhile (`epoch`) only gets the reads again.
 // - **Dead sockets**: a call that hears nothing for 4 s sends a ping; still nothing 3.5 s later = the socket is dead,
 //   replaced at once (a half-open socket had held calls until their 90 s timeout).
-// - **Addresses in parallel**: up to three are tried, 1.2 s apart; the first to answer is used — leaving home no
-//   longer waits out the Wi-Fi address's timeout before trying Tailscale / the internet.
-// `useLink` also carries the round-trip time and a short log of what the link did (the PC sheet shows it).
+// - **Addresses in parallel**: every kind of route each round (`picks`) — the address that worked last, then Wi-Fi,
+//   Tailscale and the public address, 0.9 s apart; the first to answer is used — leaving home doesn't wait out the
+//   Wi-Fi address's timeout, and the public address is never a round away.
+// - **A round is left to finish** (`kick`): a burst of network changes (Wi-Fi coming back fires several) used to end
+//   it and start over each time — and ending it while an address had just answered and was signing in left
+//   `pendingWinner` pointing at a socket nobody listened to, so every later socket was closed as it opened: the link
+//   stayed down until the app was restarted. `endRound` clears it now.
+// `useLink` also carries the round-trip time and a short log of what the link did (the PC sheet shows it), with why
+// each address failed.
 import { create } from 'zustand'
-import { findPc, followWifi, joinDirect, leaveDirect, netState, onNetChanged } from './net'
+import { findPc, followWifi, joinDirect, leaveDirect, netState, onNetChanged, type NetState } from './net'
 import { APP_VERSION, DEFAULT_PORT, markDirect, probe, relayLookup, routeOf, savePairing, type Pairing, type Route } from './pairing'
 
 export type LinkState = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'unpaired'
@@ -46,6 +60,8 @@ interface LinkStore {
   downSince: number | null
   /** Joining the PC's own Wi-Fi right now. */
   joining?: boolean
+  /** On the PC's own Wi-Fi (the app's traffic is bound to it), connected over it or not. */
+  onPcWifi?: boolean
   /** The app is in the background with nothing that needs the PC: the link is closed until it comes back (`rest`). */
   resting?: boolean
   /** The last connection picked up the session where it left off (nothing to catch up on). */
@@ -68,8 +84,19 @@ const REACH_MS = 20_000
 const SILENT_MS = 4000
 const PING_GRACE_MS = 3500
 /** Addresses tried at once, and the gap between starting them. */
-const PARALLEL = 3
-const STAGGER_MS = 1200
+const PARALLEL = 4
+const STAGGER_MS = 900
+/**
+ * How long the usual routes get before the app joins the PC's own Wi-Fi again by itself — while the phone has a
+ * network of its own, and with none at all (its Wi-Fi needs a few seconds to come back after leaving the PC's).
+ */
+const DIRECT_AFTER_MS = 20_000
+const DIRECT_ALONE_MS = 15_000
+/** On the PC's own Wi-Fi with no answer for this long: let go of it, so the usual routes can be tried again. */
+const DIRECT_STUCK_MS = 25_000
+/** Joining it by itself: at most this often, and this many times per outage. */
+const DIRECT_EVERY_MS = 60_000
+const DIRECT_TRIES = 3
 
 export const useLink = create<LinkStore>(() => ({ state: 'idle', pairing: null, endpoint: null, host: null, route: 'LAN', pcName: '', failures: 0, downSince: null, log: [] }))
 
@@ -81,7 +108,18 @@ const hostOf = (endpoint: string): string => {
   }
 }
 
+const hostnameOf = (endpoint: string): string => {
+  try {
+    return new URL(endpoint).hostname
+  } catch {
+    return endpoint
+  }
+}
+
 const ROUTE_WORDS: Record<Route, string> = { LAN: 'Wi-Fi', Tailscale: 'Tailscale', Internet: 'the internet', Direct: 'the PC’s own Wi-Fi' }
+const ROUTE_SHORT: Record<Route, string> = { LAN: 'Wi-Fi', Tailscale: 'Tailscale', Internet: 'internet', Direct: 'PC’s Wi-Fi' }
+/** The PC closed the socket with 4029: this address's tries are refused for a few minutes. */
+const REFUSED = 'refused for a few minutes (too many failed tries)'
 
 /** A line in the link's log (kept short: the last 40). */
 function note(text: string, tone: LinkLogEntry['tone'] = 'info'): void {
@@ -181,6 +219,10 @@ interface Attempt {
   ws: WebSocket
   started: number
   dead: boolean
+  /** Its open / sign-in time limit. */
+  timer?: ReturnType<typeof setTimeout>
+  /** Why it failed, for the log. */
+  why?: string
 }
 
 class Link {
@@ -194,7 +236,9 @@ class Link {
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private localTimer: ReturnType<typeof setInterval> | null = null
   private watchTimer: ReturnType<typeof setTimeout> | null = null
-  private lastRx = 0
+  /** Messages heard on the connected socket (any one proves it alive), and when the oldest unanswered ping went out. */
+  private rx = 0
+  private awaiting = 0
   private pingSentAt = 0
   private rounds = 0
   private stopped = true
@@ -203,8 +247,13 @@ class Link {
   private switching = false
   private readyListeners = new Set<(info: { resumed: boolean }) => void>()
   private localAt = 0
-  /** Joined the PC's Wi-Fi by itself during this outage already (it asks at most once per outage). */
-  private triedDirect = false
+  /** The PC's own Wi-Fi joined by itself during this outage: how often, and when last. */
+  private directTries = 0
+  private directAt = 0
+  private directTimer: ReturnType<typeof setTimeout> | null = null
+  private joining = false
+  /** The phone's networks as last heard (null in the web build). */
+  private net: NetState | null = null
   private offNet: (() => void) | null = null
   /** The PC restores undefined values in call arguments (said in its `ready`; each connection may be another PC build). */
   private keepUndefined = false
@@ -215,7 +264,8 @@ class Link {
   private lastSeq = 0
   /** The PC run the link is on (from its `ready`). */
   private epoch: string | undefined
-  private round: { attempts: Attempt[]; timers: ReturnType<typeof setTimeout>[]; started: number; left: number } | null = null
+  /** `keep`: how long it takes to start all its addresses — a nudge (`kick`) leaves it alone that long. */
+  private round: { attempts: Attempt[]; timers: ReturnType<typeof setTimeout>[]; started: number; left: number; keep: number } | null = null
 
   get ready(): boolean {
     return useLink.getState().state === 'ready'
@@ -223,13 +273,37 @@ class Link {
 
   start(pairing: Pairing): void {
     this.stopped = false
+    this.resting = false
     this.rounds = 0
+    this.directTries = 0
     // A network came or went (Wi-Fi joined, internet lost): follow it and try again at once.
-    this.offNet ??= onNetChanged((s) => {
-      void followWifi(s).finally(() => this.kick())
-    })
-    useLink.setState({ pairing, pcName: pairing.pcName, state: 'connecting', error: undefined, failures: 0, downSince: null })
-    this.connect()
+    this.offNet ??= onNetChanged((s) => this.netChanged(s))
+    useLink.setState({ pairing, pcName: pairing.pcName, state: 'connecting', error: undefined, failures: 0, downSince: null, resting: false })
+    // The first round needs to know which network the app is on (on the PC's own Wi-Fi only its address there can
+    // answer): asked first — a moment, and never waited on for long.
+    void Promise.race([netState(), new Promise<null>((r) => setTimeout(() => r(null), 400))])
+      .then((s) => this.setNet(s))
+      .finally(() => {
+        if (!this.stopped && !this.ws && !this.round && !this.retryTimer) this.connect()
+      })
+  }
+
+  /** The phone's networks, as just heard. */
+  private setNet(s: NetState | null): void {
+    if (!s) return
+    this.net = s
+    if (!!useLink.getState().onPcWifi !== s.direct.joined) useLink.setState({ onPcWifi: s.direct.joined })
+  }
+
+  private netChanged(s: NetState): void {
+    const was = this.net
+    this.setNet(s)
+    // The PC's own Wi-Fi went away under the link: that socket is dead — don't wait for it to time out.
+    if (was?.direct.joined && !s.direct.joined && this.ws && useLink.getState().route === 'Direct') {
+      note('The PC’s own Wi-Fi dropped', 'bad')
+      this.drop()
+    }
+    void followWifi(s).finally(() => this.kick())
   }
 
   stop(): void {
@@ -238,6 +312,7 @@ class Link {
     this.offNet = null
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
+    this.forgetDirectTimer()
     this.endRound()
     this.closeSocket()
     useLink.setState({ state: 'idle', endpoint: null, host: null })
@@ -253,15 +328,26 @@ class Link {
     }
     if (useLink.getState().state === 'ready') {
       // Still alive after the phone slept / the network changed? A socket that died meanwhile doesn't say so.
-      this.check(3000)
+      this.check(useLink.getState().route === 'Internet' ? 5000 : 3000)
       void this.preferLocal()
       return
     }
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.rounds = 0
-    // A round that started a moment ago keeps going; an older one starts again from the address that worked last.
-    if (this.round && Date.now() - this.round.started < 1500) return
+    // A round still working through its addresses, or one whose address answered and is signing in, goes on (a burst
+    // of network changes used to restart it each time); one only waiting on timeouts starts over.
+    if (this.round && (this.pendingWinner || Date.now() - this.round.started < this.round.keep)) return
+    this.endRound()
+    this.connect()
+  }
+
+  /** Start a round now, whatever is in progress (the app's network was just changed under it). */
+  private restart(): void {
+    if (this.stopped || this.ws) return
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+    this.rounds = 0
     this.endRound()
     this.connect()
   }
@@ -271,11 +357,31 @@ class Link {
     return () => this.readyListeners.delete(fn)
   }
 
-  private endpointsInOrder(p: Pairing): string[] {
-    // Last good first, then local before public.
-    const rank = (e: string): number => (routeOf(e) === 'LAN' ? 0 : routeOf(e) === 'Tailscale' ? 1 : 2)
-    const rest = [...p.endpoints].sort((a, b) => rank(a) - rank(b))
-    return [...new Set(p.lastEndpoint ? [p.lastEndpoint, ...rest] : rest)]
+  /**
+   * The addresses of a round, in the order they're tried: the one that worked last, then one of each kind of route —
+   * Wi-Fi, Tailscale, the public address — so no route waits a round for its turn (a kind's spare addresses, e.g. an
+   * older Wi-Fi address, take turns round by round). The PC's own Wi-Fi address answers only while the phone is on
+   * that network: alone then (the app's traffic is bound to it — nothing else can answer), last otherwise.
+   */
+  private picks(p: Pairing): string[] {
+    const all = [...new Set([...(p.lastEndpoint ? [p.lastEndpoint] : []), ...p.endpoints])]
+    const direct = all.filter((e) => routeOf(e) === 'Direct')
+    const others = all.filter((e) => routeOf(e) !== 'Direct')
+    if (this.net?.direct.joined && direct.length) return direct.slice(0, PARALLEL)
+    const out: string[] = []
+    // Android's own Wi-Fi is on the PC's network (joined in its settings, not through the app): its address first.
+    const gateway = this.net?.wifi?.gateway
+    const here = direct.find((e) => hostnameOf(e) === gateway)
+    if (here) out.push(here)
+    if (p.lastEndpoint && routeOf(p.lastEndpoint) !== 'Direct') out.push(p.lastEndpoint)
+    for (const route of ['LAN', 'Tailscale', 'Internet'] as const) {
+      const list = others.filter((e) => routeOf(e) === route && !out.includes(e))
+      if (list.length) out.push(list[this.rounds % list.length])
+    }
+    const spare = others.filter((e) => !out.includes(e))
+    for (let i = 0; i < spare.length && out.length < PARALLEL; i++) out.push(spare[(this.rounds + i) % spare.length])
+    if (!here && direct.length && out.length < PARALLEL) out.push(direct[0])
+    return out.slice(0, PARALLEL)
   }
 
   private update(p: Pairing): void {
@@ -285,19 +391,16 @@ class Link {
 
   // ─── Rounds: addresses tried in parallel ───────────────────────────────────
 
-  /** A round: the address that worked last at once, up to two more 1.2 s apart (rotating through the rest). */
+  /** A round: the address that worked last at once, the other routes 0.9 s apart (`picks`). */
   private connect(): void {
     const p = useLink.getState().pairing
     if (!p || this.stopped || this.ws) return
     this.endRound()
-    const list = this.endpointsInOrder(p)
-    const picks = [list[0]]
-    const others = list.slice(1)
-    for (let j = 0; j < Math.min(PARALLEL - 1, others.length); j++) picks.push(others[(this.rounds * (PARALLEL - 1) + j) % others.length])
-    const order = [...new Set(picks)]
+    const order = this.picks(p)
+    if (!order.length) return
     const s = useLink.getState()
     useLink.setState({ state: s.state === 'connecting' || s.state === 'idle' ? 'connecting' : 'reconnecting', endpoint: order[0], host: hostOf(order[0]), route: routeOf(order[0]) })
-    const round = { attempts: [] as Attempt[], timers: [] as ReturnType<typeof setTimeout>[], started: Date.now(), left: order.length }
+    const round = { attempts: [] as Attempt[], timers: [] as ReturnType<typeof setTimeout>[], started: Date.now(), left: order.length, keep: order.length * STAGGER_MS }
     this.round = round
     const go = (endpoint: string): void => {
       round.left--
@@ -315,7 +418,11 @@ class Link {
     this.round = null
     if (!r) return
     for (const t of r.timers) clearTimeout(t)
+    // The address that had answered and was signing in goes with its round: left set, every later socket was closed
+    // the moment it opened (its close handler, which cleared this, is taken off below) — the link stayed down for good.
+    if (this.pendingWinner !== this.ws) this.pendingWinner = null
     for (const a of r.attempts) {
+      if (a.timer) clearTimeout(a.timer)
       if (a.ws === this.ws) continue
       a.dead = true
       a.ws.onopen = a.ws.onmessage = a.ws.onclose = a.ws.onerror = null
@@ -333,7 +440,12 @@ class Link {
     if (round.left > 0 || round.attempts.some((a) => !a.dead)) return
     this.round = null
     for (const t of round.timers) clearTimeout(t)
-    this.scheduleRetry()
+    // Why each address failed, for the log.
+    const why = round.attempts.map((a) => `${routeOf(a.endpoint) === 'LAN' ? `Wi-Fi ${hostnameOf(a.endpoint)}` : ROUTE_SHORT[routeOf(a.endpoint)]}: ${a.why ?? 'no answer'}`).join(' · ')
+    // The PC turns this address away for a few minutes (older PCs did that to a paired phone too).
+    const refused = round.attempts.some((a) => a.why === REFUSED)
+    useLink.setState({ error: refused ? 'Your PC is turning this phone’s address away for a few minutes after too many failed tries. Update Stitch on the PC, or wait ten minutes.' : undefined })
+    this.scheduleRetry(why)
   }
 
   private launch(endpoint: string, p: Pairing): void {
@@ -349,15 +461,21 @@ class Link {
     round.attempts.push(attempt)
     let won = false
     let authed = false
+    let opened = false
     // Public tunnels take longer to open than the LAN.
     const openTimer = setTimeout(() => {
-      if (!authed) ws.close()
+      if (authed) return
+      attempt.why ??= opened ? 'answered, but didn’t sign this phone in' : 'no answer'
+      ws.close()
     }, routeOf(endpoint) === 'Internet' ? 9000 : 4000)
+    attempt.timer = openTimer
     // The first address to open signs in; the others are closed unsigned (two sockets claiming the session would
     // have the PC drop the first).
     ws.onopen = () => {
+      opened = true
       if (this.ws || this.round !== round || this.pendingWinner) {
         attempt.dead = true
+        attempt.why = 'answered second'
         ws.close()
         return
       }
@@ -365,7 +483,10 @@ class Link {
       ws.send(encode({ t: 'auth', token: p.token, device: { appVersion: APP_VERSION }, session: { id: this.session, lastSeq: this.lastSeq } }))
     }
     ws.onmessage = (ev) => {
-      this.lastRx = Date.now()
+      if (this.ws === ws) {
+        this.rx++
+        this.awaiting = 0
+      }
       let msg: WireMessage
       try {
         msg = decode(String(ev.data)) as WireMessage
@@ -393,6 +514,7 @@ class Link {
       if (this.pendingWinner === ws) this.pendingWinner = null
       if (won && this.ws === ws) return this.lost(ws, ev)
       if (ev.code === 4003) return this.denied(ev.reason || 'This phone was unpaired on the PC.')
+      attempt.why ??= ev.code === 4029 ? REFUSED : opened ? `closed by the PC${ev.reason ? ` (${ev.reason})` : ev.code && ev.code !== 1006 ? ` (code ${ev.code})` : ''}` : 'can’t be reached'
       this.roundFailed(round)
     }
     ws.onerror = () => {
@@ -409,7 +531,8 @@ class Link {
     this.pendingWinner = null
     this.endRound()
     this.rounds = 0
-    this.triedDirect = false
+    this.directTries = 0
+    this.forgetDirectTimer()
     this.keepUndefined = Array.isArray(msg.caps) && msg.caps.includes('undefined')
     this.resumable = Array.isArray(msg.caps) && msg.caps.includes('resume') && msg.session === this.session
     const restarted = !!this.epoch && !!msg.epoch && this.epoch !== msg.epoch
@@ -495,6 +618,7 @@ class Link {
 
   private denied(reason?: string): void {
     this.stopped = true
+    this.forgetDirectTimer()
     this.endRound()
     useLink.setState({ state: 'unpaired', error: reason ?? 'This phone is not paired with the PC' })
     note(reason ?? 'The PC no longer knows this phone', 'bad')
@@ -521,7 +645,7 @@ class Link {
     }
     if (ev.code === 4003) return this.denied(ev.reason || 'This phone was unpaired on the PC.')
     if (this.stopped) return
-    note(`Lost the connection${ev.reason ? ` (${ev.reason})` : ev.code && ![1000, 1005, 1006].includes(ev.code) ? ` (code ${ev.code})` : ''}`, 'bad')
+    note(`Lost the connection over ${ROUTE_WORDS[useLink.getState().route]}${ev.reason ? ` (${ev.reason})` : ev.code && ![1000, 1005, 1006].includes(ev.code) ? ` (code ${ev.code})` : ''}`, 'bad')
     // In the background with nothing needing the PC, a dropped link isn't chased: Android cuts a backgrounded app's
     // network a few seconds after it leaves the screen, and the retries (every address, the relay, Wi-Fi broadcasts)
     // kept the phone busy in a pocket for nothing. Coming back on screen connects again.
@@ -531,16 +655,18 @@ class Link {
     this.connect()
   }
 
-  private scheduleRetry(): void {
+  private scheduleRetry(why?: string): void {
     if (this.stopped || this.retryTimer) return
     this.rounds++
     const s = useLink.getState()
     // Back off by rounds; after each, ask the relay where the PC is and look nearby.
     const delay = Math.min(8000, 400 * 2 ** Math.min(this.rounds - 1, 5))
     useLink.setState({ state: 'reconnecting', failures: s.failures + 1, downSince: s.downSince ?? Date.now() })
-    if (this.rounds === 1 || this.rounds % 3 === 0) note(`Can’t reach your PC — trying again in ${(delay / 1000).toFixed(1)} s`, 'bad')
+    if (this.rounds === 1 || this.rounds % 3 === 0) note(`Can’t reach your PC${why ? ` (${why})` : ''} — trying again in ${(delay / 1000).toFixed(1)} s`, 'bad')
     void this.followRelay()
     void this.recoverLocal()
+      .finally(() => this.considerDirect())
+      .catch((err) => console.warn('[link] looking nearby:', err))
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
       if (this.hidden() && !this.held()) return this.restNow()
@@ -563,8 +689,8 @@ class Link {
   }
 
   /**
-   * No address answered: look nearby. Keep the app on a Wi-Fi without internet, broadcast for the PC on the local
-   * networks (its address may have changed), and — when the last connection was over the PC's own Wi-Fi — join it again.
+   * No address answered: look nearby. Keep the app on a Wi-Fi without internet and broadcast for the PC on the local
+   * networks (its address may have changed).
    */
   private async recoverLocal(): Promise<void> {
     const p = useLink.getState().pairing
@@ -572,6 +698,7 @@ class Link {
     this.localAt = Date.now()
     const net = await netState()
     if (!net) return
+    this.setNet(net)
     await followWifi(net)
     const found = await findPc(p.pcId)
     const cur = useLink.getState().pairing
@@ -581,21 +708,86 @@ class Link {
       this.update({ ...cur, endpoints: [...new Set([...eps, ...cur.endpoints])].slice(0, 10), lastEndpoint: eps[0] })
       note(`Found your PC nearby at ${hostOf(eps[0])}`)
       this.rounds = 0
+    }
+  }
+
+  /**
+   * The last resort, looked at after every failed round. The PC's own Wi-Fi is joined again by itself only when the
+   * last connection was over it, the usual routes have had their time since the link dropped (the phone's Wi-Fi
+   * needs a few seconds to come back, and then the router or the internet usually answers), and not over and over.
+   * And on that network with no answer from the PC either, the app lets go of it: its traffic is bound there, so no
+   * other route could be tried while it holds on.
+   */
+  private async considerDirect(): Promise<void> {
+    const p = useLink.getState().pairing
+    const down = useLink.getState().downSince
+    if (!p?.direct || p.pcId === 'dev' || !down || this.joining || this.stopped || this.resting || this.ws) return
+    const net = await netState()
+    if (!net) return
+    this.setNet(net)
+    if (this.ws || this.joining || this.stopped || this.resting || useLink.getState().state === 'ready') return
+    const downFor = Date.now() - down
+    const since = this.directAt ? Date.now() - this.directAt : Infinity
+    if (net.direct.joined) {
+      const wait = Math.max(DIRECT_STUCK_MS - downFor, DIRECT_STUCK_MS - since)
+      if (wait > 0) return this.lookAgain(wait)
+      note('Your PC isn’t answering on its own Wi-Fi — back to your usual networks', 'bad')
+      // Counted as tried: it isn't joined again by itself right away.
+      this.directAt = Date.now()
+      await leaveDirect()
+      this.setNet(await netState())
+      const cur = useLink.getState().pairing
+      if (cur) this.update({ ...cur, lastEndpoint: cur.endpoints.find((e) => routeOf(e) !== 'Direct') ?? cur.lastEndpoint })
+      this.restart()
       return
     }
-    if (cur?.viaDirect && cur.direct && !net.direct.joined && !this.triedDirect) {
-      this.triedDirect = true
-      await this.connectDirect().catch((err) => console.warn('[link] direct Wi-Fi:', err))
-    }
+    if (!p.viaDirect || this.directTries >= DIRECT_TRIES) return
+    const own = !!net.wifi?.connected || net.defaultTransport !== 'none'
+    const wait = Math.max((own ? DIRECT_AFTER_MS : DIRECT_ALONE_MS) - downFor, DIRECT_EVERY_MS - since)
+    if (wait > 0) return this.lookAgain(wait)
+    this.directTries++
+    this.directAt = Date.now()
+    note('No other way to your PC answered — joining its own Wi-Fi')
+    await this.joinPcWifi(true).catch((err) => note(`Couldn’t join the PC’s own Wi-Fi: ${err instanceof Error ? err.message : String(err)}`, 'bad'))
+  }
+
+  /** Look at the last resort again in `ms` (rounds end seconds apart; the decision shouldn't wait for one). */
+  private lookAgain(ms: number): void {
+    if (this.directTimer) clearTimeout(this.directTimer)
+    this.directTimer = setTimeout(() => {
+      this.directTimer = null
+      if (this.hidden() && !this.held()) return
+      void this.considerDirect().catch((err) => console.warn('[link] direct Wi-Fi:', err))
+    }, Math.max(250, ms + 20))
+  }
+
+  private forgetDirectTimer(): void {
+    if (this.directTimer) clearTimeout(this.directTimer)
+    this.directTimer = null
   }
 
   /** Join the PC's own Wi-Fi network (Android asks the user the first time) and connect over it. Throws with a reason. */
   async connectDirect(): Promise<void> {
+    return this.joinPcWifi(false)
+  }
+
+  /** `auto`: joined by itself as the last resort — a link that came back another way meanwhile is never cut for it. */
+  private async joinPcWifi(auto: boolean): Promise<void> {
     const p = useLink.getState().pairing
     if (!p?.direct) throw new Error('Your PC hasn’t shared a direct Wi-Fi network yet — connect once over Wi-Fi or the internet, and check Settings → Phone on the PC.')
+    if (this.joining) return
+    this.joining = true
     useLink.setState({ joining: true })
     try {
       const st = await joinDirect(p.direct.ssid, p.direct.pass)
+      this.setNet(st)
+      this.directAt = Date.now()
+      if (auto && useLink.getState().state === 'ready' && useLink.getState().route !== 'Direct') {
+        note('Reached your PC another way meanwhile — leaving its own Wi-Fi')
+        await leaveDirect()
+        this.setNet(await netState())
+        return
+      }
       // The PC is the network's gateway; its port is the one it answers the broadcast with.
       const found = await findPc(p.pcId, 2500)
       const at = found.find((f) => f.direct) ?? found[0]
@@ -607,18 +799,13 @@ class Link {
       const cur = useLink.getState().pairing ?? p
       this.update({ ...cur, endpoints: [...new Set([endpoint, ...cur.endpoints])].slice(0, 10), lastEndpoint: endpoint, viaDirect: true })
       this.rounds = 0
+      note(`Joined the PC’s own Wi-Fi (${p.direct.ssid})`)
       if (useLink.getState().state === 'ready') {
-        if (this.ws) {
-          this.switching = true
-          this.ws.close()
-        }
-      } else {
-        if (this.retryTimer) clearTimeout(this.retryTimer)
-        this.retryTimer = null
-        this.endRound()
-        this.connect()
-      }
+        // The user asked for it: the link moves over (the app's traffic is bound to that network now).
+        if (useLink.getState().route !== 'Direct') this.hop()
+      } else this.restart()
     } finally {
+      this.joining = false
       useLink.setState({ joining: false })
     }
   }
@@ -626,13 +813,14 @@ class Link {
   /** Stop using the PC's own Wi-Fi and go back to the phone's usual networks. */
   async leaveDirect(): Promise<void> {
     await leaveDirect()
+    this.setNet(await netState())
     const cur = useLink.getState().pairing
     if (cur) this.update({ ...cur, viaDirect: undefined, lastEndpoint: cur.endpoints.find((e) => routeOf(e) !== 'Direct') ?? cur.lastEndpoint })
     this.rounds = 0
-    if (this.ws) {
-      this.switching = true
-      this.ws.close()
-    } else this.kick()
+    note('Left the PC’s own Wi-Fi')
+    if (this.ws) this.hop()
+    else if (this.resting) this.kick()
+    else this.restart()
   }
 
   /** Connected over the internet but home again? Hop to the direct Wi-Fi route. */
@@ -650,9 +838,31 @@ class Link {
     // With sessions nothing in flight is lost by the swap; without, only when idle.
     if ((this.resumable || this.onSocket.size === 0) && this.ws) {
       note(`Moving to ${ROUTE_WORDS[routeOf(hit.endpoint)]} (${hostOf(hit.endpoint)})`)
-      this.switching = true
-      this.ws.close()
+      this.hop()
     }
+  }
+
+  /**
+   * Give the connected socket up now and carry on as after a drop. Closing it and waiting for its close event took
+   * as long as the close handshake's timeout on a network that's gone.
+   */
+  private drop(why = ''): void {
+    const ws = this.ws
+    if (!ws) return
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+    try {
+      ws.close()
+    } catch {
+      /* closing */
+    }
+    this.lost(ws, { code: 1006, reason: why } as CloseEvent)
+  }
+
+  /** Leave the connected socket for a better route (the next round starts at once; a session loses nothing). */
+  private hop(): void {
+    if (!this.ws) return
+    this.switching = true
+    this.drop()
   }
 
   private closeSocket(): void {
@@ -678,7 +888,6 @@ class Link {
    */
   private startPing(): void {
     this.stopTimers()
-    this.lastRx = Date.now()
     if (typeof document !== 'undefined' && document.hidden) return
     this.pingTimer = setInterval(() => this.ping(), 10_000)
     this.localTimer = setInterval(() => void this.preferLocal(), 45_000)
@@ -750,6 +959,7 @@ class Link {
     this.cancelRest()
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
+    this.forgetDirectTimer()
     this.resting = true
     this.endRound()
     this.closeSocket()
@@ -775,17 +985,22 @@ class Link {
     this.pingTimer = null
     this.localTimer = null
     this.watchTimer = null
+    this.awaiting = 0
   }
 
   private ping(): void {
     const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    // Nothing heard for two rounds → the socket is dead (Wi-Fi switched, PC slept).
-    if (Date.now() - this.lastRx > 22_000) {
-      ws.close()
-      return
+    if (!ws) return
+    if (ws.readyState !== WebSocket.OPEN) return this.drop()
+    // Two pings in a row unanswered → the socket is dead (Wi-Fi switched, PC slept). Counted from the ping, not from
+    // the last message heard: after a while in the background (no pings, a quiet PC) the first look at the socket
+    // found "nothing for 22 s" and closed a healthy one — every return to the app began with a reconnect.
+    if (this.awaiting && Date.now() - this.awaiting > 15_000) {
+      note('No answer from your PC — reconnecting', 'bad')
+      return this.drop()
     }
     this.pingSentAt = Date.now()
+    this.awaiting ||= this.pingSentAt
     ws.send('{"t":"ping"}')
   }
 
@@ -793,12 +1008,13 @@ class Link {
   private check(grace: number): void {
     const ws = this.ws
     if (!ws) return
-    const asked = Date.now()
+    const heard = this.rx
     this.ping()
+    if (this.ws !== ws) return
     setTimeout(() => {
-      if (this.ws === ws && ws.readyState === WebSocket.OPEN && this.lastRx < asked) {
+      if (this.ws === ws && this.rx === heard) {
         note('No answer from your PC — reconnecting', 'bad')
-        ws.close()
+        this.drop()
       }
     }, grace)
   }
@@ -806,10 +1022,10 @@ class Link {
   /** After a call goes out: silence for SILENT_MS = check the socket (a half-open one held calls 90 s before). */
   private watch(): void {
     if (this.watchTimer || !this.ws) return
-    const since = Date.now()
+    const heard = this.rx
     this.watchTimer = setTimeout(() => {
       this.watchTimer = null
-      if (this.lastRx >= since || !this.ws) return
+      if (this.rx !== heard || !this.ws) return
       this.check(PING_GRACE_MS)
     }, SILENT_MS)
   }

@@ -274,9 +274,10 @@ class StitchNetPlugin : Plugin() {
 
             override fun onLost(network: Network) {
                 if (network == direct) {
-                    direct = null
-                    directLinks = null
-                    if (boundKind == "direct") unbind()
+                    // Let go of the request as well. Left registered, Android joined the network again by itself a few
+                    // seconds later and the app was bound to it once more — a phone at home never got back to its
+                    // router. Whether to join again is the web side's call (connection.ts `considerDirect`).
+                    releaseDirect()
                     changed()
                 }
             }

@@ -175,13 +175,14 @@ function PcFirewall({ open }: { open: boolean }): React.JSX.Element | null {
 
 /**
  * The PC's own Wi-Fi (no router or internet in common): join it from here, or leave it for the usual networks. The PC
- * hosts it while it has no internet (Settings → Phone on the PC).
+ * hosts it while it has no internet (Settings → Phone on the PC). "Leave" also while the app is on that network
+ * without a connection: its traffic is bound there, so nothing else can be tried until it lets go.
  */
 function DirectButton(): React.JSX.Element | null {
   const s = useLink()
   const [error, setError] = useState<string>()
   if (!s.pairing?.direct || !netAvailable()) return null
-  const on = s.state === 'ready' && s.route === 'Direct'
+  const on = !!s.onPcWifi || (s.state === 'ready' && s.route === 'Direct')
   return (
     <>
       <Button
@@ -241,6 +242,7 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
           {ready && <Info label="Session" value={s.resumed ? 'Picked up after a drop' : 'Fresh'} />}
           <Info label="Addresses" value={s.pairing?.endpoints.map((e) => e.replace(/^https?:\/\//, '')).join(', ') ?? '—'} wide />
         </div>
+        {!ready && s.state !== 'unpaired' && s.error && <p className="text-[12px] leading-relaxed text-warning">{s.error}</p>}
         <OfflineInfo onClose={onClose} />
         <PcFirewall open={open} />
         <LinkLog />
